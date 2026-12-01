@@ -4,6 +4,7 @@
 import { GameMap } from "./net/map";
 import { PolyMap, STYLE } from "./net/polymap";
 import { Fx } from "./fx";
+import { Terrain, BIOMES } from "./terrain";
 import type { ClassicClient, Frame, ShipObj, Self } from "./net/classic";
 import { SETUP, BLOCK_SZ as B, RES, DEBRIS_TYPES, MAX_STATION_FUEL , MAX_VIEW_SIZE } from "./net/proto";
 
@@ -13,7 +14,7 @@ export const COLORS = {
 };
 const TEAM = ["#c7d2e0", "#22d3ee", "#ff5c7a", "#7cff6b", "#ffd23f", "#c084fc", "#ff9f43", "#6b8cff", "#f472b6", "#a3e635"];
 // client default sparkColors "5,6,7,3" from the classic 16-colour palette (colors.c), indexed by debris colour 0..3
-const SPARK = ["#992200", "#bb7700", "#ee9900", "#ff3a27"];
+const SPARK = ["#b0391a", "#bb7700", "#ee9900", "#ff3a27"];   // classic 5,6,7,3; the coolest lifted from #992200 so it stays visible
 // wreckage outlines (common/wreckshape.h): 12 points each, scaled by size/256 and rotated by rot/128 of a turn
 const WRECK: Pt[][] = [
   [[-9, 6], [-2, 8], [5, 2], [9, 3], [10, 0], [5, -1], [3, 0], [-2, -9], [-5, -6], [-3, -2], [-7, -1], [-5, 2]],
@@ -48,6 +49,8 @@ export class Renderer {
   private flash = 0;
   wallStyle: WallStyle = "grid";
   fx = new Fx();
+  terrain = new Terrain();
+  dynZoom = 1;
   private roundDelay = 0;
 
   constructor(public canvas: HTMLCanvasElement) {
@@ -74,7 +77,7 @@ export class Renderer {
   clampZoom(z: number) { return Math.max(this.zoomMin, Math.min(this.zoomMax, Number.isFinite(z) ? z : 1)); }
   setZoom(z: number) { this.zoomTarget = this.clampZoom(z); try { localStorage.setItem("xp.zoom", String(this.zoomTarget)); } catch {} }
   private applyZoom() {
-    const k = this.baseK * this.zoom; this.scale = k;
+    const k = Math.max(this.baseK * this.zoomMin, this.baseK * this.zoom * this.dynZoom); this.scale = k;
     // ask the server for a bit more than is visible: the camera look-ahead can show up to 16% beyond the ship-centred view
     const pad = 1 + 2 * 0.16 * Math.min(this.cssW, this.cssH) / Math.max(this.cssW, this.cssH, 1);
     this.viewW = Math.min(MAX_VIEW_SIZE, Math.ceil(this.cssW / k * pad)); this.viewH = Math.min(MAX_VIEW_SIZE, Math.ceil(this.cssH / k * pad));
@@ -150,6 +153,13 @@ export class Renderer {
     g.fillStyle = "#b3781c"; for (const f of m.fuels) g.fillRect(f.x - 17, f.y - 17, 35, 35);
     return c;
   }
+  private drawTerrainFeatures(m: GameMap | PolyMap, cx: number, cy: number, camX: number, camY: number, k: number) {
+    const g = this.ctx, d = this.dpr;
+    const vx0 = camX - cx / k - 16, vx1 = camX + cx / k + 16, vy0 = camY - cy / k - 16, vy1 = camY + cy / k + 16;
+    g.save();
+    this.terrain.drawFeatures(g, vx0, vy0, vx1, vy1, k, m.wrap, (dx, dy) => g.setTransform(d * k, 0, 0, -d * k, d * (cx - (camX - dx) * k), d * (cy + (camY - dy) * k)));
+    g.restore(); g.setTransform(d, 0, 0, d, 0, 0);
+  }
   private drawPolyMap(client: ClassicClient, m: PolyMap, cx: number, cy: number, camX: number, camY: number, k: number, now: number) {
     const g = this.ctx, MW = m.setup.width, MH = m.setup.height, d = this.dpr;
     if (this.polyVer !== m.version) this.buildPolyPaths(m);
@@ -158,6 +168,7 @@ export class Renderer {
     const hex = (rgb: number) => "#" + (rgb & 0xffffff).toString(16).padStart(6, "0");
     const fillAll = this.wallStyle !== "outline";
     const wallPat = this.fx.wallFill(0, 0, 1);   // world-space pattern: the polygon transform scales it
+    if (wallPat) this.terrain.build(m, g);
     for (const ox of offs) for (const oy of offs) {
       const dx = ox * MW, dy = oy * MH;
       if (vx1 < dx || vx0 > dx + MW || vy1 < dy || vy0 > dy + MH) continue;
@@ -167,9 +178,9 @@ export class Renderer {
         const st = m.pstyles[p.style]; if (st.flags & STYLE.INVISIBLE) return;
         const pp = this.polyPaths[i];
         let didFill = false;
-        if (wallPat) {   // Scenery: rock interior tinted by the map's own polygon colour, rim-lit edges
-          g.fillStyle = wallPat; g.fill(pp.fill, "evenodd");
-          if (st.flags & STYLE.FILLED) { g.globalCompositeOperation = "color"; g.globalAlpha = 0.55; g.fillStyle = hex(st.rgb); g.fill(pp.fill, "evenodd"); g.globalCompositeOperation = "source-over"; g.globalAlpha = 1; }
+        if (wallPat) {   // Scenery: the polygon's biome rock, lightly tinted by the map's own colour, rim-lit edges
+          g.fillStyle = (this.terrain.polyBiome && this.terrain.pattern(this.terrain.polyBiome[i], 1, 1, 0, 0)) || wallPat; g.fill(pp.fill, "evenodd");
+          if (st.flags & STYLE.FILLED) { g.globalCompositeOperation = "color"; g.globalAlpha = 0.3; g.fillStyle = hex(st.rgb); g.fill(pp.fill, "evenodd"); g.globalCompositeOperation = "source-over"; g.globalAlpha = 1; }
           g.save(); g.clip(pp.fill, "evenodd"); g.lineJoin = "round";
           g.strokeStyle = "rgba(110,150,255,0.10)"; g.lineWidth = 16; g.stroke(pp.fill);
           g.strokeStyle = "rgba(150,185,255,0.16)"; g.lineWidth = 5; g.stroke(pp.fill);
@@ -190,6 +201,7 @@ export class Renderer {
       });
       g.setLineDash([]);
     }
+    if (wallPat) this.drawTerrainFeatures(m, cx, cy, camX, camY, k);
     g.setTransform(d, 0, 0, d, 0, 0);
     // fuel stations, bases, checkpoints (positions are block centres in pixels)
     const z = B * k, wdx = (v: number) => m.wrap ? v - MW * Math.round(v / MW) : v, wdy = (v: number) => m.wrap ? v - MH * Math.round(v / MH) : v;
@@ -261,9 +273,14 @@ export class Renderer {
       if (wrap) { this.shipX = ((this.shipX % MW) + MW) % MW; this.shipY = ((this.shipY % MH) + MH) % MH; }
       // Camera = that same smoothed ship position + a slowly eased look-ahead, so the ship never jitters against the
       // background; only the lead (τ 350 ms) moves the view relative to the ship.
-      const maxLead = Math.min(W, H) / k * 0.14, LEAD_MS = 260;
+      // look-ahead kept small and slow (≤ 6% of the view, eases over ~0.8 s) so the camera stays close to the ship
+      const maxLead = Math.min(W, H) / k * 0.06, LEAD_MS = 110;
       const lx = Math.max(-maxLead, Math.min(maxLead, this.svx * LEAD_MS)), ly = Math.max(-maxLead, Math.min(maxLead, this.svy * LEAD_MS));
-      const kl = 1 - Math.exp(-dt / 350); this.leadX += (lx - this.leadX) * kl; this.leadY += (ly - this.leadY) * kl;
+      const kl = 1 - Math.exp(-dt / 800); this.leadX += (lx - this.leadX) * kl; this.leadY += (ly - this.leadY) * kl;
+      // speed zoom: up to 14% wider view at high speed (on top of the user's zoom), eased over ~0.9 s both ways
+      const sp = Math.hypot(this.svx, this.svy) * 1000, sm = Math.max(0, Math.min(1, (sp - 90) / 520)), want = 1 - 0.14 * sm * sm * (3 - 2 * sm);
+      const nz = this.dynZoom + (want - this.dynZoom) * (1 - Math.exp(-dt / 900));
+      if (Math.abs(nz - this.dynZoom) > 1e-4) { this.dynZoom = nz; this.applyZoom(); }
       this.camX = this.shipX + this.leadX; this.camY = this.shipY + this.leadY;
       // heading: shortest-way ease over the 0..RES wrap
       const sh = f.ships.find(q => q.id === client.selfId);
@@ -300,6 +317,8 @@ export class Renderer {
     // Scenery: solid rock with only its outer outline (the classic boxed grid would tile the rock)
     const grid = this.wallStyle === "grid" && !sceneryFill, filled = this.wallStyle === "filled";
     const fill = new Path2D(), line = new Path2D(), dots = new Path2D();
+    if (sceneryFill) this.terrain.build(m, g);
+    const tb = sceneryFill ? this.terrain.blockBiome : null, bfill = BIOMES.map(() => new Path2D());
     const objs: [number, number, number, number, number][] = [];   // type, screen x (left), y (top), mx, my
     const L = (x1: number, y1: number, x2: number, y2: number) => { line.moveTo(x1, y1); line.lineTo(x2, y2); };
     const s35 = B * k;
@@ -311,25 +330,33 @@ export class Renderer {
       const e = grid ? m.grid[i] : m.edges[i];
       switch (t) {
         case SETUP.FILLED: case SETUP.FILLED_NO_DRAW: case SETUP.FUEL:
-          if (filled || sceneryFill) fill.rect(x0, y0, s35, s35);
+          if (filled || sceneryFill) (tb && tb[i] !== 255 ? bfill[tb[i]] : fill).rect(x0, y0, s35, s35);
           if (e & 8) L(x0, y0, x0, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); if (e & 4) L(x0, y1, x1, y1);
           if (t === SETUP.FUEL) objs.push([t, x0, y0, mx, my]);
           break;
-        case SETUP.REC_LU: if (filled || sceneryFill) { fill.moveTo(x0, y1); fill.lineTo(x0, y0); fill.lineTo(x1, y0); fill.closePath(); } L(x0, y1, x1, y0); if (e & 8) L(x0, y0, x0, y1); if (e & 1) L(x0, y0, x1, y0); break;
-        case SETUP.REC_RU: if (filled || sceneryFill) { fill.moveTo(x0, y0); fill.lineTo(x1, y0); fill.lineTo(x1, y1); fill.closePath(); } L(x0, y0, x1, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); break;
-        case SETUP.REC_LD: if (filled || sceneryFill) { fill.moveTo(x0, y0); fill.lineTo(x0, y1); fill.lineTo(x1, y1); fill.closePath(); } L(x0, y0, x1, y1); if (e & 8) L(x0, y0, x0, y1); if (e & 4) L(x0, y1, x1, y1); break;
-        case SETUP.REC_RD: if (filled || sceneryFill) { fill.moveTo(x1, y0); fill.lineTo(x1, y1); fill.lineTo(x0, y1); fill.closePath(); } L(x0, y1, x1, y0); if (e & 2) L(x1, y0, x1, y1); if (e & 4) L(x0, y1, x1, y1); break;
+        case SETUP.REC_LU: if (filled || sceneryFill) { const T = tb && tb[i] !== 255 ? bfill[tb[i]] : fill; T.moveTo(x0, y1); T.lineTo(x0, y0); T.lineTo(x1, y0); T.closePath(); } L(x0, y1, x1, y0); if (e & 8) L(x0, y0, x0, y1); if (e & 1) L(x0, y0, x1, y0); break;
+        case SETUP.REC_RU: if (filled || sceneryFill) { const T = tb && tb[i] !== 255 ? bfill[tb[i]] : fill; T.moveTo(x0, y0); T.lineTo(x1, y0); T.lineTo(x1, y1); T.closePath(); } L(x0, y0, x1, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); break;
+        case SETUP.REC_LD: if (filled || sceneryFill) { const T = tb && tb[i] !== 255 ? bfill[tb[i]] : fill; T.moveTo(x0, y0); T.lineTo(x0, y1); T.lineTo(x1, y1); T.closePath(); } L(x0, y0, x1, y1); if (e & 8) L(x0, y0, x0, y1); if (e & 4) L(x0, y1, x1, y1); break;
+        case SETUP.REC_RD: if (filled || sceneryFill) { const T = tb && tb[i] !== 255 ? bfill[tb[i]] : fill; T.moveTo(x1, y0); T.lineTo(x1, y1); T.lineTo(x0, y1); T.closePath(); } L(x0, y1, x1, y0); if (e & 2) L(x1, y0, x1, y1); if (e & 4) L(x0, y1, x1, y1); break;
         case SETUP.SPACE_DOT: dots.rect(x0 + s35 / 2 - 0.75, y0 + s35 / 2 - 0.75, 1.5, 1.5); break;
         default: objs.push([t, x0, y0, mx, my]);
       }
     }
     if (filled) { g.fillStyle = COLORS.wallFill; g.fill(fill); }
     else if (wallPat) {   // rock, darker deep inside, rim-lit along the faces that meet open space
-      g.fillStyle = wallPat; g.fill(fill);
-      g.save(); g.clip(fill); g.lineJoin = "round";
-      g.strokeStyle = "rgba(110,150,255,0.10)"; g.lineWidth = 16 * k; g.stroke(line);
-      g.strokeStyle = "rgba(150,185,255,0.16)"; g.lineWidth = 5 * k; g.stroke(line);
-      g.restore();
+      // each island its own biome rock (world-anchored, seamless), rim-lit along the crust, then surface features
+      const ox = cx - camX * k, oy = cy + camY * k;
+      for (let b = 0; b < BIOMES.length; b++) {
+        if (!this.terrain.biomesUsed.has(b)) continue;
+        const pat = this.terrain.pattern(b, k, -k, ox, oy); if (!pat) continue;
+        g.fillStyle = pat; g.fill(bfill[b]);
+        g.save(); g.clip(bfill[b]); g.lineJoin = "round";
+        g.strokeStyle = "rgba(120,150,210,0.07)"; g.lineWidth = 16 * k; g.stroke(line);
+        g.strokeStyle = "rgba(160,185,235,0.12)"; g.lineWidth = 5 * k; g.stroke(line);
+        g.restore();
+      }
+      g.fillStyle = wallPat; g.fill(fill);   // anything outside a detected island (should be none)
+      this.drawTerrainFeatures(m, cx, cy, camX, camY, k);
     }
     // classic: crisp 1-device-pixel-ish blue lines on black (wallColor = colour 2, #4E7CFF); no fill, no glow
     g.lineCap = "square"; g.lineJoin = "miter"; g.strokeStyle = COLORS.wall;

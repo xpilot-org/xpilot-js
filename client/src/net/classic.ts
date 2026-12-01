@@ -238,7 +238,8 @@ export class ClassicClient {
     if (t.turnresistance !== undefined) w.c(PKT.TURNRESISTANCE).h(Math.trunc(T.turnresistance * 256));
     this.flush();
   }
-  private writeDisplay() { this.w.c(PKT.DISPLAY).h(this.viewW).h(this.viewH).c(4).c(64); }
+  // 4 debris colours (temperature), spark_rand 128 = MAX_SPARK_RAND: every spark every frame (classic default 0.5 → 64)
+  private writeDisplay() { this.w.c(PKT.DISPLAY).h(this.viewW).h(this.viewH).c(4).c(128); }
   /** Ask the server for a new view size (pixels of world shown; the server clamps to 384..1024). */
   setView(w: number, h: number, send = true) {
     const cw = Math.max(MIN_VIEW_SIZE, Math.min(MAX_VIEW_SIZE, Math.round(w))), ch = Math.max(MIN_VIEW_SIZE, Math.min(MAX_VIEW_SIZE, Math.round(h)));

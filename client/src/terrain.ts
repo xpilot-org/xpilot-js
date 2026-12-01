@@ -1,0 +1,212 @@
+// Scenery terrain: every wall "island" (connected wall blocks, or one NG polygon) gets its own biome, a seamless
+// procedural rock texture and matching low-profile surface details just inside its crust. Everything is computed once
+// per map; per frame it is a few pattern fills and the Path2Ds of the visible 256 px chunks.
+import { GameMap } from "./net/map";
+import { PolyMap } from "./net/polymap";
+import { SETUP, BLOCK_SZ as B } from "./net/proto";
+
+export const BIOMES = ["basalt", "rust", "emerald", "obsidian", "hull"] as const;
+type Biome = number;
+
+function rng(seed: number) { return () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+export function hashStr(s: string) { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; }
+const hash2 = (a: number, b: number) => { let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x632be5ab, 0xc2b2ae35); h ^= h >>> 15; return h >>> 0; };
+const mk = (w: number, h: number) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
+
+// ---------------------------------------------------------------- textures (seamless: every term is periodic in the tile)
+const TINT: [number, number, number][] = [[0.62, 0.72, 1.0], [1.0, 0.6, 0.4], [0.42, 0.85, 0.62], [0.55, 0.48, 0.85], [0.66, 0.71, 0.8]];
+const VEIN: [number, number, number][] = [[0.25, 0.35, 0.55], [0.85, 0.45, 0.18], [0.25, 0.95, 0.55], [0.55, 0.85, 1.0], [0.3, 0.6, 0.85]];
+function biomeTile(seed: number, biome: Biome): HTMLCanvasElement {
+  const S = 256, R = rng(seed ^ (biome * 0x51ed27));
+  const grids = [4, 8, 16, 32, 64].map(n => { const a = new Float32Array(n * n); for (let i = 0; i < a.length; i++) a[i] = R(); return { n, a }; });
+  const vn = (u: number, v: number, gi: number) => {
+    const { n, a } = grids[gi], fx = u * n, fy = v * n, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+    const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty), i = (X: number, Y: number) => a[(((Y % n) + n) % n) * n + (((X % n) + n) % n)];
+    const top = i(x0, y0) + (i(x0 + 1, y0) - i(x0, y0)) * sx, bot = i(x0, y0 + 1) + (i(x0 + 1, y0 + 1) - i(x0, y0 + 1)) * sx;
+    return top + (bot - top) * sy;
+  };
+  const craters = biome === 0 || biome === 3 ? Array.from({ length: biome === 0 ? 6 : 3 }, () => ({ x: R() * S, y: R() * S, r: 6 + R() * 18 })) : [];
+  const kx = Math.floor(R() * 3) - 1, bands = biome === 1 ? 9 : 5;       // integer slopes keep strata periodic
+  const [tr, tg, tb] = TINT[biome], [vr, vg, vb] = VEIN[biome];
+  const c = mk(S, S), g = c.getContext("2d")!, img = g.createImageData(S, S), d = img.data;
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const u = x / S, v = y / S;
+    const fbm = vn(u, v, 0) * 0.45 + vn(u, v, 1) * 0.27 + vn(u, v, 2) * 0.15 + vn(u, v, 3) * 0.09 + vn(u, v, 4) * 0.04;
+    const ridge = 1 - Math.abs(2 * vn(u, v, 2) - 1);
+    const strata = Math.sin(2 * Math.PI * (bands * v + kx * u) + fbm * 3.2);
+    let L = 0.075 + 0.08 * fbm + 0.045 * ridge ** 3 + (biome === 1 ? 0.035 : 0.014) * strata + 0.018 * (vn(u, v, 4) - 0.5);
+    if (biome === 3) L *= 0.7;                                            // obsidian: darker glassy body
+    if (biome === 4) {                                                    // hull plating: panel seams + rivets on a 64 px grid
+      const px = x % 64, py = y % 64, off = (Math.floor(y / 64) % 2) * 32, qx = (x + off) % 64;
+      L = 0.085 + 0.03 * fbm + 0.01 * (vn(u, v, 4) - 0.5);
+      if (py < 1 || qx < 1) L *= 0.45; else if (py < 2 || qx < 2) L *= 1.35;
+      if ((px === 6 || px === 58) && (py % 16 === 8)) L += 0.07;
+    }
+    for (const cr of craters) {
+      let dx = Math.abs(x - cr.x), dy = Math.abs(y - cr.y); dx = Math.min(dx, S - dx); dy = Math.min(dy, S - dy);
+      const q = Math.hypot(dx, dy) / cr.r;
+      if (q < 1) L *= 0.62 + 0.25 * q * q; else if (q < 1.25) L += 0.025 * (1.25 - q) * 4;
+    }
+    const vein = Math.abs(vn(u, v, 1) + 0.5 * vn(u, v, 3) - 0.75);
+    const vw = biome === 2 || biome === 3 ? 0.018 : biome === 4 ? 0 : 0.01;
+    const vv = vw && vein < vw ? (vw - vein) / vw : 0;
+    const k = biome === 2 || biome === 3 ? 0.32 : 0.16;
+    const o = (y * S + x) * 4;
+    d[o] = Math.min(255, (L * tr + vv * vr * k) * 255); d[o + 1] = Math.min(255, (L * tg + vv * vg * k) * 255);
+    d[o + 2] = Math.min(255, (L * tb + vv * vb * k) * 255); d[o + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+
+// ---------------------------------------------------------------- surface features
+interface ChunkArt { fill: Path2D[]; stroke: Path2D[]; glow: Path2D[] }   // indexed by biome
+const FEAT = [   // per biome: fill, stroke, glow colours
+  { fill: "rgba(70,82,104,0.85)", stroke: "rgba(150,170,210,0.45)", glow: "" },
+  { fill: "rgba(120,64,34,0.8)", stroke: "rgba(230,140,70,0.5)", glow: "rgba(255,120,40,0.55)" },
+  { fill: "rgba(24,70,44,0.85)", stroke: "rgba(90,220,140,0.45)", glow: "rgba(120,255,170,0.5)" },
+  { fill: "rgba(70,60,120,0.8)", stroke: "rgba(170,200,255,0.7)", glow: "rgba(150,210,255,0.6)" },
+  { fill: "rgba(60,68,80,0.9)", stroke: "rgba(160,175,200,0.55)", glow: "rgba(255,90,70,0.6)" },
+];
+const CH = 256;
+
+/** Decorate one crust segment p→q (world px, y up); n = inward unit normal. Depth stays ≤ 7 px inside the wall. */
+function decorate(art: ChunkArt, b: Biome, px: number, py: number, qx: number, qy: number, nx: number, ny: number, seed: number) {
+  const R = rng(seed), len = Math.hypot(qx - px, qy - py); if (len < 4) return;
+  const tx = (qx - px) / len, ty = (qy - py) / len;
+  const at = (s: number, dpt: number): [number, number] => [px + tx * s + nx * dpt, py + ty * s + ny * dpt];
+  const F = art.fill[b], S = art.stroke[b], G = art.glow[b];
+  const count = Math.max(1, Math.round(len / 14));
+  for (let i = 0; i < count; i++) {
+    const s = (i + 0.2 + R() * 0.6) * len / count;
+    if (b === 0) {        // basalt: crags / rubble lumps on the crust
+      const w = 4 + R() * 6, h = 2 + R() * 4; const a = at(s - w / 2, 0.5), m = at(s - w * 0.1, h), m2 = at(s + w * 0.25, h * 0.6), e = at(s + w / 2, 0.5);
+      F.moveTo(...a); F.lineTo(...m); F.lineTo(...m2); F.lineTo(...e); F.closePath(); S.moveTo(...a); S.lineTo(...m); S.lineTo(...m2);
+    } else if (b === 1) { // rust: copper strata flakes + rare hot nodes
+      const w = 6 + R() * 8, d1 = 1.5 + R() * 3; S.moveTo(...at(s - w / 2, d1)); S.lineTo(...at(s + w / 2, d1 + (R() - 0.5) * 1.5));
+      if (R() < 0.18) { const c = at(s, 3 + R() * 2); G.moveTo(c[0] + 1.3, c[1]); G.arc(c[0], c[1], 1.3, 0, 7); }
+    } else if (b === 2) { // emerald: moss tufts and glowing micro-vents
+      const c = at(s, 1); S.moveTo(...c); S.quadraticCurveTo(...at(s + 2 + R() * 3, 3), ...at(s + (R() - 0.5) * 5, 5 + R() * 2));
+      if (R() < 0.25) { const v = at(s + 3, 3.5); G.moveTo(v[0] + 1.1, v[1]); G.arc(v[0], v[1], 1.1, 0, 7); }
+    } else if (b === 3) { // obsidian: crystal shards growing inward from the crust
+      const w = 2 + R() * 3, h = 4 + R() * 3.5, lean = (R() - 0.5) * 3;
+      const a = at(s - w / 2, 0.5), tip = at(s + lean, h), e = at(s + w / 2, 0.5);
+      F.moveTo(...a); F.lineTo(...tip); F.lineTo(...e); F.closePath(); S.moveTo(...a); S.lineTo(...tip); S.lineTo(...e);
+      if (R() < 0.2) { G.moveTo(tip[0] + 0.9, tip[1]); G.arc(tip[0], tip[1], 0.9, 0, 7); }
+    } else {              // hull: rivets along a trim line, panel notches, rare warning light
+      if (i === 0) { S.moveTo(...at(0, 3)); S.lineTo(...at(len, 3)); }
+      const r = at(s, 5.2); F.moveTo(r[0] + 0.9, r[1]); F.arc(r[0], r[1], 0.9, 0, 7);
+      if (R() < 0.3) { S.moveTo(...at(s + 4, 0.5)); S.lineTo(...at(s + 4, 3)); }
+      if (R() < 0.06) { const l = at(s - 3, 1.8); G.moveTo(l[0] + 1, l[1]); G.arc(l[0], l[1], 1, 0, 7); }
+    }
+  }
+}
+
+export class Terrain {
+  ready = false; key = "";
+  private seed = 0; private tiles: (CanvasPattern | null)[] = [];
+  /** block maps: biome per block (255 = none); poly maps: biome per polygon */
+  blockBiome: Uint8Array | null = null; polyBiome: Uint8Array | null = null;
+  private chunks = new Map<number, ChunkArt>(); private NX = 1; private NY = 1; private MW = 1; private MH = 1;
+  biomesUsed = new Set<number>();
+
+  build(m: GameMap | PolyMap, g: CanvasRenderingContext2D) {
+    const key = m.setup.name + "|" + m.setup.width + "x" + m.setup.height + "|" + (m instanceof PolyMap ? "p" : "b");
+    if (key === this.key) return; this.key = key;
+    this.seed = hashStr(m.setup.name || "xpilot"); this.chunks.clear(); this.biomesUsed.clear(); this.tiles = [];
+    this.MW = m.setup.width; this.MH = m.setup.height; this.NX = Math.ceil(this.MW / CH); this.NY = Math.ceil(this.MH / CH);
+    if (m instanceof PolyMap) this.buildPoly(m); else this.buildBlocks(m);
+    for (let b = 0; b < BIOMES.length; b++) this.tiles.push(this.biomesUsed.has(b) ? g.createPattern(biomeTile(this.seed, b), "repeat") : null);
+    this.ready = true;
+  }
+  private biomeFor(id: number, cx: number, cy: number) {
+    // deterministic from map + island; neighbouring islands avoid repeating the same biome where possible
+    return hash2(this.seed, id * 7919 + Math.floor(cx / 700) * 131 + Math.floor(cy / 700)) % BIOMES.length;
+  }
+  private art(x: number, y: number): ChunkArt {
+    const cx = Math.min(this.NX - 1, Math.max(0, Math.floor(x / CH))), cy = Math.min(this.NY - 1, Math.max(0, Math.floor(y / CH))), k = cy * this.NX + cx;
+    let a = this.chunks.get(k);
+    if (!a) { a = { fill: BIOMES.map(() => new Path2D()), stroke: BIOMES.map(() => new Path2D()), glow: BIOMES.map(() => new Path2D()) }; this.chunks.set(k, a); }
+    return a;
+  }
+  private buildBlocks(m: GameMap) {
+    const X = m.X, Y = m.Y, solid = (t: number) => t === SETUP.FILLED || t === SETUP.FILLED_NO_DRAW || t === SETUP.FUEL || (t >= SETUP.REC_RU && t <= SETUP.REC_LD);
+    const id = new Int32Array(X * Y).fill(-1); let n = 0; const biome = new Uint8Array(X * Y).fill(255);
+    const stack: number[] = [];
+    for (let i = 0; i < X * Y; i++) {
+      if (id[i] >= 0 || !solid(m.data[i])) continue;
+      const cells: number[] = []; stack.push(i); id[i] = n;
+      while (stack.length) {
+        const c = stack.pop()!; cells.push(c); const x = Math.floor(c / Y), y = c % Y;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          let nx = x + dx, ny = y + dy;
+          if (nx < 0 || nx >= X || ny < 0 || ny >= Y) { if (!m.wrap) continue; nx = (nx + X) % X; ny = (ny + Y) % Y; }
+          const j = nx * Y + ny; if (id[j] < 0 && solid(m.data[j])) { id[j] = n; stack.push(j); }
+        }
+      }
+      let sx = 0, sy = 0; for (const c of cells) { sx += Math.floor(c / Y); sy += c % Y; }
+      const b = this.biomeFor(n, (sx / cells.length) * B, (sy / cells.length) * B);
+      for (const c of cells) biome[c] = b; this.biomesUsed.add(b); n++;
+    }
+    this.blockBiome = biome;
+    // crust segments: outline edges facing open space (edges bits: 1 up, 2 right, 4 down, 8 left) and slope diagonals
+    for (let x = 0; x < X; x++) for (let y = 0; y < Y; y++) {
+      const i = x * Y + y, b = biome[i]; if (b === 255) continue;
+      const e = m.edges[i], x0 = x * B, y0 = y * B, x1 = x0 + B, y1 = y0 + B, sd = hash2(this.seed, i);
+      const A = this.art(x0 + B / 2, y0 + B / 2);
+      if (e & 1) decorate(A, b, x0, y1, x1, y1, 0, -1, sd);
+      if (e & 4) decorate(A, b, x1, y0, x0, y0, 0, 1, sd + 1);
+      if (e & 8) decorate(A, b, x0, y0, x0, y1, 1, 0, sd + 2);
+      if (e & 2) decorate(A, b, x1, y1, x1, y0, -1, 0, sd + 3);
+      const t = m.data[i], s = Math.SQRT1_2;   // slopes: the solid half is named by its right-angle corner
+      if (t === SETUP.REC_LU) decorate(A, b, x0, y0, x1, y1, -s, s, sd + 4);        // solid upper-left
+      else if (t === SETUP.REC_RU) decorate(A, b, x0, y1, x1, y0, s, s, sd + 4);   // solid upper-right
+      else if (t === SETUP.REC_LD) decorate(A, b, x0, y1, x1, y0, -s, -s, sd + 4); // solid lower-left
+      else if (t === SETUP.REC_RD) decorate(A, b, x0, y0, x1, y1, s, -s, sd + 4);  // solid lower-right
+    }
+  }
+  private buildPoly(m: PolyMap) {
+    const pb = new Uint8Array(m.polys.length);
+    m.polys.forEach((p, i) => {
+      const b = this.biomeFor(i, (p.minX + p.maxX) / 2, (p.minY + p.maxY) / 2); pb[i] = b; this.biomesUsed.add(b);
+      if (m.pstyles[p.style].flags & 4) return;   // invisible
+      const n = p.pts.length / 2; let area = 0;
+      for (let j = 0; j < n; j++) { const q = (j + 1) % n; area += p.pts[2 * j] * p.pts[2 * q + 1] - p.pts[2 * q] * p.pts[2 * j]; }
+      const sgn = area > 0 ? 1 : -1;   // CCW (y up): interior is to the left of each edge
+      for (let j = 0; j < n; j++) {
+        if (p.edgeStyles && p.edgeStyles[j] === 0) continue;   // internal edge
+        const q = (j + 1) % n, ax = p.pts[2 * j], ay = p.pts[2 * j + 1], bx = p.pts[2 * q], by = p.pts[2 * q + 1], L = Math.hypot(bx - ax, by - ay); if (!L) continue;
+        const nx = -(by - ay) / L * sgn, ny = (bx - ax) / L * sgn;
+        // long edges are split so each piece lands in the chunk it decorates
+        const pieces = Math.max(1, Math.ceil(L / 120));
+        for (let k = 0; k < pieces; k++) {
+          const t0 = k / pieces, t1 = (k + 1) / pieces, sx = ax + (bx - ax) * t0, sy = ay + (by - ay) * t0, ex = ax + (bx - ax) * t1, ey = ay + (by - ay) * t1;
+          decorate(this.art((sx + ex) / 2, (sy + ey) / 2), b, sx, sy, ex, ey, nx, ny, hash2(this.seed, i * 65537 + j * 31 + k));
+        }
+      }
+    });
+    this.polyBiome = pb;
+  }
+  /** rock pattern for a biome, anchored to world space by the given matrix values */
+  pattern(b: number, a: number, d: number, e: number, f: number): CanvasPattern | null {
+    const p = this.tiles[b]; if (!p) return null; p.setTransform(new DOMMatrix([a, 0, 0, d, e, f])); return p;
+  }
+  /** surface features of the chunks inside the view; g must carry the world transform for wrap offset (dx, dy) */
+  drawFeatures(g: CanvasRenderingContext2D, vx0: number, vy0: number, vx1: number, vy1: number, k: number, wrap: boolean, setT: (dx: number, dy: number) => void) {
+    const cx0 = Math.floor(vx0 / CH), cx1 = Math.floor(vx1 / CH), cy0 = Math.floor(vy0 / CH), cy1 = Math.floor(vy1 / CH);
+    const lw = Math.max(0.6, 1 / k);
+    for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) {
+      const qx = Math.floor(cx / this.NX), qy = Math.floor(cy / this.NY);
+      if (!wrap && (qx || qy)) continue;
+      const a = this.chunks.get((cy - qy * this.NY) * this.NX + (cx - qx * this.NX)); if (!a) continue;
+      setT(qx * this.MW, qy * this.MH);
+      for (let b = 0; b < BIOMES.length; b++) {
+        if (!this.biomesUsed.has(b)) continue; const st = FEAT[b];
+        g.fillStyle = st.fill; g.fill(a.fill[b]);
+        g.strokeStyle = st.stroke; g.lineWidth = lw; g.lineCap = "round"; g.lineJoin = "round"; g.stroke(a.stroke[b]);
+        if (st.glow) { g.fillStyle = st.glow; g.fill(a.glow[b]); }
+      }
+    }
+  }
+}
