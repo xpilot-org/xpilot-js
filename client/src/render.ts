@@ -338,14 +338,66 @@ export class Renderer {
     const objs: [number, number, number, number, number][] = [];   // type, screen x (left), y (top), mx, my
     const L = (x1: number, y1: number, x2: number, y2: number) => { line.moveTo(x1, y1); line.lineTo(x2, y2); };
     const s35 = B * k;
+    // Scenery: walls a little less perfect. Every wall vertex is nudged by a smooth, map-periodic noise field (±2 px in
+    // world units, a function of world position only, so neighbouring blocks still meet exactly and fill + outline agree),
+    // edges are subdivided so the wobble shows, and convex outline corners are rounded off (r ≈ 5 px).
+    const org = sceneryFill, MWw = m.X * B, MHw = m.Y * B, LS = B / 2, NX = m.X * 2, NY = m.Y * 2, AMP = 2;
+    const hsh = (ix: number, iy: number, o: number) => { ix = ((ix % NX) + NX) % NX; iy = ((iy % NY) + NY) % NY;
+      let h = Math.imul(ix * 374761393 + iy * 668265263 + o * 2246822519, 1274126177); h ^= h >>> 13; h = Math.imul(h, 1103515245); return ((h >>> 8) & 0xffff) / 32767.5 - 1; };
+    const nz = (x: number, y: number, o: number) => { const fx = x / LS, fy = y / LS, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+      const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty), a = hsh(x0, y0, o), b = hsh(x0 + 1, y0, o), c = hsh(x0, y0 + 1, o), d = hsh(x0 + 1, y0 + 1, o);
+      return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy; };
+    // world point (unwrapped wx, wy; noise sampled map-periodically) → screen
+    const SP = (wx: number, wy: number): [number, number] => { const px = ((wx % MWw) + MWw) % MWw, py = ((wy % MHw) + MHw) % MHw;
+      return [cx + (wx + AMP * nz(px, py, 1) - camX) * k, cy - (wy + AMP * nz(px, py, 2) - camY) * k]; };
+    const SUB = 3, R5 = 5;
+    // one closed block polygon (world points, CCW in y-up), each edge flagged as outline or not; corners flagged convex get rounded
+    const orgPoly = (P: Path2D, pts: [number, number][], out: boolean[], round: boolean[]) => {
+      const n = pts.length, seq: [number, number, boolean][] = [];   // world points + "edge leading here is outline"
+      for (let j = 0; j < n; j++) {
+        const [ax, ay] = pts[j], [bx2, by2] = pts[(j + 1) % n], len = Math.hypot(bx2 - ax, by2 - ay), ux = (bx2 - ax) / len, uy = (by2 - ay) / len;
+        const t0 = round[j] ? R5 : 0, t1 = round[(j + 1) % n] ? R5 : 0;
+        for (let q = 0; q <= SUB; q++) { const t = t0 + (len - t0 - t1) * q / SUB; seq.push([ax + ux * t, ay + uy * t, q > 0 && out[j]]); }
+      }
+      const scr = seq.map(([x, y]) => SP(x, y));
+      P.moveTo(...scr[0]); for (let j = 1; j < scr.length; j++) P.lineTo(...scr[j]); P.closePath();
+      // outline: straight runs on outline edges, and a quadratic round-off through the original corner where both sides are outline
+      for (let j = 0, q = 0; j < n; j++) {
+        const base = j * (SUB + 1);
+        if (out[j]) { line.moveTo(...scr[base]); for (let r = 1; r <= SUB; r++) line.lineTo(...scr[base + r]); }
+        const nj = (j + 1) % n;
+        if (round[nj]) { const a = scr[base + SUB], b = scr[nj * (SUB + 1)], c = SP(pts[nj][0], pts[nj][1]);
+          if (out[j] && out[nj]) { line.moveTo(...a); line.quadraticCurveTo(c[0], c[1], b[0], b[1]); }
+          P.moveTo(...a); P.quadraticCurveTo(c[0], c[1], b[0], b[1]); P.lineTo(...a); P.closePath(); }
+        q++;
+      }
+    };
     for (let bx = bx0; bx <= bx1; bx++) for (let by = by0; by <= by1; by++) {
       let mx = bx, my = by;
       if (mx < 0 || mx >= m.X || my < 0 || my >= m.Y) { if (!wrap) continue; mx = ((mx % m.X) + m.X) % m.X; my = ((my % m.Y) + m.Y) % m.Y; }
       const i = mx * m.Y + my, t = m.data[i]; if (!t) continue;
       const x0 = cx + (bx * B - camX) * k, y1 = cy - (by * B - camY) * k, x1 = x0 + s35, y0 = y1 - s35;   // y0 = top
       const e = grid ? m.grid[i] : m.edges[i];
+      if (org && t >= SETUP.REC_RU && t <= SETUP.REC_LD) {   // slopes: same wobble (no rounding), so they meet the blocks around them
+        const wx = bx * B, wy = by * B, P2 = tb && tb[i] !== 255 ? bfill[tb[i]] : fill;
+        const BL: [number, number] = [wx, wy], BR: [number, number] = [wx + B, wy], TR: [number, number] = [wx + B, wy + B], TL: [number, number] = [wx, wy + B];
+        const no = [false, false, false];
+        if (t === SETUP.REC_LU) orgPoly(P2, [BL, TR, TL], [true, !!(e & 1), !!(e & 8)], no);
+        else if (t === SETUP.REC_RU) orgPoly(P2, [BR, TR, TL], [!!(e & 2), !!(e & 1), true], no);
+        else if (t === SETUP.REC_LD) orgPoly(P2, [BL, BR, TL], [!!(e & 4), true, !!(e & 8)], no);
+        else orgPoly(P2, [BL, BR, TR], [!!(e & 4), !!(e & 2), true], no);
+        continue;
+      }
       switch (t) {
         case SETUP.FILLED: case SETUP.FILLED_NO_DRAW: case SETUP.FUEL:
+          if (org) {   // corners BL, BR, TR, TL (world, y up); edges bottom(4), right(2), top(1), left(8)
+            const wx = bx * B, wy = by * B, ed = m.edges[i], o = [!!(ed & 4), !!(ed & 2), !!(ed & 1), !!(ed & 8)];
+            const P2 = tb && tb[i] !== 255 ? bfill[tb[i]] : fill;
+            // a corner is rounded (cut by R5 on both sides, filled back with a curve) only where both edges meeting there face open space
+            orgPoly(P2, [[wx, wy], [wx + B, wy], [wx + B, wy + B], [wx, wy + B]], o, [o[3] && o[0], o[0] && o[1], o[1] && o[2], o[2] && o[3]]);
+            if (t === SETUP.FUEL) objs.push([t, x0, y0, mx, my]);
+            break;
+          }
           if (filled || sceneryFill) (tb && tb[i] !== 255 ? bfill[tb[i]] : fill).rect(x0, y0, s35, s35);
           if (e & 8) L(x0, y0, x0, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); if (e & 4) L(x0, y1, x1, y1);
           if (t === SETUP.FUEL) objs.push([t, x0, y0, mx, my]);
@@ -395,7 +447,7 @@ export class Renderer {
       this.drawTerrainFeatures(m, cx, cy, camX, camY, k);
     }
     // classic: crisp 1-device-pixel-ish blue lines on black (wallColor = colour 2, #4E7CFF); no fill, no glow
-    g.lineCap = "square"; g.lineJoin = "miter"; g.strokeStyle = COLORS.wall;
+    g.lineCap = org ? "round" : "square"; g.lineJoin = org ? "round" : "miter"; g.strokeStyle = COLORS.wall;
     g.lineWidth = grid ? Math.max(1 / this.dpr, Math.min(1.6, k)) : lw;
     if (!grid && !sceneryFill) { g.shadowColor = "rgba(78,124,255,0.55)"; g.shadowBlur = 6 * k; }
     g.stroke(line); g.shadowBlur = 0;

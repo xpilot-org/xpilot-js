@@ -8,13 +8,13 @@ import { SETUP, BLOCK_SZ as B } from "./net/proto";
 export const BIOMES = ["basalt", "sandstone", "magma", "ice", "moss", "amethyst", "brass", "sulfur"] as const;
 /** Per biome: rock tint, vein/fissure colour, vein width & strength, strata strength & band count, craters, body brightness,
  *  rim (crust light) colour. Kept dark so ships, shots and sparks still pop, but each with its own clear hue. */
-interface BiomeP { tint: [number, number, number]; vein: [number, number, number]; vw: number; vk: number; strata: number; bands: number; craters: number; L: number; panels?: boolean; facets?: boolean; rim: string }
+interface BiomeP { tint: [number, number, number]; vein: [number, number, number]; vw: number; vk: number; strata: number; bands: number; craters: number; L: number; panels?: boolean; facets?: boolean; jungle?: boolean; rim: string }
 export const BIOME_P: BiomeP[] = [
   { tint: [0.62, 0.72, 1.0], vein: [0.3, 0.4, 0.6],  vw: 0.010, vk: 0.16, strata: 0.014, bands: 5, craters: 6, L: 1.0,  rim: "140,165,215" },   // basalt / slate
   { tint: [1.25, 0.62, 0.36], vein: [1.0, 0.7, 0.45], vw: 0.008, vk: 0.14, strata: 0.034, bands: 11, craters: 0, L: 1.12, rim: "255,150,95" },   // Martian sandstone canyon
   { tint: [0.5, 0.42, 0.5],  vein: [1.0, 0.5, 0.12], vw: 0.022, vk: 0.75, strata: 0.01, bands: 4, craters: 3, L: 0.72, rim: "255,120,50" },    // obsidian with magma fissures
   { tint: [0.55, 0.85, 1.25], vein: [0.75, 0.95, 1.0], vw: 0.014, vk: 0.3, strata: 0.012, bands: 3, craters: 0, L: 1.05, facets: true, rim: "150,225,255" },   // glacial ice cavern
-  { tint: [0.36, 0.95, 0.75], vein: [0.3, 1.0, 0.8], vw: 0.02, vk: 0.42, strata: 0.012, bands: 5, craters: 0, L: 0.95, rim: "90,240,190" },   // bioluminescent moss
+  { tint: [0.42, 0.95, 0.45], vein: [0.55, 1.0, 0.35], vw: 0.02, vk: 0.42, strata: 0.006, bands: 5, craters: 0, L: 0.95, jungle: true, rim: "120,235,110" },   // jungle: moss, roots, vines
   { tint: [0.85, 0.52, 1.2], vein: [0.95, 0.65, 1.0], vw: 0.016, vk: 0.38, strata: 0.01, bands: 4, craters: 2, L: 0.95, facets: true, rim: "200,150,255" },   // amethyst geode
   { tint: [1.05, 0.82, 0.48], vein: [0.3, 0.6, 0.85], vw: 0, vk: 0, strata: 0, bands: 5, craters: 0, L: 1.0, panels: true, rim: "235,195,120" },   // weathered brass hull
   { tint: [1.15, 0.95, 0.38], vein: [1.0, 0.92, 0.35], vw: 0.009, vk: 0.22, strata: 0.04, bands: 8, craters: 1, L: 1.0, rim: "240,210,90" },    // ochre / sulfur strata
@@ -63,6 +63,20 @@ function biomeTile(seed: number, biome: Biome): HTMLCanvasElement {
       if (py < 1 || qx < 1) L *= 0.45; else if (py < 2 || qx < 2) L *= 1.35;
       if ((px === 6 || px === 58) && (py % 16 === 8)) L += 0.07;
     }
+    if (P.jungle) {   // layered jungle floor: deep forest green, dappled moss cushions, twisting roots and lime vines, leaf litter
+      const o = (y * S + x) * 4;
+      const moss = vn(u, v, 1) * 0.6 + vn(u, v, 2) * 0.4, dap = vn(u, v, 3), leaf = vn(u, v, 4);
+      const root = Math.abs(vn(u, v, 1) * 0.7 + vn(u, v, 2) * 0.3 - 0.5), vine = Math.abs(vn(u, v, 2) * 0.6 + vn(u, v, 3) * 0.4 - 0.52);
+      let r = 0.03 + 0.03 * fbm, gg = 0.08 + 0.10 * fbm, b = 0.035 + 0.03 * fbm;                       // dark forest earth
+      const cush = Math.max(0, Math.min(1, (moss - 0.48) * 4));                                         // moss cushions
+      r += cush * (0.025 + 0.04 * dap); gg += cush * (0.08 + 0.09 * dap); b += cush * 0.02;
+      if (dap > 0.62) { const k2 = (dap - 0.62) * 2.2; r += 0.05 * k2; gg += 0.09 * k2; }                // dappled light
+      if (root < 0.022) { const k2 = 1 - root / 0.022; r = r * (1 - k2) + 0.10 * k2; gg = gg * (1 - k2) + 0.065 * k2; b = b * (1 - k2) + 0.03 * k2; }   // roots
+      if (vine < 0.012) { const k2 = 1 - vine / 0.012; r += 0.10 * k2; gg += 0.26 * k2; b += 0.04 * k2; }  // lime vines
+      if (leaf > 0.7) { gg += 0.05 * (leaf - 0.7) * 3; r += 0.015; }                                      // leaf litter speckle
+      d[o] = Math.min(255, r * 255); d[o + 1] = Math.min(255, gg * 255); d[o + 2] = Math.min(255, b * 255); d[o + 3] = 255;
+      continue;
+    }
     for (const cr of craters) {
       let dx = Math.abs(x - cr.x), dy = Math.abs(y - cr.y); dx = Math.min(dx, S - dx); dy = Math.min(dy, S - dy);
       const q = Math.hypot(dx, dy) / cr.r;
@@ -86,7 +100,7 @@ const FEAT = [   // per biome: fill, stroke, glow colours
   { fill: "rgba(150,72,40,0.85)", stroke: "rgba(255,160,100,0.5)", glow: "" },                            // sandstone ledges
   { fill: "rgba(40,30,36,0.9)", stroke: "rgba(255,120,40,0.55)", glow: "rgba(255,140,40,0.8)" },          // magma vents
   { fill: "rgba(120,190,235,0.35)", stroke: "rgba(200,240,255,0.7)", glow: "rgba(190,240,255,0.6)" },     // icicles / frost
-  { fill: "rgba(20,80,60,0.8)", stroke: "rgba(80,240,180,0.5)", glow: "rgba(110,255,200,0.7)" },          // moss tendrils
+  { fill: "rgba(46,128,52,0.9)", stroke: "rgba(140,230,90,0.75)", glow: "rgba(190,255,140,0.75)" },        // jungle: moss cushions, grass, vines
   { fill: "rgba(110,60,160,0.75)", stroke: "rgba(215,170,255,0.7)", glow: "rgba(220,170,255,0.65)" },     // crystal clusters
   { fill: "rgba(120,96,52,0.9)", stroke: "rgba(230,195,120,0.55)", glow: "rgba(255,90,70,0.6)" },          // riveted brass
   { fill: "rgba(140,110,30,0.85)", stroke: "rgba(250,220,90,0.5)", glow: "rgba(255,230,90,0.55)" },       // sulfur crusts
@@ -139,12 +153,27 @@ function decorate(art: ChunkArt, b: Biome, px: number, py: number, qx: number, q
         const a = at(o - w / 2, 0.3), tip = at(o + (R() - 0.5), h), e = at(o + w / 2, 0.3); poly(F, [a, tip, e]); S.moveTo(...a); S.lineTo(...tip); }
       if (R() < 0.2) dot(G, at(s + 3, 1 + R() * 3), 0.7);
       s += n * 1.5;
-    } else if (b === 4) { // moss: curling tendrils, fungus bulbs on stalks, glowing spores
-      if (big || R() < 0.35) { const n = 1 + Math.floor(R() * 3);
-        for (let k = 0; k < n; k++) { const o = s + (k - (n - 1) / 2) * 2.5, h = 2.5 + R() * 3.5, top = at(o + (R() - 0.5) * 2, h);
-          S.moveTo(...at(o, 0.3)); S.quadraticCurveTo(...at(o + (R() - 0.5) * 3, h * 0.5), ...top); const r = 0.9 + R() * 0.9; dot(F, top, r); if (R() < 0.6) dot(G, top, r * 0.55); }
-      } else { const c = at(s, 0.6); S.moveTo(...c); S.bezierCurveTo(...at(s + 2.5 + R() * 2, 2), ...at(s - 2 - R() * 2, 4), ...at(s + (R() - 0.5) * 4, 5 + R() * 2));
-        if (R() < 0.35) dot(G, at(s + (R() - 0.5) * 5, 2 + R() * 4), 0.8); }
+    } else if (b === 4) { // jungle: moss cushions along the crust, grass tufts, hanging leafy vines, ferns, glowing spores
+      const r = R();
+      if (big || r < 0.3) {             // a thick moss cushion hugging the surface, often with grass growing out of it
+        const w = 6 + R() * 9, h = 1.6 + R() * 1.8;
+        F.moveTo(...at(s - w / 2, 0.2)); F.bezierCurveTo(...at(s - w / 2, h), ...at(s - w / 4, h * 1.4), ...at(s, h * 1.2));
+        F.bezierCurveTo(...at(s + w / 4, h * 1.5), ...at(s + w / 2, h), ...at(s + w / 2, 0.2)); F.closePath();
+        for (let k = 0; k < 3 + R() * 3; k++) { const o = s + (R() - 0.5) * w * 0.8, hh = 2 + R() * 3; S.moveTo(...at(o, 0.4)); S.quadraticCurveTo(...at(o + (R() - 0.5) * 2, hh * 0.6), ...at(o + (R() - 0.5) * 3, hh)); }
+        if (R() < 0.3) dot(G, at(s + (R() - 0.5) * w * 0.6, h * 0.8), 0.7);
+      } else if (r < 0.55) {            // grass tuft: a fan of thin blades
+        const n = 4 + Math.floor(R() * 4);
+        for (let k = 0; k < n; k++) { const f = (k / (n - 1) - 0.5), hh = 2.5 + R() * 3.5; S.moveTo(...at(s + f * 2, 0.3)); S.quadraticCurveTo(...at(s + f * 3, hh * 0.6), ...at(s + f * 5 + (R() - 0.5), hh)); }
+      } else if (r < 0.78) {            // leafy vine curling inward, leaves along it
+        const L2 = 4.5 + R() * 2.5, sw = (R() - 0.5) * 6; S.moveTo(...at(s, 0.3)); S.bezierCurveTo(...at(s + sw, L2 * 0.35), ...at(s - sw, L2 * 0.7), ...at(s + sw * 0.4, L2));
+        for (let k = 1; k <= 3; k++) { const t = k / 4, c = at(s + sw * (t < 0.5 ? t : 1 - t) * 1.2 + (k % 2 ? 1.2 : -1.2), L2 * t); dot(F, c, 0.8 + R() * 0.4); }
+        if (R() < 0.35) dot(G, at(s + sw * 0.4, L2), 0.75);
+      } else if (r < 0.92) {            // small fern: a spine with paired fronds
+        const hh = 4 + R() * 2.5, lean = (R() - 0.5) * 3; S.moveTo(...at(s, 0.3)); S.lineTo(...at(s + lean, hh));
+        for (let k = 1; k <= 4; k++) { const t = k / 5, px2 = s + lean * t, py2 = hh * t, fl = 1.8 * (1 - t) + 0.6; S.moveTo(...at(px2, py2)); S.lineTo(...at(px2 - fl, py2 + 0.8)); S.moveTo(...at(px2, py2)); S.lineTo(...at(px2 + fl, py2 + 0.8)); }
+      } else {                          // bioluminescent spore cluster / tiny blossoms
+        for (let k = 0; k < 2 + R() * 3; k++) dot(G, at(s + (R() - 0.5) * 5, 1 + R() * 4), 0.55 + R() * 0.5);
+      }
     } else if (b === 5) { // amethyst: crystal spire clusters (a tall central spire on set pieces), single shards between
       const n = big ? 3 + Math.floor(R() * 3) : 1 + Math.floor(R() * 2);
       for (let q = 0; q < n; q++) { const o = (q - (n - 1) / 2) * 2.2, mid = big && q === (n >> 1), w = mid ? 2.6 : 1.3 + R() * 1.4, h = mid ? 6.5 : 2.5 + R() * 3.5, lean = o * 0.5 + (R() - 0.5) * 1.2;
