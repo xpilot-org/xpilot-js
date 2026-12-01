@@ -6,8 +6,8 @@ export const WT_TIMEOUT_MS = 3000;
 export const META_TIMEOUT_MS = 2000;
 
 export type TransportKind = "wt" | "wss" | "relay";
-export type TransportLabel = "WT" | "WS" | "Relay";
-export const TRANSPORT_LABEL: Record<TransportKind, TransportLabel> = { wt: "WT", wss: "WS", relay: "Relay" };
+export type TransportLabel = "WebTransport" | "WebSocket" | "UDP-Relay";
+export const TRANSPORT_LABEL: Record<TransportKind, TransportLabel> = { wt: "WebTransport", wss: "WebSocket", relay: "UDP-Relay" };
 
 export interface DatagramTransport {
   readonly kind: TransportKind;
@@ -67,6 +67,37 @@ export function asBytes(value: unknown): Uint8Array | null {
   if (value instanceof ArrayBuffer) return new Uint8Array(value);
   if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
   return null;
+}
+
+/** Max bytes accepted on one WebTransport unidirectional stream (2-byte port + 64 KiB payload). */
+export const UNI_STREAM_MAX = 65538;
+
+/** Read a unidirectional stream to completion and concatenate its chunks. Returns null if it exceeds `cap` or errors. */
+export async function readUniStreamBytes(stream: ReadableStream<Uint8Array>, cap = UNI_STREAM_MAX): Promise<Uint8Array | null> {
+  const r = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { value, done } = await r.read();
+      if (done) break;
+      const b = asBytes(value);
+      if (!b || !b.length) continue;
+      if (total + b.length > cap) return null;
+      chunks.push(b);
+      total += b.length;
+    }
+  } catch {
+    return null;
+  } finally {
+    try { r.releaseLock(); } catch {}
+  }
+  if (!total) return new Uint8Array();
+  if (chunks.length === 1) return chunks[0];
+  const out = new Uint8Array(total);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.length; }
+  return out;
 }
 
 /** Standard Base64 (RFC 4648, with padding) → 32-byte SHA-256 digest of the leaf certificate DER. */
@@ -182,6 +213,7 @@ export class WebTransportTransport implements DatagramTransport {
     });
     this.sessionReady.catch(() => {});
     this.readLoop();
+    this.readIncomingUni();
     wt.closed.then(info => this.fail(info?.reason || "WebTransport closed."), () => this.fail("WebTransport closed."));
   }
   sendCtrl(obj: unknown) { this.writeBytes(enc.encode(JSON.stringify(obj))); }
@@ -195,19 +227,39 @@ export class WebTransportTransport implements DatagramTransport {
     this.bytesOut += b.length; this.writer.write(b).catch(() => {});
   }
   private fail(reason: string) { if (this.closed) return; this.closed = true; try { this.writer.releaseLock(); } catch {} this.onClose(reason); }
+  /** Datagram or finished uni-stream: same [u16be port][payload] / JSON-control handler. */
+  ingest(bytes: Uint8Array) {
+    if (!bytes.length || this.closed) return;
+    this.bytesIn += bytes.length;
+    if (isControlJson(bytes)) applyControl(this, dec.decode(bytes), this.ready);
+    else { const d = decodeDatagram(bytes); if (d) this.onDatagram(d.port, d.payload); }
+  }
   private async readLoop() {
     const r = this.wt.datagrams.readable.getReader();
     try {
       for (;;) {
         const { value, done } = await r.read();
         if (done || this.closed) break;
-        const bytes = asBytes(value); if (!bytes || !bytes.length) continue;
-        this.bytesIn += bytes.length;
-        if (isControlJson(bytes)) applyControl(this, dec.decode(bytes), this.ready);
-        else { const d = decodeDatagram(bytes); if (d) this.onDatagram(d.port, d.payload); }
+        const bytes = asBytes(value); if (bytes) this.ingest(bytes);
       }
     } catch { /* closed */ }
     this.fail(this.ready.v ? "WebTransport connection closed." : "Cannot reach the game over WebTransport.");
+  }
+  private async readIncomingUni() {
+    const incoming = this.wt.incomingUnidirectionalStreams;
+    if (!incoming) return;
+    const r = incoming.getReader();
+    try {
+      for (;;) {
+        const { value: stream, done } = await r.read();
+        if (done || this.closed) break;
+        if (stream) this.readOneUni(stream);
+      }
+    } catch { /* closed */ }
+  }
+  private async readOneUni(stream: ReadableStream<Uint8Array>) {
+    const bytes = await readUniStreamBytes(stream);
+    if (bytes) this.ingest(bytes);
   }
 }
 

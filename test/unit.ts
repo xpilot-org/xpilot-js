@@ -8,8 +8,8 @@ import { PolyMap, encodePolyMap, STYLE } from "../client/src/net/polymap";
 import { ClassicClient, decodeSelfItems, itemPickups } from "../client/src/net/classic";
 import {
   choosePath, connectTransport, decodeCertHash, decodeDatagram, encodeDatagram, fetchDirectory,
-  findServer, isControlJson, withPortQuery, TRANSPORT_LABEL, type DatagramTransport, type Directory,
-  type ServerTransports, type TransportKind,
+  findServer, isControlJson, readUniStreamBytes, withPortQuery, TRANSPORT_LABEL, WebTransportTransport,
+  type DatagramTransport, type Directory, type ServerTransports, type TransportKind,
 } from "../client/src/net/transport";
 import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/util";
 import { PKT } from "../client/src/net/proto";
@@ -432,4 +432,68 @@ test("connectTransport retries WT once after a cert-hash refresh, then uses trus
   assert.equal(hashes.length, 2);
   assert.notEqual(hashes[0], hashes[1]);
   assert.equal(lookups, 2);
+});
+
+test("status-line transport labels are spelled out", () => {
+  assert.equal(TRANSPORT_LABEL.wt, "WebTransport");
+  assert.equal(TRANSPORT_LABEL.wss, "WebSocket");
+  assert.equal(TRANSPORT_LABEL.relay, "UDP-Relay");
+});
+
+test("readUniStreamBytes concatenates chunks and rejects oversized streams", async () => {
+  const chunks = [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5])];
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) { for (const ch of chunks) c.enqueue(ch); c.close(); },
+  });
+  const got = await readUniStreamBytes(stream);
+  assert.deepEqual(got, new Uint8Array([1, 2, 3, 4, 5]));
+
+  const tooBig = new ReadableStream<Uint8Array>({
+    start(c) { c.enqueue(new Uint8Array(10)); c.close(); },
+  });
+  assert.equal(await readUniStreamBytes(tooBig, 4), null);
+});
+
+function fakeWebTransport(opts: { datagrams?: Uint8Array[]; uniStreams?: Uint8Array[][] }) {
+  let closeOk: (info?: { reason: string }) => void = () => {};
+  const closed = new Promise<{ reason: string } | undefined>(res => { closeOk = res; });
+  const datagrams = {
+    readable: new ReadableStream<Uint8Array>({
+      start(c) { for (const d of opts.datagrams || []) c.enqueue(d); },
+    }),
+    writable: new WritableStream<Uint8Array>({ write() {} }),
+  };
+  const incomingUnidirectionalStreams = new ReadableStream<ReadableStream<Uint8Array>>({
+    start(c) {
+      for (const chunks of opts.uniStreams || []) {
+        c.enqueue(new ReadableStream<Uint8Array>({
+          start(c2) { for (const ch of chunks) c2.enqueue(ch); c2.close(); },
+        }));
+      }
+    },
+  });
+  return {
+    ready: Promise.resolve(),
+    closed,
+    close() { closeOk({ reason: "closed" }); },
+    datagrams,
+    incomingUnidirectionalStreams,
+  } as unknown as WebTransport;
+}
+
+test("WebTransportTransport delivers uni-stream fallback packets into the same handler", async () => {
+  const payload = new Uint8Array(1500).fill(0xab);
+  const frame = encodeDatagram(15346, payload);
+  const mid = 100;
+  const wt = fakeWebTransport({ uniStreams: [[frame.subarray(0, mid), frame.subarray(mid)]] });
+  const t = new WebTransportTransport(wt);
+  const got = await new Promise<{ port: number; data: Uint8Array }>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timed out waiting for uni-stream datagram")), 1000);
+    t.onDatagram = (port, data) => { clearTimeout(timer); resolve({ port, data }); };
+  });
+  assert.equal(got.port, 15346);
+  assert.equal(got.data.length, 1500);
+  assert.deepEqual(got.data, payload);
+  assert.equal(t.bytesIn, frame.length);
+  t.close();
 });
