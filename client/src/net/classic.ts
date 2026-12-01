@@ -179,12 +179,17 @@ export class ClassicClient {
       if (status !== 0) return this.finish(`server refused contact: ${CONTACT_STATUS[status] || status}`);
       this.serverVersion = magicVersion(magic);
       this.version = Math.min(this.clientVersion, this.serverVersion);   // the server talks to us in our version
+      this.clientVersion = this.version;   // and every later packet (enter, verify) must carry that same magic
+      // (a classic 4.5.x server answers our 0x4F15 contact with its own 0x4501 magic instead of E_VERSION)
       this.phase = "queue"; this.tries = 0; this.lastTry = now();
       this.status(`server ${this.serverVersion.toString(16)} · protocol ${this.version.toString(16)}${this.isPoly ? " (NG polygon)" : ""}; joining as ${this.nick}…`);
       this.sendEnter();
     } else if (replyTo === ENTER_QUEUE_pack || replyTo === ENTER_GAME_pack) {
       if (status === 0x08 && this.phase === "queue" && this.tries < 5) {   // name in use: add a digit and retry
         this.nick = this.nick.replace(/\d*$/, "").slice(0, 13) + (this.tries + 2); this.tries++; this.sendEnter(); return;
+      }
+      if (status === E_VERSION && this.clientVersion !== 0x4501 && this.phase === "queue") {   // start over speaking classic
+        this.clientVersion = this.version = 0x4501; this.phase = "contact"; this.tries = 0; this.lastTry = now(); this.sendContact(); return;
       }
       if (status !== 0) return this.finish(`server refused join: ${CONTACT_STATUS[status] || status}`);
       const v = r.left >= 2 ? r.u16() : 0;

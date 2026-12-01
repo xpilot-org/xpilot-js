@@ -99,6 +99,13 @@ test("NG handshake: offers 0x4F15, falls back to classic 0x4501 on E_VERSION", (
   assert.equal(s.c.version, 0x4501); assert.equal(s.c.isPoly, false);
 });
 
+test("classic 4.5.x server accepting our 0x4F15 contact: we continue (enter/verify) with its 0x4501 magic", () => {
+  const s = fakeSession(0x4501);
+  s.c.input(15345, s.reply(0x4501f4ed, 0x31, 0));                // replies success, in its own version
+  assert.equal(s.c.version, 0x4501);
+  assert.equal(s.magicOf(s.sent[s.sent.length - 1].data) >>> 0, 0x4501f4ed, "ENTER carries the classic magic");
+});
+
 test("NG handshake + polygon setup over the reliable stream; POLYSTYLE is acked", () => {
   const s = fakeSession(0x4f15);
   s.c.input(15345, s.reply(0x4f15f4ed, 0x31, 0));
