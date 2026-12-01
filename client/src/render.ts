@@ -717,7 +717,7 @@ export class Renderer {
     const g = this.ctx, W = this.cssW, H = this.cssH, m = this.map;
     g.textAlign = "left"; g.textBaseline = "alphabetic";
     // live stats sit in the top bar (#stats); the map name is a small header over the radar (top-right)
-    let ry = 52;
+    let ry = 12;   // panes hug the top edge (the top bar is hidden while playing)
     if (m && this.radar) {
       const rw = this.radar.width / 2, rh = this.radar.height / 2, rx = W - rw - 12;
       // one rounded pane like the others: MAP NAME header inside the top, the radar below it (clipped to the corners)
@@ -764,7 +764,7 @@ export class Renderer {
     // ship status (top-left, under the bar): fuel bar + SPD/PWR/TRN, then the items you carry in a left-aligned column
     const s = f?.self;
     if (s) {
-      const w = 264, x = 12, y0 = 52, y = y0 + 12;   // name → bar gap matches bar → stats line   // room for "FUEL 1170" + "SPD 12 · PWR 45 · TRN 40" at 11px
+      const w = 264, x = 12, y0 = 12, y = y0 + 12;   // name → bar gap matches bar → stats line   // room for "FUEL 1170" + "SPD 12 · PWR 45 · TRN 40" at 11px
       // PILOT NAME header inside the top of the status pane (like MAP NAME in the radar pane and PILOTS in the list)
       // (the server's name for us once known, else the nick we joined with: never blank while playing)
       const me = (client.players.get(client.selfId)?.name || client.nick || "").toUpperCase();

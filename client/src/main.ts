@@ -139,7 +139,7 @@ function leave() {
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
 function overlay(mode: "connecting" | "error" | null, msg = "") {
   $("join").classList.toggle("hidden", !mode); $("join").dataset.mode = mode || "";
-  if (mode) { $("bar").classList.remove("auto"); if (msg) setStatus(msg, mode === "error", mode === "error"); }
+  if (mode) { if (msg) setStatus(msg, mode === "error", mode === "error"); }
   statusEl.scrollTop = statusEl.scrollHeight;
   $("retry").hidden = $("back").hidden = mode !== "error";
 }
@@ -231,9 +231,15 @@ const syncShift = (e: KeyboardEvent | MouseEvent | PointerEvent) => { if (!e.shi
 addEventListener("pointermove", syncShift, true); addEventListener("pointerdown", syncShift, true);
 document.addEventListener("mouseenter", syncShift as any); document.documentElement.addEventListener("mouseleave", syncShift);
 addEventListener("keydown", e => { if (!SHIFTS.includes(e.code) && e.key !== "Shift") syncShift(e); }, true);
+// ---------------------------------------------------------------- top bar: hidden while playing, revealed from the top edge
 let barTimer = 0;
-addEventListener("mousemove", () => { $("bar").classList.remove("auto"); clearTimeout(barTimer);
-  barTimer = setTimeout(() => { if (client?.phase === "playing") $("bar").classList.add("auto"); }, 2500) as unknown as number; });
+const openBar = () => { clearTimeout(barTimer); $("bar").classList.add("open"); };
+const closeBar = (delay = 350) => { clearTimeout(barTimer); barTimer = setTimeout(() => {
+  $("bar").classList.remove("open"); const f = document.activeElement as HTMLElement | null; if (f && $("bar").contains(f)) f.blur(); }, delay) as unknown as number; };
+$("barzone").addEventListener("mouseenter", openBar); $("bartab").addEventListener("mouseenter", openBar);
+$("bartab").onclick = e => { e.stopPropagation(); openBar(); };
+$("bar").addEventListener("mouseenter", () => clearTimeout(barTimer)); $("bar").addEventListener("mouseleave", () => closeBar());
+$("barclose").onclick = e => { e.stopPropagation(); closeBar(0); ($("barclose") as HTMLButtonElement).blur(); canvas.focus({ preventScroll: true }); };
 addEventListener("resize", () => { view = R.resize(); client?.setView(view.viewW, view.viewH); });
 // ---------------------------------------------------------------- zoom: wheel / trackpad pinch (ctrl+wheel), 9 out · 0 in · 8 reset
 const zoomBy = (f: number) => { R.setZoom(R.zoomTarget * f); showZoom(); };
@@ -270,7 +276,7 @@ function loop(now: number) {
   hud.thrusting = !!client && (client.keyv[30 >> 3] & (1 << (30 & 7))) !== 0 && !!frame?.self && frame.self.fuelSum > 0;
   hud.hint = null;
   const playing = client?.phase === "playing";
-  if (playing !== hintShown) { hintShown = playing; syncHint(); }
+  if (playing !== hintShown) { hintShown = playing; syncHint(); document.body.classList.toggle("playing", playing); if (!playing) $("bar").classList.remove("open"); }
   const [fB, fA, al] = pickFrames(now);
   const t0 = performance.now(); R.draw(client, client ? fB : null, fA, now, hud, al, tickEst);
   syncView(now);

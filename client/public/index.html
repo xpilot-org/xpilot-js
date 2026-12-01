@@ -23,7 +23,11 @@
   <button id="help" title="Keys (?)">?</button>
   <button id="fs" title="Full screen (F11)">⛶</button>
   <button id="leave" title="Leave the game">Leave</button>
+  <button id="barclose" title="Hide this bar" aria-label="Hide the top bar">×</button>
 </header>
+<!-- while playing the bar slides away: hovering the top edge or the ⋯ tab brings it back -->
+<div id="barzone" aria-hidden="true"></div>
+<button id="bartab" title="Show the top bar" aria-label="Show the top bar">⋯</button>
 <section id="join" class="modal" data-mode="connecting">
   <div class="card mini">
     <ol id="status" class="clog" role="log" aria-live="polite"><li class="cur">Connecting…</li></ol>

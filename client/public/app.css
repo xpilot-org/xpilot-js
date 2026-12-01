@@ -4,9 +4,21 @@
 html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:14px/1.4 var(--mono); overflow:hidden; }
 canvas { position:fixed; inset:0; display:block; cursor:crosshair; }
 #bar { position:fixed; top:0; left:0; right:0; height:40px; display:flex; align-items:center; gap:14px; padding:0 14px;
-  background:linear-gradient(rgba(2,4,10,.92), rgba(2,4,10,.55)); border-bottom:1px solid var(--line); z-index:5; transition:opacity .4s; }
-#bar.auto { opacity:0; }
-#bar:hover { opacity:1; }
+  background:linear-gradient(rgba(2,4,10,.92), rgba(2,4,10,.55)); border-bottom:1px solid var(--line); z-index:6;
+  transition:transform .25s ease, opacity .25s ease; }
+/* playing: the bar slides off the top (the game fills the screen); the top-edge zone, the ⋯ tab or keyboard focus bring it back */
+body.playing #bar:not(.open):not(:focus-within) { transform:translateY(-100%); opacity:0; pointer-events:none; }
+#barzone { position:fixed; top:0; left:0; right:0; height:20px; z-index:5; display:none; }
+#bartab { position:fixed; top:0; left:50%; transform:translateX(-50%); z-index:5; display:none; height:14px; width:44px; padding:0;
+  border:1px solid var(--line); border-top:0; border-radius:0 0 8px 8px; background:rgba(4,10,20,.6); color:var(--dim);
+  font:700 12px/10px var(--mono); cursor:pointer; opacity:.55; transition:opacity .2s, color .2s; }
+#bartab:hover, #bartab:focus-visible { opacity:1; color:var(--cyan); outline:none; }
+body.playing #barzone, body.playing #bartab { display:block; }
+body.playing #bar { background:rgba(2,4,10,.94); box-shadow:0 4px 18px rgba(0,0,0,.5); }   /* overlays the HUD panes: keep it solid */
+body.playing #bar.open ~ #bartab { opacity:0; }
+#barclose { display:none; background:transparent; border:0; color:var(--dim); font:16px/1 var(--mono); padding:2px 4px; cursor:pointer; }
+#barclose:hover { color:var(--text); }
+body.playing #barclose { display:inline-block; }
 #bar a.back { color:var(--cyan); text-decoration:none; white-space:nowrap; }
 #bar a.back:hover { text-decoration:underline; }
 .brand { font-weight:700; letter-spacing:.18em; color:#fff; }
