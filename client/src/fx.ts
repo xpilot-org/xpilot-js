@@ -18,7 +18,12 @@ export class Fx {
   private glow: HTMLCanvasElement | null = null; private glowG: CanvasRenderingContext2D | null = null;
   private shrink: HTMLCanvasElement | null = null; private shrinkG: CanvasRenderingContext2D | null = null;
   private seed = -1; private stars: HTMLCanvasElement[] = []; private dust: Float32Array = new Float32Array(0);   // 512-px tile specks: x, y, r, alpha, blue?
-  private skyPat: CanvasPattern | null = null; private nebPat: CanvasPattern | null = null; private wallPat: CanvasPattern | null = null;
+  private wallPat: CanvasPattern | null = null;
+  // the two background tiles at CSS resolution (sky: opaque, both fixed star layers; nebula: soft clouds), and the same
+  // tiles baked at device resolution (nebula alpha included) so drawing them is an unscaled integer-offset pattern blit
+  private skyTile: HTMLCanvasElement | null = null; private nebTile: HTMLCanvasElement | null = null;
+  private baked: { key: string; sky: CanvasPattern; neb: CanvasPattern; skyN: number; nebN: number } | null = null;
+  private sprites = new Map<string, HTMLCanvasElement>();
 
   /** queue a light pool for this frame (pooled tuples: no garbage per light) */
   light(x: number, y: number, r: number, rgb: string, a: number) {
@@ -62,9 +67,9 @@ export class Fx {
     // both star layers are fixed (no parallax), so they are baked once onto an opaque space tile: the background starts
     // with one opaque pattern fill instead of a clear + two blended full-screen fills
     { const sky = mk(512, 512), q = sky.getContext("2d")!; q.fillStyle = BG; q.fillRect(0, 0, 512, 512);
-      q.globalAlpha = 0.8; q.drawImage(this.stars[0], 0, 0); q.globalAlpha = 0.55; q.drawImage(this.stars[1], 0, 0);
-      this.skyPat = g.createPattern(sky, "repeat"); }
-    this.nebPat = g.createPattern(c, "repeat");
+      q.globalAlpha = 0.6; q.drawImage(this.stars[0], 0, 0); q.globalAlpha = 0.4; q.drawImage(this.stars[1], 0, 0);   // kept calm: the bloom pass lifts them too
+      this.skyTile = sky; }
+    this.nebTile = c; this.baked = null;
     // wall interior: procedural rock (tileable value-noise fBm, ridges, strata, craters, mineral veins), rendered once
     const w = rockTile(seed);
     this.wallPat = g.createPattern(w, "repeat");
@@ -82,17 +87,18 @@ export class Fx {
     if (!isFinite(dx) || !isFinite(dy)) { this.ux = camX0; this.uy = camY0; }
     else { this.ux += dx; this.uy += dy; }      // respawn: a teleport is a jump on screen anyway, but stars keep their continuity
     this.lastX = camX0; this.lastY = camY0;
-    const camX = this.ux, camY = this.uy;
-    const draw = (p: CanvasPattern | null, par: number, tile: number, alpha: number) => {
-      if (!p) return;   // whole device pixels: a sub-pixel pattern offset makes every pixel a filtered sample
-      const ox = -Math.round(mod(camX * par, tile) * dpr) / dpr, oy = Math.round(mod(camY * par, tile) * dpr) / dpr;
-      g.setTransform(dpr, 0, 0, dpr, dpr * ox, dpr * oy); g.globalAlpha = alpha; g.fillStyle = p;
-      g.fillRect(-ox - tile, -oy - tile, W + 2 * tile, H + 2 * tile);
+    const camX = this.ux, camY = this.uy, B = this.bake(g, dpr), cw = g.canvas.width, ch = g.canvas.height;
+    const draw = (p: CanvasPattern, par: number, tile: number, N: number) => {
+      // whole device pixels and no scaling: every pixel is a straight copy of a tile pixel (a scaled or sub-pixel
+      // pattern makes every pixel a filtered sample, the most expensive fill on software canvases)
+      const sc = N / tile, ox = -Math.round(mod(camX * par, tile) * sc), oy = Math.round(mod(camY * par, tile) * sc);
+      p.setTransform(new DOMMatrix([1, 0, 0, 1, ox, oy])); g.fillStyle = p; g.fillRect(0, 0, cw, ch);
     };
     // three planes: distant stars fixed (too far for parallax), smoky nebulae with gentle parallax in between, and the
     // world-locked dust in the ships' own plane (1:1) below
-    draw(this.skyPat, 0, 512, 1);
-    draw(this.nebPat, 0.25, 1024, 0.6);
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1;
+    draw(B.sky, 0, 512, B.skyN);
+    draw(B.neb, 0.25, 1024, B.nebN);
     // dust: 1:1 with the world (same plane as the ships); the tile is stretched so a whole number spans a wrap map.
     // Tile point (u, v) is world (u·tx/512, −v·ty/512) → screen (W/2 + (wx − cam)·k, H/2 − (wy − cam)·k)
     const D = this.dust;
@@ -111,6 +117,33 @@ export class Fx {
     }
     g.globalAlpha = 1; g.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
+  /** The sky and nebula tiles resampled once to device resolution (a whole number of device pixels per tile, so the
+   *  repeat stays seamless), drawn through a repeating pattern so the edge samples wrap like the live scaled pattern did. */
+  private bake(g: CanvasRenderingContext2D, dpr: number) {
+    const key = `${this.seed}|${dpr}`;
+    if (this.baked?.key === key) return this.baked;
+    const one = (src: HTMLCanvasElement, tile: number, alpha: number) => {
+      const N = Math.max(1, Math.round(tile * dpr)), c = mk(N, N), q = c.getContext("2d")!, p = q.createPattern(src, "repeat")!;
+      q.imageSmoothingEnabled = true; q.setTransform(N / tile, 0, 0, N / tile, 0, 0); q.globalAlpha = alpha; q.fillStyle = p; q.fillRect(0, 0, tile, tile);
+      return { pat: g.createPattern(c, "repeat")!, N };
+    };
+    const sky = one(this.skyTile!, 512, 1), neb = one(this.nebTile!, 1024, 0.4);   // nebula alpha baked in (faint mist under the bloom)
+    return this.baked = { key, sky: sky.pat, neb: neb.pat, skyN: sky.N, nebN: neb.N };
+  }
+  /** A light pool as a sprite: the radial gradient drawn once per colour at full strength (128 px radius), then
+   *  stamped with globalAlpha = strength and scaled to the radius. Same falloff as building the gradient per light. */
+  private sprite(rgb: string, pulse: boolean): HTMLCanvasElement {
+    const key = (pulse ? "p" : "l") + rgb; let c = this.sprites.get(key);
+    if (c) return c;
+    const R = 128; c = mk(2 * R, 2 * R); const q = c.getContext("2d")!, gr = q.createRadialGradient(R, R, 0, R, R, R);
+    gr.addColorStop(0, `rgba(${rgb},1)`);
+    if (!pulse) gr.addColorStop(0.4, `rgba(${rgb},0.35)`);
+    gr.addColorStop(1, `rgba(${rgb},0)`);
+    q.fillStyle = gr; q.fillRect(0, 0, 2 * R, 2 * R);
+    if (this.sprites.size > 64) this.sprites.clear();   // colours come from a small fixed set; this is only a backstop
+    this.sprites.set(key, c); return c;
+  }
+
   /** pattern for wall interiors, anchored to the world (pass the screen position of world (0,0) and the scale) */
   wallFill(ox: number, oy: number, k: number): CanvasPattern | null {
     if (!this.scenery || !this.wallPat) return null;
@@ -120,8 +153,7 @@ export class Fx {
   pulse(g: CanvasRenderingContext2D, x: number, y: number, r: number, rgb: string, phase: number) {
     if (!this.scenery) return;
     const a = 0.10 + 0.07 * Math.sin(performance.now() / 650 + phase);
-    const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, `rgba(${rgb},${a})`); gr.addColorStop(1, `rgba(${rgb},0)`);
-    g.fillStyle = gr; g.fillRect(x - r, y - r, 2 * r, 2 * r);
+    const ga = g.globalAlpha; g.globalAlpha = ga * a; g.drawImage(this.sprite(rgb, true), x - r, y - r, 2 * r, 2 * r); g.globalAlpha = ga;
   }
 
   // ---------------------------------------------------------------- neon
@@ -148,9 +180,9 @@ export class Fx {
     for (let i = 0; i < n; i++) {
       const [x, y, r, rgb, a] = lights[i];
       if (x < -r || y < -r || x > W + r || y > H + r) continue;
-      const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, `rgba(${rgb},${a})`); gr.addColorStop(0.4, `rgba(${rgb},${a * 0.35})`); gr.addColorStop(1, `rgba(${rgb},0)`);
-      g.fillStyle = gr; g.fillRect(x - r, y - r, 2 * r, 2 * r);
+      g.globalAlpha = a; g.drawImage(this.sprite(rgb, false), x - r, y - r, 2 * r, 2 * r);
     }
+    g.globalAlpha = 1;
     g.imageSmoothingEnabled = true; g.drawImage(this.shrink!, 0, 0, W, H);
     g.restore();
   }

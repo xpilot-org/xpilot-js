@@ -24,7 +24,8 @@ against `game1.xpilot.org:15345`.**
 | `client/src/net/classic.ts` | `ClassicClient`: the full 4.x client protocol engine, transport-agnostic (`send(port, bytes)` / `input(port, bytes)`) |
 | `client/src/net/ws.ts` | `GatewayTransport`: WebSocket framing, `rebind()` |
 | `client/src/render.ts` | Canvas2D renderer and HUD (walls, objects, radar, pilots, inventory, callouts, chat + talk composer) |
-| `client/src/fx.ts` | Neon (bloom at 1/4 size + light pools) and Scenery background (baked opaque star sky, parallax nebula, world-locked dust specks) |
+| `client/src/fx.ts` | Neon (bloom at 1/4 size + light pools stamped from pre-rendered gradient sprites) and Scenery background (star sky and parallax nebula baked at device resolution, drawn as unscaled whole-pixel pattern blits; world-locked dust specks) |
+| `client/src/tiles.ts` | bounded LRU of 256 px device tiles for the static wall layer (rock, rim light, surface features, outlines); the renderer snaps the camera to whole device pixels and blits the visible tiles once the zoom has settled, drawing directly while it moves |
 | `client/src/terrain.ts` | Scenery terrain: per-island biomes, seamless rock tiles, province blending, crust decorations, wall wobble |
 | `client/src/items.ts` | item bitmaps (classic XBMs), names and activation keys |
 | `client/src/util.ts` | shared pure helpers: `clamp`, `mod`, `wrapDelta` (toroidal math), seeded `rng`, `hashStr`, `tileNoise`, `mkCanvas` |

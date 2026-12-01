@@ -10,6 +10,7 @@ import type { ClassicClient, Frame, ShipObj, Self } from "./net/classic";
 import { SETUP, BLOCK_SZ as B, RES, DEBRIS_TYPES, MAX_STATION_FUEL , MAX_VIEW_SIZE } from "./net/proto";
 import { setPref } from "./prefs";
 import { clamp, mod, wrapDelta, mkCanvas } from "./util";
+import { TileCache } from "./tiles";
 
 export const COLORS = {
   bg: BG, wall: "#4e7cff", wallFill: "rgba(78,124,255,0.12)", accent: "#22d3ee", text: "#d6ecff", dim: "#7088a6",
@@ -68,6 +69,11 @@ export function fitText(g: CanvasRenderingContext2D, t: string, maxW: number): s
   while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (g.measureText(t.slice(0, mid) + "…").width <= maxW) lo = mid; else hi = mid - 1; }
   return t.slice(0, lo) + "…";
 }
+
+/** wall-cache tile edge in device pixels, and how far (world px) surface features may reach outside their chunk */
+const TILE = 256, FEAT_PAD = 128;
+/** block types painted into the static wall layer (everything else is a map object drawn every frame) */
+const wallLayer = (t: number) => t === SETUP.FILLED || t === SETUP.FILLED_NO_DRAW || t === SETUP.FUEL || (t >= SETUP.REC_RU && t <= SETUP.REC_LD) || t === SETUP.SPACE_DOT;
 
 export class Renderer {
   ctx: CanvasRenderingContext2D;
@@ -133,7 +139,7 @@ export class Renderer {
   }
 
   setMap(m: GameMap | PolyMap) {
-    this.camInit = false;
+    this.camInit = false; this.mapSeq++; this.ucx = NaN;
     if (m instanceof PolyMap) { this.setPolyMap(m); return; }
     this.map = m; this.fuelAt.clear(); this.cannonAt.clear(); this.targetAt.clear(); this.baseAt.clear();
     m.fuels.forEach((f, i) => this.fuelAt.set(f.pos, i)); m.cannons.forEach((c, i) => this.cannonAt.set(c.pos, i));
@@ -190,14 +196,16 @@ export class Renderer {
   }
   private drawTerrainFeatures(m: GameMap | PolyMap, cx: number, cy: number, camX: number, camY: number, k: number) {
     const g = this.ctx, d = this.dpr;
-    const vx0 = camX - cx / k - 16, vx1 = camX + cx / k + 16, vy0 = camY - cy / k - 16, vy1 = camY + cy / k + 16;
+    const P = this.featPad, vx0 = camX - cx / k - P, vx1 = camX + cx / k + P, vy0 = camY - cy / k - P, vy1 = camY + cy / k + P;
     g.save();
     this.terrain.drawFeatures(g, vx0, vy0, vx1, vy1, k, m.wrap, (dx, dy) => g.setTransform(d * k, 0, 0, -d * k, d * (cx - (camX - dx) * k), d * (cy + (camY - dy) * k)));
     g.restore(); g.setTransform(d, 0, 0, d, 0, 0);
   }
-  private drawPolyMap(client: ClassicClient, m: PolyMap, cx: number, cy: number, camX: number, camY: number, k: number, now: number) {
+  /** NG polygon map: the static wall layer (walls) and/or fuel stations, bases and checkpoints (objects) */
+  private drawPolyMap(client: ClassicClient, m: PolyMap, cx: number, cy: number, camX: number, camY: number, k: number, walls: boolean, objects: boolean) {
     const g = this.ctx, MW = m.setup.width, MH = m.setup.height, d = this.dpr;
     if (this.polyVer !== m.version) this.buildPolyPaths(m);
+    if (walls) {
     const vx0 = camX - cx / k - 40, vx1 = camX + cx / k + 40, vy0 = camY - cy / k - 40, vy1 = camY + cy / k + 40;
     const offs = m.wrap ? [-1, 0, 1] : [0];
     const fillAll = this.wallStyle !== "outline";
@@ -238,6 +246,8 @@ export class Renderer {
     }
     if (wallPat) this.drawTerrainFeatures(m, cx, cy, camX, camY, k);
     g.setTransform(d, 0, 0, d, 0, 0);
+    }
+    if (!objects) return;
     // fuel stations, bases, checkpoints (positions are block centres in pixels)
     const z = B * k, wdx = (v: number) => wrapDelta(v, m.wrap ? MW : 0), wdy = (v: number) => wrapDelta(v, m.wrap ? MH : 0);
     const on = (x: number, y: number) => { const sx = cx + wdx(x - camX) * k, sy = cy - wdy(y - camY) * k;
@@ -251,6 +261,253 @@ export class Renderer {
     m.checks.forEach((c, i) => { const q = on(c.x, c.y); if (!q) return;
       g.strokeStyle = "rgba(255,214,90,0.8)"; g.lineWidth = Math.max(1, 1.25 * k); g.beginPath(); g.arc(q[0] + z / 2, q[1] + z / 2, z * 0.45, 0, Math.PI * 2); g.stroke();
       g.fillStyle = "rgba(255,214,90,0.9)"; g.fillText(String.fromCharCode(65 + (i % 26)), q[0] + z / 2, q[1] + z / 2 + 1); });
+  }
+
+  // ---- static wall layer cache ----
+  // Walls (rock, rim light, surface features, outlines) only change with the map, the zoom, the device pixel ratio,
+  // the wall style and Scenery. Once the zoom has settled they are painted into 256 px device tiles on a grid anchored
+  // to the (unwrapped) world, and each frame is an unscaled integer-offset blit of the visible tiles. The camera is
+  // snapped to whole device pixels (≤ ½ device px) so the blit lines up exactly with what direct drawing would paint;
+  // while the zoom moves (zoom keys, speed zoom) walls are drawn directly as before.
+  wallCache = true;
+  private tiles = new TileCache<HTMLCanvasElement>(() => mkCanvas(TILE, TILE));
+  private mapSeq = 0; private featPad = 16;
+  private ucx = NaN; private ucy = NaN; private lcx = NaN; private lcy = NaN; private orgX = 0; private orgY = 0;
+  private kSeen = 0; private kSince = 0; private cacheLive = false;
+  /** stats for tests / benchmarks */
+  get wallTiles() { return { live: this.cacheLive, tiles: this.tiles.size, built: this.tiles.built, key: this.tiles.key }; }
+
+  /** Snap the camera so world (unwrapped) (0,0) lands on a whole device pixel; remembers that origin for the tile grid. */
+  private snapCam(m: GameMap | PolyMap, camX: number, camY: number, cx: number, cy: number, k: number): [number, number] {
+    const MW = m.wrap ? m.setup.width : 0, MH = m.wrap ? m.setup.height : 0, d = this.dpr, kd = k * d;
+    const dx = wrapDelta(camX - this.lcx, MW), dy = wrapDelta(camY - this.lcy, MH);
+    if (Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(this.ucx)) { this.ucx += dx; this.ucy += dy; }
+    else { this.ucx = camX; this.ucy = camY; }
+    if (Math.abs(this.ucx) > 1e7 || Math.abs(this.ucy) > 1e7) { this.ucx = camX; this.ucy = camY; }   // keep doubles exact-ish
+    this.lcx = camX; this.lcy = camY;
+    const ox = d * cx - this.ucx * kd, oy = d * cy + this.ucy * kd;
+    this.orgX = Math.round(ox); this.orgY = Math.round(oy);
+    return [camX + (ox - this.orgX) / kd, camY + (this.orgY - oy) / kd];
+  }
+
+  /** walls (cached or direct), then the map objects on top */
+  private drawWorld(client: ClassicClient, m: GameMap | PolyMap, cx: number, cy: number, camX: number, camY: number, k: number, now: number) {
+    const poly = m instanceof PolyMap;
+    const layer = (walls: boolean, objects: boolean) => poly ? this.drawPolyMap(client, m, cx, cy, camX, camY, k, walls, objects)
+      : this.drawBlockMap(client, m as GameMap, cx, cy, camX, camY, k, now, walls, objects);
+    if (!this.blitWalls(m, k)) { this.cacheLive = false; layer(true, true); return; }
+    this.cacheLive = true;
+    layer(false, true);
+  }
+
+  /** draw the wall layer from the tile cache; false = not cached right now (draw directly) */
+  private blitWalls(m: GameMap | PolyMap, k: number): boolean {
+    const t = performance.now();
+    if (k !== this.kSeen) { this.kSeen = k; this.kSince = t; }
+    if (!this.wallCache || t - this.kSince < 150) return false;   // zoom still moving: tiles would be repainted every frame
+    const d = this.dpr, cw = this.canvas.width, ch = this.canvas.height;
+    this.tiles.setKey(`${this.mapSeq}|${m instanceof PolyMap ? m.version : 0}|${k}|${d}|${this.wallStyle}|${this.fx.scenery}`);
+    const i0 = Math.floor(-this.orgX / TILE), i1 = Math.floor((cw - 1 - this.orgX) / TILE);
+    const j0 = Math.floor(-this.orgY / TILE), j1 = Math.floor((ch - 1 - this.orgY) / TILE);
+    this.tiles.maxTiles = Math.max(192, (i1 - i0 + 3) * (j1 - j0 + 3) + 8);   // ≥ view + 1-tile ring (48 MB at 256 KB/tile)
+    let missing = 0;
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) if (this.tiles.peek(i, j) === undefined) missing++;
+    const paint = (i: number, j: number) => (c: HTMLCanvasElement) => this.paintTile(c, m, k, i, j);
+    if (missing > 6 && !this.cacheLive) {
+      // warming up (new zoom / map / toggle): keep drawing directly and fill the view's tiles over a few frames
+      for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+        if (performance.now() - t > 8) return false;
+        this.tiles.get(i, j, paint(i, j));
+      }
+      return false;
+    }
+    const g = this.ctx;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const c = this.tiles.get(i, j, paint(i, j));
+      if (c) g.drawImage(c, this.orgX + i * TILE, this.orgY + j * TILE);
+    }
+    g.setTransform(d, 0, 0, d, 0, 0);
+    // prefetch the ring around the view (a couple of tiles per frame) so scrolling never waits for a tile
+    let n = 0;
+    for (let i = i0 - 1; i <= i1 + 1 && n < 2; i++) for (let j = j0 - 1; j <= j1 + 1 && n < 2; j++) {
+      if ((i < i0 || i > i1 || j < j0 || j > j1) && this.tiles.peek(i, j) === undefined) { this.tiles.get(i, j, paint(i, j)); n++; }
+    }
+    return true;
+  }
+
+  /** paint wall tile (i, j) (device pixels [iT, iT+T) right of / below the unwrapped world origin); false if empty */
+  private paintTile(c: HTMLCanvasElement, m: GameMap | PolyMap, k: number, i: number, j: number): boolean {
+    const d = this.dpr, kd = k * d, half = TILE / 2 / d, MW = m.setup.width, MH = m.setup.height;
+    let wx = (i * TILE + TILE / 2) / kd, wy = -(j * TILE + TILE / 2) / kd;   // world point at the tile centre
+    if (m.wrap) { wx = mod(wx, MW); wy = mod(wy, MH); }                        // same content one map period over
+    const r = half / k + FEAT_PAD;
+    if (!this.wallsNear(m, wx - r, wy - r, wx + r, wy + r)) return false;
+    const g = c.getContext("2d")!, saved = this.ctx;
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, TILE, TILE); g.setTransform(d, 0, 0, d, 0, 0);
+    this.ctx = g; this.featPad = FEAT_PAD;
+    try {
+      if (m instanceof PolyMap) this.drawPolyMap(null!, m, half, half, wx, wy, k, true, false);
+      else this.drawBlockMap(null!, m, half, half, wx, wy, k, 0, true, false);
+    } finally { this.ctx = saved; this.featPad = 16; }
+    return true;
+  }
+  /** anything of the wall layer inside world rect (x0..x1, y0..y1)? (wrap-aware) */
+  private wallsNear(m: GameMap | PolyMap, x0: number, y0: number, x1: number, y1: number): boolean {
+    if (m instanceof PolyMap) {
+      const MW = m.setup.width, MH = m.setup.height, offs = m.wrap ? [-1, 0, 1] : [0];
+      for (const p of m.polys) for (const ox of offs) for (const oy of offs)
+        if (p.maxX + ox * MW >= x0 && p.minX + ox * MW <= x1 && p.maxY + oy * MH >= y0 && p.minY + oy * MH <= y1) return true;
+      return false;
+    }
+    const bx0 = Math.floor(x0 / B) - 1, bx1 = Math.floor(x1 / B) + 1, by0 = Math.floor(y0 / B) - 1, by1 = Math.floor(y1 / B) + 1;
+    for (let bx = bx0; bx <= bx1; bx++) for (let by = by0; by <= by1; by++) {
+      let mx = bx, my = by;
+      if (mx < 0 || mx >= m.X || my < 0 || my >= m.Y) { if (!m.wrap) continue; mx = mod(mx, m.X); my = mod(my, m.Y); }
+      const t = m.data[mx * m.Y + my]; if (t && (t === SETUP.FUEL || wallLayer(t))) return true;
+    }
+    return false;
+  }
+
+  /** Block map: the static wall layer (walls) and/or the map objects on it (objects: fuel, cannons, bases, decor …) */
+  private drawBlockMap(client: ClassicClient, m: GameMap, cx: number, cy: number, camX: number, camY: number, k: number, now: number, walls: boolean, objects: boolean) {
+    const g = this.ctx, wrap = m.wrap, lw = clamp(1.25 * k, 1, 2.2);
+    // ---- walls + map objects (only blocks on screen) ----
+    const bx0 = Math.floor((camX - cx / k) / B) - 1, bx1 = Math.ceil((camX + cx / k) / B) + 1;
+    const by0 = Math.floor((camY - cy / k) / B) - 1, by1 = Math.ceil((camY + cy / k) / B) + 1;
+    const wallPat = this.fx.wallFill(cx - camX * k, cy + camY * k, k), sceneryFill = !!wallPat;
+    // Scenery: solid rock with only its outer outline (the classic boxed grid would tile the rock)
+    const grid = this.wallStyle === "grid" && !sceneryFill, filled = this.wallStyle === "filled";
+    const fill = new Path2D(), line = new Path2D(), dots = new Path2D();
+    if (sceneryFill && walls) this.terrain.build(m, g);
+    const tb = sceneryFill ? this.terrain.blockBiome : null, bfill = BIOMES.map(() => new Path2D()), bline = BIOMES.map(() => new Path2D());
+    /** the fill and outline paths a block's rock goes into (its island's biome, or the plain rock) */
+    const fillOf = (i: number) => (tb && tb[i] !== 255 ? bfill[tb[i]] : fill), lineOf = (i: number) => (tb && tb[i] !== 255 ? bline[tb[i]] : line);
+    const objs: [number, number, number, number, number][] = [];   // type, screen x (left), y (top), mx, my
+    // Classic lines (Scenery off) sit exactly on device pixels with a whole-pixel width: block edges are 35·k apart (a
+    // fractional step), so unsnapped 1-px lines each had their own sub-pixel phase and moving or zooming the camera sent
+    // a moiré wave of brighter/dimmer lines across the grid. Snapped, every line renders identically wherever it lands.
+    const dp = this.dpr, gw = grid ? clamp(Math.round(k * dp), 1, Math.round(1.6 * dp)) : Math.max(1, Math.round(lw * dp)), half = gw % 2 ? 0.5 : 0;
+    const sn = (v: number) => (Math.round(v * dp - half) + half) / dp;
+    const L = (x1: number, y1: number, x2: number, y2: number) => { if (!sceneryFill) { x1 = sn(x1); y1 = sn(y1); x2 = sn(x2); y2 = sn(y2); } line.moveTo(x1, y1); line.lineTo(x2, y2); };
+    const s35 = B * k;
+    // Scenery: walls a little less perfect. Every wall vertex is nudged by a smooth, map-periodic noise field (±2 px in
+    // world units, a function of world position only, so neighbouring blocks still meet exactly and fill + outline agree),
+    // edges are subdivided so the wobble shows, and convex outline corners are rounded off (r ≈ 5 px).
+    const org = sceneryFill;
+    if (org && walls && (!this.wobble || this.wobbleKey !== m)) { this.wobble = wallWobble(m.X, m.Y); this.wobbleKey = m; }
+    const WB = this.wobble!;
+    // world point (unwrapped wx, wy; the wobble is map-periodic) → screen
+    const SP = (wx: number, wy: number): [number, number] => { const d = WB(wx, wy); return [cx + (wx + d[0] - camX) * k, cy - (wy + d[1] - camY) * k]; };
+    const SUB = 3, R5 = 5;
+    // one closed block polygon (world points, CCW in y-up), each edge flagged as outline or not; corners flagged convex get rounded
+    const orgPoly = (P: Path2D, LN: Path2D, pts: [number, number][], out: boolean[], round: boolean[]) => {
+      const n = pts.length, seq: [number, number, boolean][] = [];   // world points + "edge leading here is outline"
+      for (let j = 0; j < n; j++) {
+        const [ax, ay] = pts[j], [bx2, by2] = pts[(j + 1) % n], len = Math.hypot(bx2 - ax, by2 - ay), ux = (bx2 - ax) / len, uy = (by2 - ay) / len;
+        const t0 = round[j] ? R5 : 0, t1 = round[(j + 1) % n] ? R5 : 0;
+        for (let q = 0; q <= SUB; q++) { const t = t0 + (len - t0 - t1) * q / SUB; seq.push([ax + ux * t, ay + uy * t, q > 0 && out[j]]); }
+      }
+      const scr = seq.map(([x, y]) => SP(x, y));
+      P.moveTo(...scr[0]); for (let j = 1; j < scr.length; j++) P.lineTo(...scr[j]); P.closePath();
+      // outline: straight runs on outline edges, and a quadratic round-off through the original corner where both sides are outline
+      for (let j = 0, q = 0; j < n; j++) {
+        const base = j * (SUB + 1);
+        if (out[j]) { LN.moveTo(...scr[base]); for (let r = 1; r <= SUB; r++) LN.lineTo(...scr[base + r]); }
+        const nj = (j + 1) % n;
+        if (round[nj]) { const a = scr[base + SUB], b = scr[nj * (SUB + 1)], c = SP(pts[nj][0], pts[nj][1]);
+          if (out[j] && out[nj]) { LN.moveTo(...a); LN.quadraticCurveTo(c[0], c[1], b[0], b[1]); }
+          P.moveTo(...a); P.quadraticCurveTo(c[0], c[1], b[0], b[1]); P.lineTo(...a); P.closePath(); }
+        q++;
+      }
+    };
+    for (let bx = bx0; bx <= bx1; bx++) for (let by = by0; by <= by1; by++) {
+      let mx = bx, my = by;
+      if (mx < 0 || mx >= m.X || my < 0 || my >= m.Y) { if (!wrap) continue; mx = ((mx % m.X) + m.X) % m.X; my = ((my % m.Y) + m.Y) % m.Y; }
+      const i = mx * m.Y + my, t = m.data[i]; if (!t) continue;
+      const x0 = cx + (bx * B - camX) * k, y1 = cy - (by * B - camY) * k, x1 = x0 + s35, y0 = y1 - s35;   // y0 = top
+      if (!walls) { if (t === SETUP.FUEL || !wallLayer(t)) objs.push([t, x0, y0, mx, my]); continue; }
+      const e = grid ? m.grid[i] : m.edges[i];
+      if (org && t >= SETUP.REC_RU && t <= SETUP.REC_LD) {   // slopes: same wobble (no rounding), so they meet the blocks around them
+        const wx = bx * B, wy = by * B, P2 = fillOf(i), LN = lineOf(i);
+        const BL: [number, number] = [wx, wy], BR: [number, number] = [wx + B, wy], TR: [number, number] = [wx + B, wy + B], TL: [number, number] = [wx, wy + B];
+        const no = [false, false, false];
+        if (t === SETUP.REC_LU) orgPoly(P2, LN, [BL, TR, TL], [true, !!(e & 1), !!(e & 8)], no);
+        else if (t === SETUP.REC_RU) orgPoly(P2, LN, [BR, TR, TL], [!!(e & 2), !!(e & 1), true], no);
+        else if (t === SETUP.REC_LD) orgPoly(P2, LN, [BL, BR, TL], [!!(e & 4), true, !!(e & 8)], no);
+        else orgPoly(P2, LN, [BL, BR, TR], [!!(e & 4), !!(e & 2), true], no);
+        continue;
+      }
+      switch (t) {
+        case SETUP.FILLED: case SETUP.FILLED_NO_DRAW: case SETUP.FUEL:
+          if (org) {   // corners BL, BR, TR, TL (world, y up); edges bottom(4), right(2), top(1), left(8)
+            const wx = bx * B, wy = by * B, ed = m.edges[i], o = [!!(ed & 4), !!(ed & 2), !!(ed & 1), !!(ed & 8)];
+            const P2 = fillOf(i);
+            // a corner is rounded (cut by R5 on both sides, filled back with a curve) only where both edges meeting there face open space
+            orgPoly(P2, lineOf(i), [[wx, wy], [wx + B, wy], [wx + B, wy + B], [wx, wy + B]], o, [o[3] && o[0], o[0] && o[1], o[1] && o[2], o[2] && o[3]]);
+            if (t === SETUP.FUEL) objs.push([t, x0, y0, mx, my]);
+            break;
+          }
+          if (filled || sceneryFill) fillOf(i).rect(x0, y0, s35, s35);
+          if (e & 8) L(x0, y0, x0, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); if (e & 4) L(x0, y1, x1, y1);
+          if (t === SETUP.FUEL) objs.push([t, x0, y0, mx, my]);
+          break;
+        case SETUP.REC_LU: if (filled || sceneryFill) { const T = fillOf(i); T.moveTo(x0, y1); T.lineTo(x0, y0); T.lineTo(x1, y0); T.closePath(); } L(x0, y1, x1, y0); if (e & 8) L(x0, y0, x0, y1); if (e & 1) L(x0, y0, x1, y0); break;
+        case SETUP.REC_RU: if (filled || sceneryFill) { const T = fillOf(i); T.moveTo(x0, y0); T.lineTo(x1, y0); T.lineTo(x1, y1); T.closePath(); } L(x0, y0, x1, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); break;
+        case SETUP.REC_LD: if (filled || sceneryFill) { const T = fillOf(i); T.moveTo(x0, y0); T.lineTo(x0, y1); T.lineTo(x1, y1); T.closePath(); } L(x0, y0, x1, y1); if (e & 8) L(x0, y0, x0, y1); if (e & 4) L(x0, y1, x1, y1); break;
+        case SETUP.REC_RD: if (filled || sceneryFill) { const T = fillOf(i); T.moveTo(x1, y0); T.lineTo(x1, y1); T.lineTo(x0, y1); T.closePath(); } L(x0, y1, x1, y0); if (e & 2) L(x1, y0, x1, y1); if (e & 4) L(x0, y1, x1, y1); break;
+        case SETUP.SPACE_DOT: dots.rect(x0 + s35 / 2 - 0.75, y0 + s35 / 2 - 0.75, 1.5, 1.5); break;
+        default: objs.push([t, x0, y0, mx, my]);
+      }
+    }
+    if (walls) {
+    if (filled) { g.fillStyle = COLORS.wallFill; g.fill(fill); }
+    else if (wallPat) {   // rock, darker deep inside, rim-lit along the faces that meet open space
+      // each island its own biome rock (world-anchored, seamless), rim-lit along the crust, then surface features
+      const T = this.terrain;
+      const all = new Path2D(); for (const p of bfill) all.addPath(p); all.addPath(fill);
+      // one clip for the whole rock: the province chunks, then each island's rim light along its own crust only (one
+      // clip and two strokes of its outline per biome used to cost ~2 full-screen passes per biome on software canvases)
+      g.save(); g.clip(all);
+      if (T.layerOrder.length) {
+        g.imageSmoothingEnabled = true;
+        const wx0 = camX - cx / k, wx1 = camX + cx / k, wy0 = camY - cy / k, wy1 = camY + cy / k, CHW = 256;
+        // chunks are laid out per map copy (a map width/height need not be a multiple of 256): the last chunk of a row is
+        // cropped at the map edge so the next copy's chunk 0 starts exactly at x = W (no misplaced or doubled strip)
+        const MWp = m.X * B, MHp = m.Y * B;
+        const qx0 = wrap ? Math.floor(wx0 / MWp) : 0, qx1 = wrap ? Math.floor(wx1 / MWp) : 0, qy0 = wrap ? Math.floor(wy0 / MHp) : 0, qy1 = wrap ? Math.floor(wy1 / MHp) : 0;
+        for (let qx = qx0; qx <= qx1; qx++) for (let qy = qy0; qy <= qy1; qy++) {
+          const ox = qx * MWp, oy = qy * MHp;
+          const gx0 = Math.max(0, Math.floor((wx0 - ox) / CHW)), gx1 = Math.min(Math.ceil(MWp / CHW) - 1, Math.floor((wx1 - ox) / CHW));
+          const gy0 = Math.max(0, Math.floor((wy0 - oy) / CHW)), gy1 = Math.min(Math.ceil(MHp / CHW) - 1, Math.floor((wy1 - oy) / CHW));
+          for (let gx = gx0; gx <= gx1; gx++) for (let gy = gy0; gy <= gy1; gy++) {
+            const ch = T.blendChunk(m, gx, gy); if (!ch) continue;
+            const sw = Math.min(CHW, MWp - gx * CHW), sh = Math.min(CHW, MHp - gy * CHW);   // canvas row 0 = top of chunk (world y0 + CHW)
+            // +0.5 px overlap hides hairline seams between chunks
+            g.drawImage(ch, 0, CHW - sh, sw, sh, cx + (ox + gx * CHW - camX) * k - 0.25, cy - (oy + gy * CHW + sh - camY) * k - 0.25, sw * k + 0.5, sh * k + 0.5);
+          }
+        }
+      }
+      g.lineJoin = "round";
+      for (let b = 0; b < BIOMES.length; b++) {
+        if (!T.biomesUsed.has(b)) continue;
+        const rim = RIM[b];
+        g.strokeStyle = rim.wide; g.lineWidth = 16 * k; g.stroke(bline[b]);
+        g.strokeStyle = rim.narrow; g.lineWidth = 5 * k; g.stroke(bline[b]);
+      }
+      g.restore();
+      if (!T.layerOrder.length) { g.fillStyle = wallPat; g.fill(fill); }
+      this.drawTerrainFeatures(m, cx, cy, camX, camY, k);
+    }
+    // classic: crisp 1-device-pixel-ish blue lines on black (wallColor = colour 2, #4E7CFF); no fill, no glow
+    g.lineCap = org ? "round" : "square"; g.lineJoin = org ? "round" : "miter"; g.strokeStyle = COLORS.wall;
+    g.lineWidth = sceneryFill ? lw : gw / dp;
+    if (!grid && !sceneryFill) { g.shadowColor = "rgba(78,124,255,0.55)"; g.shadowBlur = 6 * k; }
+    g.stroke(line); if (tb) for (const p of bline) g.stroke(p); g.shadowBlur = 0;
+    g.fillStyle = "rgba(160,180,255,0.35)"; g.fill(dots);
+    }
+    if (!objects) return;
+    for (const [t, x0, y0, mx, my] of objs) this.drawBlockObject(client, t, x0, y0, s35, mx * m.Y + my, now);
   }
 
   private shipPts(id: number, client: ClassicClient): Pt[] {
@@ -336,142 +593,13 @@ export class Renderer {
       return [0, 0];
     };
     const flat = (objs: { x: number; y: number }[] | undefined) => { if (!objs || !objs.length) return null; const o = new Float64Array(objs.length * 2); objs.forEach((q, j) => { o[2 * j] = q.x; o[2 * j + 1] = q.y; }); return o; };
-    const cx = W / 2, cy = H / 2, camX = this.camX, camY = this.camY;
+    const cx = W / 2, cy = H / 2, [camX, camY] = this.snapCam(m, this.camX, this.camY, cx, cy, k);
     const wdx = (d: number) => wrapD(d, MW), wdy = (d: number) => wrapD(d, MH);
     const X = (wx: number) => cx + wdx(wx - camX) * k, Y = (wy: number) => cy - wdy(wy - camY) * k;
 
     this.fx.background(g, this.dpr, m.setup.name, camX, camY, W, H, wrap ? MW : 0, wrap ? MH : 0, k);
+    this.drawWorld(client, m, cx, cy, camX, camY, k, now);
     const lw = clamp(1.25 * k, 1, 2.2);
-    if (m instanceof PolyMap) this.drawPolyMap(client, m, cx, cy, camX, camY, k, now);
-    else {
-    // ---- walls + map objects (only blocks on screen) ----
-    const bx0 = Math.floor((camX - cx / k) / B) - 1, bx1 = Math.ceil((camX + cx / k) / B) + 1;
-    const by0 = Math.floor((camY - cy / k) / B) - 1, by1 = Math.ceil((camY + cy / k) / B) + 1;
-    const wallPat = this.fx.wallFill(cx - camX * k, cy + camY * k, k), sceneryFill = !!wallPat;
-    // Scenery: solid rock with only its outer outline (the classic boxed grid would tile the rock)
-    const grid = this.wallStyle === "grid" && !sceneryFill, filled = this.wallStyle === "filled";
-    const fill = new Path2D(), line = new Path2D(), dots = new Path2D();
-    if (sceneryFill) this.terrain.build(m, g);
-    const tb = sceneryFill ? this.terrain.blockBiome : null, bfill = BIOMES.map(() => new Path2D()), bline = BIOMES.map(() => new Path2D());
-    /** the fill and outline paths a block's rock goes into (its island's biome, or the plain rock) */
-    const fillOf = (i: number) => (tb && tb[i] !== 255 ? bfill[tb[i]] : fill), lineOf = (i: number) => (tb && tb[i] !== 255 ? bline[tb[i]] : line);
-    const objs: [number, number, number, number, number][] = [];   // type, screen x (left), y (top), mx, my
-    const L = (x1: number, y1: number, x2: number, y2: number) => { line.moveTo(x1, y1); line.lineTo(x2, y2); };
-    const s35 = B * k;
-    // Scenery: walls a little less perfect. Every wall vertex is nudged by a smooth, map-periodic noise field (±2 px in
-    // world units, a function of world position only, so neighbouring blocks still meet exactly and fill + outline agree),
-    // edges are subdivided so the wobble shows, and convex outline corners are rounded off (r ≈ 5 px).
-    const org = sceneryFill;
-    if (org && (!this.wobble || this.wobbleKey !== m)) { this.wobble = wallWobble(m.X, m.Y); this.wobbleKey = m; }
-    const WB = this.wobble!;
-    // world point (unwrapped wx, wy; the wobble is map-periodic) → screen
-    const SP = (wx: number, wy: number): [number, number] => { const d = WB(wx, wy); return [cx + (wx + d[0] - camX) * k, cy - (wy + d[1] - camY) * k]; };
-    const SUB = 3, R5 = 5;
-    // one closed block polygon (world points, CCW in y-up), each edge flagged as outline or not; corners flagged convex get rounded
-    const orgPoly = (P: Path2D, LN: Path2D, pts: [number, number][], out: boolean[], round: boolean[]) => {
-      const n = pts.length, seq: [number, number, boolean][] = [];   // world points + "edge leading here is outline"
-      for (let j = 0; j < n; j++) {
-        const [ax, ay] = pts[j], [bx2, by2] = pts[(j + 1) % n], len = Math.hypot(bx2 - ax, by2 - ay), ux = (bx2 - ax) / len, uy = (by2 - ay) / len;
-        const t0 = round[j] ? R5 : 0, t1 = round[(j + 1) % n] ? R5 : 0;
-        for (let q = 0; q <= SUB; q++) { const t = t0 + (len - t0 - t1) * q / SUB; seq.push([ax + ux * t, ay + uy * t, q > 0 && out[j]]); }
-      }
-      const scr = seq.map(([x, y]) => SP(x, y));
-      P.moveTo(...scr[0]); for (let j = 1; j < scr.length; j++) P.lineTo(...scr[j]); P.closePath();
-      // outline: straight runs on outline edges, and a quadratic round-off through the original corner where both sides are outline
-      for (let j = 0, q = 0; j < n; j++) {
-        const base = j * (SUB + 1);
-        if (out[j]) { LN.moveTo(...scr[base]); for (let r = 1; r <= SUB; r++) LN.lineTo(...scr[base + r]); }
-        const nj = (j + 1) % n;
-        if (round[nj]) { const a = scr[base + SUB], b = scr[nj * (SUB + 1)], c = SP(pts[nj][0], pts[nj][1]);
-          if (out[j] && out[nj]) { LN.moveTo(...a); LN.quadraticCurveTo(c[0], c[1], b[0], b[1]); }
-          P.moveTo(...a); P.quadraticCurveTo(c[0], c[1], b[0], b[1]); P.lineTo(...a); P.closePath(); }
-        q++;
-      }
-    };
-    for (let bx = bx0; bx <= bx1; bx++) for (let by = by0; by <= by1; by++) {
-      let mx = bx, my = by;
-      if (mx < 0 || mx >= m.X || my < 0 || my >= m.Y) { if (!wrap) continue; mx = ((mx % m.X) + m.X) % m.X; my = ((my % m.Y) + m.Y) % m.Y; }
-      const i = mx * m.Y + my, t = m.data[i]; if (!t) continue;
-      const x0 = cx + (bx * B - camX) * k, y1 = cy - (by * B - camY) * k, x1 = x0 + s35, y0 = y1 - s35;   // y0 = top
-      const e = grid ? m.grid[i] : m.edges[i];
-      if (org && t >= SETUP.REC_RU && t <= SETUP.REC_LD) {   // slopes: same wobble (no rounding), so they meet the blocks around them
-        const wx = bx * B, wy = by * B, P2 = fillOf(i), LN = lineOf(i);
-        const BL: [number, number] = [wx, wy], BR: [number, number] = [wx + B, wy], TR: [number, number] = [wx + B, wy + B], TL: [number, number] = [wx, wy + B];
-        const no = [false, false, false];
-        if (t === SETUP.REC_LU) orgPoly(P2, LN, [BL, TR, TL], [true, !!(e & 1), !!(e & 8)], no);
-        else if (t === SETUP.REC_RU) orgPoly(P2, LN, [BR, TR, TL], [!!(e & 2), !!(e & 1), true], no);
-        else if (t === SETUP.REC_LD) orgPoly(P2, LN, [BL, BR, TL], [!!(e & 4), true, !!(e & 8)], no);
-        else orgPoly(P2, LN, [BL, BR, TR], [!!(e & 4), !!(e & 2), true], no);
-        continue;
-      }
-      switch (t) {
-        case SETUP.FILLED: case SETUP.FILLED_NO_DRAW: case SETUP.FUEL:
-          if (org) {   // corners BL, BR, TR, TL (world, y up); edges bottom(4), right(2), top(1), left(8)
-            const wx = bx * B, wy = by * B, ed = m.edges[i], o = [!!(ed & 4), !!(ed & 2), !!(ed & 1), !!(ed & 8)];
-            const P2 = fillOf(i);
-            // a corner is rounded (cut by R5 on both sides, filled back with a curve) only where both edges meeting there face open space
-            orgPoly(P2, lineOf(i), [[wx, wy], [wx + B, wy], [wx + B, wy + B], [wx, wy + B]], o, [o[3] && o[0], o[0] && o[1], o[1] && o[2], o[2] && o[3]]);
-            if (t === SETUP.FUEL) objs.push([t, x0, y0, mx, my]);
-            break;
-          }
-          if (filled || sceneryFill) fillOf(i).rect(x0, y0, s35, s35);
-          if (e & 8) L(x0, y0, x0, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); if (e & 4) L(x0, y1, x1, y1);
-          if (t === SETUP.FUEL) objs.push([t, x0, y0, mx, my]);
-          break;
-        case SETUP.REC_LU: if (filled || sceneryFill) { const T = fillOf(i); T.moveTo(x0, y1); T.lineTo(x0, y0); T.lineTo(x1, y0); T.closePath(); } L(x0, y1, x1, y0); if (e & 8) L(x0, y0, x0, y1); if (e & 1) L(x0, y0, x1, y0); break;
-        case SETUP.REC_RU: if (filled || sceneryFill) { const T = fillOf(i); T.moveTo(x0, y0); T.lineTo(x1, y0); T.lineTo(x1, y1); T.closePath(); } L(x0, y0, x1, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); break;
-        case SETUP.REC_LD: if (filled || sceneryFill) { const T = fillOf(i); T.moveTo(x0, y0); T.lineTo(x0, y1); T.lineTo(x1, y1); T.closePath(); } L(x0, y0, x1, y1); if (e & 8) L(x0, y0, x0, y1); if (e & 4) L(x0, y1, x1, y1); break;
-        case SETUP.REC_RD: if (filled || sceneryFill) { const T = fillOf(i); T.moveTo(x1, y0); T.lineTo(x1, y1); T.lineTo(x0, y1); T.closePath(); } L(x0, y1, x1, y0); if (e & 2) L(x1, y0, x1, y1); if (e & 4) L(x0, y1, x1, y1); break;
-        case SETUP.SPACE_DOT: dots.rect(x0 + s35 / 2 - 0.75, y0 + s35 / 2 - 0.75, 1.5, 1.5); break;
-        default: objs.push([t, x0, y0, mx, my]);
-      }
-    }
-    if (filled) { g.fillStyle = COLORS.wallFill; g.fill(fill); }
-    else if (wallPat) {   // rock, darker deep inside, rim-lit along the faces that meet open space
-      // each island its own biome rock (world-anchored, seamless), rim-lit along the crust, then surface features
-      const T = this.terrain;
-      const all = new Path2D(); for (const p of bfill) all.addPath(p); all.addPath(fill);
-      // one clip for the whole rock: the province chunks, then each island's rim light along its own crust only (one
-      // clip and two strokes of its outline per biome used to cost ~2 full-screen passes per biome on software canvases)
-      g.save(); g.clip(all);
-      if (T.layerOrder.length) {
-        g.imageSmoothingEnabled = true;
-        const wx0 = camX - cx / k, wx1 = camX + cx / k, wy0 = camY - cy / k, wy1 = camY + cy / k, CHW = 256;
-        // chunks are laid out per map copy (a map width/height need not be a multiple of 256): the last chunk of a row is
-        // cropped at the map edge so the next copy's chunk 0 starts exactly at x = W (no misplaced or doubled strip)
-        const MWp = m.X * B, MHp = m.Y * B;
-        const qx0 = wrap ? Math.floor(wx0 / MWp) : 0, qx1 = wrap ? Math.floor(wx1 / MWp) : 0, qy0 = wrap ? Math.floor(wy0 / MHp) : 0, qy1 = wrap ? Math.floor(wy1 / MHp) : 0;
-        for (let qx = qx0; qx <= qx1; qx++) for (let qy = qy0; qy <= qy1; qy++) {
-          const ox = qx * MWp, oy = qy * MHp;
-          const gx0 = Math.max(0, Math.floor((wx0 - ox) / CHW)), gx1 = Math.min(Math.ceil(MWp / CHW) - 1, Math.floor((wx1 - ox) / CHW));
-          const gy0 = Math.max(0, Math.floor((wy0 - oy) / CHW)), gy1 = Math.min(Math.ceil(MHp / CHW) - 1, Math.floor((wy1 - oy) / CHW));
-          for (let gx = gx0; gx <= gx1; gx++) for (let gy = gy0; gy <= gy1; gy++) {
-            const ch = T.blendChunk(m, gx, gy); if (!ch) continue;
-            const sw = Math.min(CHW, MWp - gx * CHW), sh = Math.min(CHW, MHp - gy * CHW);   // canvas row 0 = top of chunk (world y0 + CHW)
-            // +0.5 px overlap hides hairline seams between chunks
-            g.drawImage(ch, 0, CHW - sh, sw, sh, cx + (ox + gx * CHW - camX) * k - 0.25, cy - (oy + gy * CHW + sh - camY) * k - 0.25, sw * k + 0.5, sh * k + 0.5);
-          }
-        }
-      }
-      g.lineJoin = "round";
-      for (let b = 0; b < BIOMES.length; b++) {
-        if (!T.biomesUsed.has(b)) continue;
-        const rim = RIM[b];
-        g.strokeStyle = rim.wide; g.lineWidth = 16 * k; g.stroke(bline[b]);
-        g.strokeStyle = rim.narrow; g.lineWidth = 5 * k; g.stroke(bline[b]);
-      }
-      g.restore();
-      if (!T.layerOrder.length) { g.fillStyle = wallPat; g.fill(fill); }
-      this.drawTerrainFeatures(m, cx, cy, camX, camY, k);
-    }
-    // classic: crisp 1-device-pixel-ish blue lines on black (wallColor = colour 2, #4E7CFF); no fill, no glow
-    g.lineCap = org ? "round" : "square"; g.lineJoin = org ? "round" : "miter"; g.strokeStyle = COLORS.wall;
-    g.lineWidth = grid ? clamp(k, 1 / this.dpr, 1.6) : lw;
-    if (!grid && !sceneryFill) { g.shadowColor = "rgba(78,124,255,0.55)"; g.shadowBlur = 6 * k; }
-    g.stroke(line); if (tb) for (const p of bline) g.stroke(p); g.shadowBlur = 0;
-    g.fillStyle = "rgba(160,180,255,0.35)"; g.fill(dots);
-    for (const [t, x0, y0, mx, my] of objs) this.drawBlockObject(client, t, x0, y0, s35, mx * m.Y + my, now);
-    }
 
     this.anchor = (x, y) => [x, y];
     // ---- debris / sparks and shots (area-encoded, relative to the frame's view origin) ----
@@ -538,9 +666,27 @@ export class Renderer {
       this.fx.light(x, y, 24 * k, "255,80,60", 0.25); }
     for (const { o: ms, x, y } of ex(f.missiles, prev?.missiles, 60)) { const ang = ms.dir * 2 * Math.PI / RES; g.strokeStyle = "#ffe066"; g.beginPath(); g.moveTo(X(x), Y(y));
       g.lineTo(X(x - Math.cos(ang) * ms.len), Y(y - Math.sin(ang) * ms.len)); g.stroke(); }
-    for (const la0 of f.lasers) { const [lx0, ly0] = this.anchor(la0.x, la0.y), la = { ...la0, x: lx0, y: ly0 }; const ang = la.dir * 2 * Math.PI / RES; g.strokeStyle = COLORS.red; g.lineWidth = lw * 1.5; g.beginPath(); g.moveTo(X(la.x), Y(la.y));
-      g.lineTo(X(la.x + Math.cos(ang) * la.len), Y(la.y + Math.sin(ang) * la.len)); g.stroke(); g.lineWidth = lw;
-      this.fx.light(X(la.x + Math.cos(ang) * la.len), Y(la.y + Math.sin(ang) * la.len), 30 * k, "255,40,60", 0.45); }
+    for (const la0 of f.lasers) {
+      const [lx0, ly0] = this.anchor(la0.x, la0.y), ang = la0.dir * 2 * Math.PI / RES;
+      const x0 = X(lx0), y0 = Y(ly0), x1 = X(lx0 + Math.cos(ang) * la0.len), y1 = Y(ly0 + Math.sin(ang) * la0.len);
+      if (this.fx.neon) {
+        // Neon: a vivid red halo (two wide additive strokes), the red beam, then a hot white core; light pools along the
+        // beam feed the bloom pass. A handful of line strokes per beam: no blur, no per-frame gradients.
+        g.save(); g.lineCap = "round"; g.globalCompositeOperation = "lighter"; g.strokeStyle = COLORS.red;
+        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1);
+        g.globalAlpha = 0.16; g.lineWidth = lw * 9; g.stroke();
+        g.globalAlpha = 0.32; g.lineWidth = lw * 4.5; g.stroke();
+        g.globalAlpha = 1; g.lineWidth = lw * 2; g.stroke();
+        g.strokeStyle = "rgba(255,236,236,0.95)"; g.lineWidth = Math.max(1 / this.dpr, lw * 0.7); g.stroke();
+        g.restore();
+        const len = Math.hypot(x1 - x0, y1 - y0), n = Math.min(6, Math.floor(len / (40 * k)));
+        for (let q = 1; q <= n; q++) { const t2 = q / (n + 1); this.fx.light(x0 + (x1 - x0) * t2, y0 + (y1 - y0) * t2, 26 * k, "255,50,70", 0.3); }
+        this.fx.light(x1, y1, 40 * k, "255,90,100", 0.6);
+        this.fx.light(x0, y0, 22 * k, "255,60,80", 0.35);
+      } else {
+        g.strokeStyle = COLORS.red; g.lineWidth = lw * 1.5; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); g.lineWidth = lw;
+      }
+    }
     for (const e of f.ecm) { g.strokeStyle = "rgba(192,132,252,0.7)"; g.beginPath(); g.arc(X(e.x), Y(e.y), e.size * k, 0, 7); g.stroke(); }
     for (const w of f.wormholes) { g.strokeStyle = "#c084fc"; for (let r = 4; r <= 16; r += 6) { g.beginPath(); g.arc(X(w.x), Y(w.y), r * k, 0, 7); g.stroke(); } }
     // PKT_WRECKAGE (x, y, type, size, rot): a small closed 12-point outline (Gui_paint_wreck), red, white if deadly (0x80)
@@ -750,15 +896,17 @@ export class Renderer {
    *  a blinking caret, and a very faint placeholder while empty */
   private drawComposer(client: ClassicClient, talk: string, W: number, H: number, nowMs: number) {
     const g = this.ctx, pw0 = Math.min(620, W - 24), y = H - 20;
-    this.panel(12, H - 38, pw0, 26);
+    // the pill's left edge lines up with the name pills of the chat lines above (x 16), same 7 px gap to the text
+    const PX = 16, BX = 9;
+    this.panel(BX, H - 38, pw0 + 12 - BX, 26);
     const me = client.players.get(client.selfId)?.name || client.nick || "you";
-    const pw = this.pill(me, 19, y, CHAT.pill, CHAT.ink), tx = 19 + pw + 7;
+    const pw = this.pill(me, PX, y, CHAT.pill, CHAT.ink), tx = PX + pw + 7;
     g.font = F.n12; g.textAlign = "left"; g.textBaseline = "alphabetic";
     // keep the end of a long message (where you type) in view
     let t = talk; while (t.length && g.measureText(t).width > pw0 - (tx - 12) - 16) t = t.slice(1);
     if (t) { g.fillStyle = CHAT.text; g.fillText(t, tx, y); }
-    else { g.fillStyle = "rgba(157,255,140,0.26)"; g.fillText("message…", tx + 3, y); }
-    if (Math.floor(nowMs / 530) % 2 === 0) { g.fillStyle = CHAT.text; g.fillRect(Math.round(tx + (t ? g.measureText(t).width + 1 : 0)), y - 10, 1.5, 13); }
+    else { g.fillStyle = "rgba(157,255,140,0.26)"; g.fillText("message…", tx, y); }
+    if (Math.floor(nowMs / 530) % 2 === 0) { g.fillStyle = CHAT.text; g.fillRect(Math.round(tx + (t ? g.measureText(t).width + 1 : -3)), y - 10, 1.5, 13); }   // empty: caret in the gap, before the placeholder
   }
 
   private drawHud(client: ClassicClient, f: Frame | null, hud: Hud) {
@@ -766,14 +914,14 @@ export class Renderer {
     g.textAlign = "left"; g.textBaseline = "alphabetic";
     // live stats sit in the top bar (#stats); the map name is a small header over the radar (top-right)
     let ry = 12;   // panes hug the top edge (the top bar is hidden while playing)
-    if (m && this.radar) {
+    if (m && this.radar && f) {   // not before the first game frame: the radar appears together with the playfield
       const rw = this.radar.width / 2, rh = this.radar.height / 2, rx = W - rw - 12;
       // one rounded pane like the others: MAP NAME header inside the top, the radar below it (clipped to the corners)
       // the radar fills its rounded pane; MAP NAME is overlaid top-left (drawn after the radar, below)
       const ry0 = ry, rr = () => { g.beginPath(); g.roundRect(rx + 0.5, ry0 + 0.5, rw, rh, 6); };
       g.save(); rr(); g.fillStyle = COLORS.panel; g.fill(); g.clip();
       g.drawImage(this.radar, rx, ry, rw, rh);
-      if (f) for (const d of f.radar) { const friend = d.size & 0x80, z = Math.max(2, (d.size & 7) + 1);
+      for (const d of f.radar) { const friend = d.size & 0x80, z = Math.max(2, (d.size & 7) + 1);
         g.fillStyle = friend ? "#6b8cff" : "#ffffff"; g.fillRect(rx + d.x * rw - z / 2, ry + rh - d.y * rh - z / 2, z, z); }
       const MW = m.setup.width, MH = m.setup.height, sx = mod(this.camX, MW), sy = mod(this.camY, MH);
       g.fillStyle = COLORS.accent; g.fillRect(rx + (sx / MW) * rw - 2, ry + rh - (sy / MH) * rh - 2, 4, 4);
@@ -790,7 +938,7 @@ export class Renderer {
     }
     // scoreboard
     const players = [...client.players.values()].sort((a, b) => b.score - a.score);
-    if (players.length) {
+    if (players.length && f) {   // with the radar, from the first game frame on
       const rows = Math.min(players.length, 14), w = 220, x = W - w - 12;
       this.panel(x, ry, w, 24 + rows * 16);
       g.font = F.b11; g.fillStyle = COLORS.accent; g.fillText("PILOTS", x + 10, ry + 16);

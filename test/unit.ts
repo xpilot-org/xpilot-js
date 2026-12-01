@@ -8,6 +8,7 @@ import { PolyMap, encodePolyMap, STYLE } from "../client/src/net/polymap";
 import { ClassicClient, decodeSelfItems, itemPickups } from "../client/src/net/classic";
 import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/util";
 import { PKT } from "../client/src/net/proto";
+import { TileCache } from "../client/src/tiles";
 
 test("buf round-trip", () => {
   const w = new Writer(); w.c(7); w.h(-2); w.l(0x4501f4ed); w.s("pilot");
@@ -195,6 +196,23 @@ test("util: clamp, mod, wrapDelta, rng, hashStr, tileNoise", () => {
   assert.equal(hashStr("The Globe"), hashStr("The Globe")); assert.notEqual(hashStr("a"), hashStr("b"));
   const vn = tileNoise(rng(7));
   for (const u of [0, 0.3, 0.77]) for (let gi = 0; gi < 5; gi++) assert.ok(Math.abs(vn(u, 0, gi) - vn(u, 1, gi)) < 1e-6, "tiles seamlessly");
+});
+
+test("wall tile cache: paints once, remembers empty tiles, LRU-bounded, cleared on a new key", () => {
+  let allocs = 0, paints = 0;
+  const tc = new TileCache<{ n: number }>(() => ({ n: allocs++ }), 3, 2);
+  const full = () => { paints++; return true; }, empty = () => { paints++; return false; };
+  tc.setKey("map1|k1");
+  const a = tc.get(0, 0, full); assert.ok(a); assert.equal(tc.get(0, 0, full), a); assert.equal(paints, 1);   // cached
+  assert.equal(tc.get(5, -7, empty), null); assert.equal(tc.peek(5, -7), null); assert.equal(tc.size, 1);    // empty: no canvas kept
+  assert.equal(tc.peek(9, 9), undefined);
+  tc.get(1, 0, full); tc.get(2, 0, full); tc.peek(0, 0);   // (0,0) refreshed: (1,0) is now the oldest
+  tc.get(3, 0, full); assert.equal(tc.size, 3);            // over budget: (1,0) evicted, its canvas reused later
+  assert.equal(tc.peek(1, 0), undefined); assert.ok(tc.peek(0, 0)); assert.ok(tc.peek(3, 0));
+  assert.equal(tc.setKey("map1|k1"), false); assert.ok(tc.peek(0, 0));
+  assert.equal(tc.setKey("map1|k2"), true); assert.equal(tc.size, 0); assert.equal(tc.peek(0, 0), undefined);   // zoom change
+  const before = allocs; tc.get(0, 0, full); tc.get(0, 1, full); assert.equal(allocs, before);   // pooled canvases reused
+  assert.equal(tc.get(-(2 ** 19), 2 ** 19, full) !== null, true);                                   // far tile indices are exact
 });
 
 test("malformed reliable stream: oversized map header is refused, not buffered", () => {
