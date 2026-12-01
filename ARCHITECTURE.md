@@ -23,12 +23,16 @@ against `game1.xpilot.org:15345`.**
 | `client/src/net/map.ts` | `Uncompress_map` port (checked byte-for-byte against the C code) and `GameMap`: fuel/cannon/target/base/check tables in `Map_init` order, wall outline edges like `Map_blue` |
 | `client/src/net/classic.ts` | `ClassicClient`: the full 4.x client protocol engine, transport-agnostic (`send(port, bytes)` / `input(port, bytes)`) |
 | `client/src/net/ws.ts` | `GatewayTransport`: WebSocket framing, `rebind()` |
-| `client/src/render.ts` | Canvas2D renderer and HUD |
+| `client/src/render.ts` | Canvas2D renderer and HUD (walls, objects, radar, pilots, inventory, callouts, chat + talk composer) |
+| `client/src/fx.ts` | Neon (bloom at 1/4 size + light pools) and Scenery background (baked opaque star sky, parallax nebula, world-locked dust specks) |
+| `client/src/terrain.ts` | Scenery terrain: per-island biomes, seamless rock tiles, province blending, crust decorations, wall wobble |
+| `client/src/items.ts` | item bitmaps (classic XBMs), names and activation keys |
+| `client/src/util.ts` | shared pure helpers: `clamp`, `mod`, `wrapDelta` (toroidal math), seeded `rng`, `hashStr`, `tileNoise`, `mkCanvas` |
 | `client/src/input.ts` | classic key bindings → `KEY_*` bit vector, help table |
 | `client/src/main.ts` | shell: join modal, server list, full-screen + Keyboard Lock, talk, rAF loop, `window.__xp` debug |
 | `gateway/server.mjs` | static hosting, `/servers.json`, `/healthz`, WS→UDP bridge |
 | `gateway/allowlist.mjs` | shared allowlist (meta list + static hosts, DNS pins, DoH fallback), the same policy as the browser/phase2 gateway |
-| `test/unit.ts` | offline tests: codec, map RLE vs C reference, gateway never-an-open-relay |
+| `test/unit.ts` | offline tests: codec, map RLE vs C reference, NG setup + handshake, inventory reset/pickups, helpers, malformed streams, gateway never-an-open-relay and crash-safety |
 | `test/node-live.ts` | headless Node UDP client against a live server |
 | `test/e2e.mjs` | headless Chrome 1280×800 via CDP: autojoin, fly, fire, shield, screenshots → `verify/` |
 

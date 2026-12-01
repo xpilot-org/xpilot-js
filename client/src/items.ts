@@ -23,6 +23,14 @@ export const ITEM_BITS: number[][] = [
   [0x0000, 0x0000, 0x07e0, 0x0810, 0x1108, 0x1108, 0x17c8, 0x1108, 0x1108, 0x1008, 0x1008, 0x1008, 0x0810, 0x07e0, 0x0000, 0x0000],   // itemMirror
   [0x0000, 0x0000, 0x0000, 0x0380, 0x0100, 0x06c0, 0x0280, 0x0c60, 0x0440, 0x1830, 0x0fe0, 0x0aa0, 0x0000, 0x0000, 0x0000, 0x0000],   // itemArmor
 ];
+/** item.h order (classic 4.5 and NG/TNG): names as shown in pickup callouts and the inventory */
+export const ITEM_NAMES = ["Fuel", "Wideangle", "Rearshot", "Afterburner", "Cloaking", "Sensor", "Transporter", "Tank", "Mine", "Missile", "ECM",
+  "Laser", "Emergency thrust", "Tractor beam", "Autopilot", "Emergency shield", "Deflector", "Hyperjump", "Phasing", "Mirror", "Armor"];
+export const NUM_ITEMS = ITEM_NAMES.length;
+/** activation key per item (item.h order) as bound in input.ts; passive items have none */
+export const ITEM_KEYS: Readonly<Record<number, string>> = { 4: "Del", 6: "T", 8: "Tab", 9: "\\", 10: "[", 11: "/", 12: "J", 13: ",", 15: "G", 16: "O", 17: "Q", 18: "P" };
+export const itemName = (i: number) => ITEM_NAMES[i] || `Item ${i}`;
+
 const cache = new Map<string, HTMLCanvasElement>();
 /** a crisp 16×16 sprite of item `i` in `color` (cached) */
 export function itemSprite(i: number, color: string): HTMLCanvasElement | null {

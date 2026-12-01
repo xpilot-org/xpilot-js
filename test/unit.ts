@@ -5,7 +5,8 @@ import { spawn } from "node:child_process"; import { WebSocket } from "ws";
 import { Reader, Writer } from "../client/src/net/buf";
 import { uncompressMap, GameMap } from "../client/src/net/map";
 import { PolyMap, encodePolyMap, STYLE } from "../client/src/net/polymap";
-import { ClassicClient } from "../client/src/net/classic";
+import { ClassicClient, decodeSelfItems, itemPickups } from "../client/src/net/classic";
+import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/util";
 import { PKT } from "../client/src/net/proto";
 
 test("buf round-trip", () => {
@@ -128,4 +129,102 @@ test("NG handshake + polygon setup over the reliable stream; POLYSTYLE is acked"
   assert.equal(s.map.polys[1].style, 1); assert.equal(s.map.version, 1);
   const out = s.sent.slice(before).map(x => [...x.data]).flat();
   assert.ok(out.includes(PKT.ACK_POLYSTYLE), "ACK_POLYSTYLE sent");
+});
+
+// ---------------------------------------------------------------- inventory (PKT_SELF_ITEMS) and pickups
+/** NG session driven all the way to "playing" (setup + REPLY(PLAY)); returns helpers to feed frames. */
+function playingSession() {
+  const s = fakeSession(0x4f15);
+  s.c.input(15345, s.reply(0x4f15f4ed, 0x31, 0)); s.c.input(15345, s.reply(0x4f15f4ed, 0x00, 0, 40000));
+  const mapBytes = sampleMap(), w = new Writer();
+  w.c(PKT.REPLY).c(PKT.VERIFY).c(PKT.SUCCESS).c(PKT.MAGIC).l(0x4f15f4ed);
+  w.l(mapBytes.length).l(1 << 9).h(0).h(2100).h(1750).h(50).s("Poly Test").s("Someone").s(""); w.raw(mapBytes);
+  w.c(PKT.REPLY).c(PKT.PLAY).c(PKT.SUCCESS);
+  const stream = w.take(), pkt = new Writer(); pkt.c(PKT.RELIABLE).h(stream.length).l(0).l(1).raw(stream);
+  s.c.input(40000, pkt.take());
+  assert.equal(s.c.phase, "playing");
+  const pickups: [number, number][] = []; s.c.onPickup = (i, n) => pickups.push([i, n]);
+  let loops = 10;
+  /** one frame: PKT_SELF, plus PKT_SELF_ITEMS when items is given (item index → count) */
+  const frame = (items?: Record<number, number>, self = true) => {
+    const f = new Writer(); f.c(PKT.START).l(++loops).l(0);
+    if (self) f.c(PKT.SELF).h(500).h(600).h(0).h(0).c(0).c(45).c(40).c(56).h(-1).h(0).c(0).c(0).c(0).h(1000).h(2000).h(1024).h(768).c(4).c(0).c(0);
+    if (items) { let mask = 0; const ks = Object.keys(items).map(Number).sort((a, b) => a - b); for (const k of ks) mask |= 1 << k;
+      f.c(PKT.SELF_ITEMS).l(mask >>> 0); for (const k of ks) f.c(items[k]); }
+    f.c(PKT.END).l(loops); s.c.input(40000, f.take());
+  };
+  return { c: s.c, frame, pickups };
+}
+
+test("SELF_ITEMS: mask + counts decode; unset types are 0", () => {
+  const w = new Writer(); w.l((1 << 4) | (1 << 17)).c(2).c(1);
+  const v = decodeSelfItems(new Reader(w.take()));
+  assert.equal(v[4], 2); assert.equal(v[17], 1); assert.equal(v.filter(Boolean).length, 2);
+  // truncated counts: what is there is used, the rest stays 0 (like Receive_self_items)
+  const t = new Writer(); t.l((1 << 1) | (1 << 2)).c(3); const tv = decodeSelfItems(new Reader(t.take()));
+  assert.equal(tv[1], 3); assert.equal(tv[2], 0);
+});
+
+test("itemPickups: increases only; a respawn kit (several from empty) is not a pickup", () => {
+  const z = new Array(32).fill(0), a = [...z]; a[17] = 1;
+  assert.deepEqual(itemPickups(z, a), [[17, 1]]);                       // first item from empty: shown
+  const b = [...a]; b[17] = 2; b[9] = 3; assert.deepEqual(itemPickups(a, b), [[9, 3], [17, 1]]);
+  const kit = [...z]; kit[8] = 2; kit[9] = 2; assert.deepEqual(itemPickups(z, kit), []);
+  assert.deepEqual(itemPickups(b, a), []);                               // losing items is not a pickup
+});
+
+test("inventory clears when a frame has PKT_SELF but no PKT_SELF_ITEMS (death / last item used)", () => {
+  const { c, frame, pickups } = playingSession();
+  frame({ 4: 1, 17: 1 });                         // first inventory seen: baseline, no callouts
+  assert.equal(c.items[4], 1); assert.equal(c.items[17], 1); assert.deepEqual(pickups, []);
+  frame();                                        // died: the server stops sending SELF_ITEMS
+  assert.equal(c.items.filter(Boolean).length, 0, "stale items cleared");
+  frame(undefined, false);                        // a frame without PKT_SELF (e.g. dead, no self) changes nothing
+  assert.equal(c.items.filter(Boolean).length, 0);
+  frame({ 17: 1 });                               // picks up a Hyperjump again: a callout, not hidden by the stale count
+  assert.deepEqual(pickups, [[17, 1]]);
+  frame({ 17: 2 }); assert.deepEqual(pickups, [[17, 1], [17, 1]]);
+  frame({ 17: 2 }); assert.equal(pickups.length, 2, "same counts: no callout");
+});
+
+test("util: clamp, mod, wrapDelta, rng, hashStr, tileNoise", () => {
+  assert.equal(clamp(5, 0, 3), 3); assert.equal(clamp(-1, 0, 3), 0); assert.equal(clamp(2, 0, 3), 2);
+  assert.equal(mod(-1, 10), 9); assert.equal(mod(23, 10), 3);
+  assert.equal(wrapDelta(5940, 6000), -60); assert.equal(wrapDelta(-5990, 6000), 10); assert.equal(wrapDelta(5940, 0), 5940);
+  const a = rng(42), b = rng(42); for (let i = 0; i < 5; i++) { const x = a(); assert.equal(x, b()); assert.ok(x >= 0 && x < 1); }
+  assert.equal(hashStr("The Globe"), hashStr("The Globe")); assert.notEqual(hashStr("a"), hashStr("b"));
+  const vn = tileNoise(rng(7));
+  for (const u of [0, 0.3, 0.77]) for (let gi = 0; gi < 5; gi++) assert.ok(Math.abs(vn(u, 0, gi) - vn(u, 1, gi)) < 1e-6, "tiles seamlessly");
+});
+
+test("malformed reliable stream: oversized map header is refused, not buffered", () => {
+  const s = fakeSession(0x4f15); let closed = "";
+  s.c.onClose = r => { closed = r; };
+  s.c.input(15345, s.reply(0x4f15f4ed, 0x31, 0)); s.c.input(15345, s.reply(0x4f15f4ed, 0x00, 0, 40000));
+  const w = new Writer(); w.c(PKT.REPLY).c(PKT.VERIFY).c(PKT.SUCCESS).c(PKT.MAGIC).l(0x4f15f4ed);
+  w.l(0x7fffffff).l(0).h(0).h(2100).h(1750).h(50).s("Huge").s("x").s("");
+  const st = w.take(), pkt = new Writer(); pkt.c(PKT.RELIABLE).h(st.length).l(0).l(1).raw(st);
+  const orig = console.error; console.error = () => {}; try { s.c.input(40000, pkt.take()); } finally { console.error = orig; }
+  assert.match(closed, /bad map specs/);
+});
+
+test("gateway survives hostile input: bad %-escapes, malformed Origin, oversized frames", async t => {
+  const gw = spawn(process.execPath, ["gateway/server.mjs"], { env: { ...process.env, PORT: "8198", STATIC_HOSTS: "127.0.0.1", META: "127.0.0.1:9", REFRESH_SECS: "3600" }, stdio: "ignore" });
+  let exited = false; gw.on("exit", () => { exited = true; });
+  t.after(() => gw.kill());
+  await new Promise(r => setTimeout(r, 700));
+  const http = await import("node:http");
+  const get = (path: string, headers: Record<string, string> = {}) => new Promise<number>(res => {
+    const q = http.request({ host: "127.0.0.1", port: 8198, path, headers }, rs => { rs.resume(); res(rs.statusCode!); }); q.on("error", () => res(0)); q.end(); });
+  assert.equal(await get("/%E0%A4%A"), 400, "malformed escape → 400, not a crash");
+  assert.equal(await get("/../../etc/passwd"), 404);
+  // a malformed Origin on the WebSocket upgrade
+  await new Promise<void>(res => { const ws = new WebSocket("ws://127.0.0.1:8198/udp?host=127.0.0.1&port=15345", { headers: { Origin: "::not a url::" } });
+    ws.on("unexpected-response", () => res()); ws.on("error", () => res()); ws.on("open", () => { ws.close(); res(); }); });
+  // a frame over maxPayload on an open session
+  await new Promise<void>(res => { const ws = new WebSocket("ws://127.0.0.1:8198/udp?host=127.0.0.1&port=15345");
+    ws.on("open", () => ws.send(Buffer.alloc(70000))); ws.on("close", () => res()); ws.on("error", () => res()); setTimeout(res, 1500); });
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(exited, false, "gateway still running");
+  assert.equal(await get("/healthz"), 200);
 });

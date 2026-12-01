@@ -54,6 +54,23 @@ const emptyFrame = (loops: number): Frame => ({ loops, recvAt: now(), self: null
 
 type Phase = "contact" | "queue" | "verify" | "setup" | "play" | "playing" | "closed";
 
+/** PKT_SELF_ITEMS body after the type byte: a u32 bitmask of the item types you own, then one count byte per set bit
+ *  (Receive_self_items). Types without a bit are 0: the packet always carries the whole inventory. */
+export function decodeSelfItems(r: Reader): number[] {
+  let mask = r.u32() >>> 0; const nv = new Array<number>(32).fill(0);
+  for (let i = 0; mask && i < 32; i++) if (mask & (1 << i)) { mask = (mask & ~(1 << i)) >>> 0; if (r.left) nv[i] = r.u8(); }
+  return nv;
+}
+/** Pickups between two inventories: [item, +n] for each count that went up. A respawn kit (several types at once, all
+ *  from an empty inventory) is not a pickup. */
+export function itemPickups(prev: readonly number[], next: readonly number[]): [number, number][] {
+  const ups: [number, number][] = [];
+  for (let i = 0; i < next.length; i++) if (next[i] > (prev[i] || 0)) ups.push([i, next[i] - (prev[i] || 0)]);
+  return ups.length > 1 && prev.every(n => !n) ? [] : ups;
+}
+/** Hard caps on what a server may make us buffer (a malformed or hostile stream must not exhaust memory). */
+const MAX_MAP_BYTES = 8 << 20, MAX_RELIABLE_BUF = 16 << 20, MAX_KEY_PENDING = 256;
+
 const kb = (n: number) => n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
 export class ClassicClient {
   phase: Phase = "contact";
@@ -86,7 +103,9 @@ export class ClassicClient {
   onPlayers: () => void = () => {};
   /** an item count went up during play (item index per item.h, delta) */
   onPickup: (item: number, n: number) => void = () => {};
-  items: number[] = new Array(32).fill(0); private itemsSeen = false;
+  /** carried item counts (item.h order). Servers send PKT_SELF_ITEMS only while you own something, so a frame with
+   *  PKT_SELF and no PKT_SELF_ITEMS means an empty inventory (after a death, or the last item used or lost). */
+  items: number[] = new Array(32).fill(0); private itemsSeen = false; private frameItems = false;
   onMap: (m: AnyMap) => void = () => {};
   onClose: (reason: string) => void = () => {};
 
@@ -262,12 +281,16 @@ export class ClassicClient {
     this.keyv[i] = down ? old | m : old & ~m;
     if (this.keyv[i] !== old) { this.keyChange++; if (this.phase === "playing") this.sendKeyboard(); }
   }
+  keyDown(bit: number) { return (this.keyv[bit >> 3] & (1 << (bit & 7))) !== 0; }
   /** Clear every key bit; force = send an all-up keyboard packet even if we think nothing is held. */
   clearKeys(force = false) { if (force || this.keyv.some(b => b)) { this.keyv.fill(0); this.keyChange++; if (this.phase === "playing") this.sendKeyboard(); } }
   private sendKeyboard() {
     const size = this.version < 0x3800 ? KEYBOARD_SIZE - 1 : KEYBOARD_SIZE;
     this.w.c(PKT.KEYBOARD).l(this.keyChange).raw(this.keyv.subarray(0, size));   // at most ONE per datagram ("no macros")
-    if (!this.keySentAt.has(this.keyChange)) this.keySentAt.set(this.keyChange, now());
+    if (!this.keySentAt.has(this.keyChange)) {
+      this.keySentAt.set(this.keyChange, now());
+      if (this.keySentAt.size > MAX_KEY_PENDING) this.keySentAt.delete(this.keySentAt.keys().next().value!);   // never acked: forget the oldest
+    }
     this.keyUpdateLoops = this.lastLoops;
     this.flush();
   }
@@ -294,10 +317,11 @@ export class ClassicClient {
     } else this.flush();
   }
 
+  /** the frame being received (objects sent outside START…END still land in one) */
+  private cur = () => this.frame ?? (this.frame = emptyFrame(this.lastLoops));
   /** returns false to drop the rest of the datagram (unknown packet / stale frame) */
   private receive(type: number, r: Reader): boolean {
-    const f = this.frame;
-    const F = () => this.frame ?? (this.frame = emptyFrame(this.lastLoops));
+    const f = this.frame, F = this.cur;
     if (type >= PKT.DEBRIS) { r.u8(); const n = r.u8(); F().debris.push({ type: type - PKT.DEBRIS, pts: r.bytes(n * 2).slice() }); return true; }
     switch (type) {
       case PKT.RELIABLE: {
@@ -307,6 +331,7 @@ export class ClassicClient {
         if (payload.length < len) throw new Error("truncated reliable data");
         if (rel <= this.relOffset && rel + len > this.relOffset) {
           const fresh = payload.subarray(this.relOffset - rel);
+          if (this.cbuf.length + fresh.length > MAX_RELIABLE_BUF) throw new Error("reliable stream overflow");
           const nb = new Uint8Array(this.cbuf.length + fresh.length); nb.set(this.cbuf); nb.set(fresh, this.cbuf.length);
           this.cbuf = nb; this.relOffset += fresh.length;
         }
@@ -322,12 +347,15 @@ export class ClassicClient {
           const t0 = this.keySentAt.get(keyAck); if (t0 !== undefined) this.stats.keyRtt = now() - t0;
           for (const k of this.keySentAt.keys()) if (k <= keyAck) this.keySentAt.delete(k);
         }
-        this.frame = emptyFrame(loops);
+        this.frame = emptyFrame(loops); this.frameItems = false;
         return true;
       }
       case PKT.END: {
         r.u8(); r.i32();
-        if (f) { f.recvAt = now(); this.lastFrame = f; this.stats.frames++; this.frame = null; if (this.map) this.onFrame(f); }
+        if (f) {
+          if (f.self && !this.frameItems && this.version >= 0x4203) this.setItems(new Array<number>(32).fill(0));   // see `items`
+          f.recvAt = now(); this.lastFrame = f; this.stats.frames++; this.frame = null; if (this.map) this.onFrame(f);
+        }
         return true;
       }
       case PKT.SELF: {
@@ -341,13 +369,7 @@ export class ClassicClient {
         if (this.version < 0x4203) { if (this.version >= 0x3720) { r.bytes(4); if (this.version >= 0x4100) { r.u8(); if (this.version >= 0x4201) r.u8(); } } else if (this.version >= 0x3200) r.u8(); }
         F().self = s; return true;
       }
-      case PKT.SELF_ITEMS: { r.u8(); let mask = r.u32() >>> 0; const nv = new Array<number>(32).fill(0);
-        for (let i = 0; mask && i < 32; i++) if (mask & (1 << i)) { mask = (mask & ~(1 << i)) >>> 0; if (r.left) nv[i] = r.u8(); }
-        // pickups: counts that went up. A respawn kit (everything from zero at once) is not a pickup.
-        const ups: [number, number][] = []; nv.forEach((n, i) => { if (n > this.items[i]) ups.push([i, n - this.items[i]]); });
-        const fromZero = this.items.every(n => n === 0) && ups.length > 1;
-        if (this.itemsSeen && !fromZero && this.phase === "playing") for (const [i, d] of ups) this.onPickup(i, d);
-        this.items = nv; this.itemsSeen = true; return true; }
+      case PKT.SELF_ITEMS: r.u8(); this.setItems(decodeSelfItems(r)); this.frameItems = true; return true;
       case PKT.SHIP: { r.u8(); const x = r.i16(), y = r.i16(), id = r.i16(), dir = r.u8(), fl = r.u8();
         F().ships.push({ x, y, id, dir, shield: !!(fl & 1), cloak: !!(fl & 2), eshield: !!(fl & 4), phased: !!(fl & 8), deflector: !!(fl & 16) }); return true; }
       case PKT.FASTSHOT: { r.u8(); const t = r.u8(), n = r.u8(); F().fastshots.push({ type: t, pts: r.bytes(n * 2).slice() }); return true; }
@@ -397,10 +419,19 @@ export class ClassicClient {
         if (fs) fs.fuel = fuel << 8; if (this.w.length < 500) this.w.c(PKT.ACK_FUEL).l(this.lastLoops).h(num); return true; }
       case PKT.CANNON: { r.u8(); const num = r.u16(), dead = r.u16(); const c = this.map?.cannons[num];
         if (c) c.deadTime = dead; if (this.w.length < 500) this.w.c(PKT.ACK_CANNON).l(this.lastLoops).h(num); return true; }
-      case PKT.QUIT: { r.u8(); let reason = "Server closed the connection."; try { reason = r.str(); } catch {} this.finish(reason); return false; }
+      case PKT.QUIT: return this.quit(r);
       default:
         this.stats.dropped++; return false;   // unknown packet: drop rest of datagram, like Net_packet()
     }
+  }
+
+  private setItems(nv: number[]) {
+    if (this.itemsSeen && this.phase === "playing") for (const [i, d] of itemPickups(this.items, nv)) this.onPickup(i, d);
+    this.items = nv; this.itemsSeen = true;
+  }
+  private quit(r: Reader): false {
+    r.u8(); let reason = "Server closed the connection."; try { reason = r.str(); } catch { /* reason optional */ }
+    this.finish(reason); return false;
   }
 
   // ---- reliable stream (cbuf) ----
@@ -433,7 +464,7 @@ export class ClassicClient {
         const s: Setup = { mapDataLen: r.i32(), mode: r.i32(), lives: r.i16(), x: 0, y: 0, width: r.i16(), height: r.i16(), fps: r.i16(),
           mapOrder: 0, name: r.str(), author: r.str() };
         s.dataUrl = r.str(4096);
-        if (s.mapDataLen <= 0 || s.width <= 0 || s.height <= 0) throw new Error("bad map specs");
+        if (s.mapDataLen <= 0 || s.mapDataLen > MAX_MAP_BYTES || s.width <= 0 || s.height <= 0) throw new Error("bad map specs");
         s.x = Math.ceil(s.width / 35); s.y = Math.ceil(s.height / 35); this.setupHdr = s;
         this.status(`Receiving map "${s.name}" (${s.width}×${s.height} px, ${kb(s.mapDataLen)})…`);
         return true;
@@ -441,7 +472,7 @@ export class ClassicClient {
       if (!this.setupHdr) {
         const s: Setup = { mapDataLen: r.i32(), mode: r.i32(), lives: r.i16(), x: r.i16(), y: r.i16(), fps: r.i16(), mapOrder: r.i16(),
           name: r.str(), author: r.str(), width: 0, height: 0 };
-        if (s.mapDataLen <= 0 || s.x <= 0 || s.y <= 0 || s.mapDataLen > s.x * s.y) throw new Error("bad map specs");
+        if (s.mapDataLen <= 0 || s.x <= 0 || s.y <= 0 || s.mapDataLen > s.x * s.y || s.x * s.y > MAX_MAP_BYTES) throw new Error("bad map specs");
         s.width = s.x * 35; s.height = s.y * 35; this.setupHdr = s;
         this.status(`Receiving map "${s.name}" (${s.x}×${s.y}, ${kb(s.mapDataLen)})…`);
         return true;   // commit the header; the map bytes may arrive in later reliable chunks
@@ -455,8 +486,9 @@ export class ClassicClient {
         this.sendPlay();
         return true;
       }
-      const data = s.mapOrder === 3 ? raw.slice() : uncompressMap(raw, s.mapDataLen, s.x * s.y);
       if (s.mapOrder !== 1 && s.mapOrder !== 3) throw new Error("unknown map order " + s.mapOrder);
+      // order 3 is uncompressed; pad a short blob with space so every block index is defined
+      const data = s.mapOrder === 3 ? (() => { const d = new Uint8Array(s.x * s.y); d.set(raw); return d; })() : uncompressMap(raw, s.mapDataLen, s.x * s.y);
       this.setup = s; this.map = new GameMap(s, data); this.onMap(this.map);
       this.phase = "play"; this.tries = 0; this.lastTry = now(); this.status("Starting play…");
       this.sendPlay();
@@ -498,7 +530,7 @@ export class ClassicClient {
       case PKT.WAR: r.u8(); r.i16(); r.i16(); return true;
       case PKT.SEEK: r.u8(); r.i16(); r.i16(); r.i16(); return true;
       case PKT.BASE: { r.u8(); const id = r.i16(), num = r.u16(); const m = this.map; if (m && m.bases[num]) { for (const b of m.bases) if (b.id === id) b.id = -1; m.bases[num].id = id; } return true; }
-      case PKT.QUIT: { r.u8(); let reason = "Server closed the connection."; try { reason = r.str(); } catch {} this.finish(reason); return false; }
+      case PKT.QUIT: return this.quit(r);
       case PKT.STRING: r.u8(); r.u8(); r.u16(); r.u16(); return true;
       case PKT.SCORE_OBJECT: { r.u8(); if (this.version < 0x4500) r.i16(); else r.i32(); r.u16(); r.u16(); r.str(); return true; }
       case PKT.TALK_ACK: { r.u8(); const ack = r.i32(); if (ack >= this.talkPending) this.talkPending = 0; return true; }

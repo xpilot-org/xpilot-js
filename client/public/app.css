@@ -16,9 +16,7 @@ body.playing #bar:not(.open):not(:focus-within) { transform:translateY(-100%); o
 body.playing #barzone, body.playing #bartab { display:block; }
 body.playing #bar { background:rgba(2,4,10,.94); box-shadow:0 4px 18px rgba(0,0,0,.5); }   /* overlays the HUD panes: keep it solid */
 body.playing #bar.open ~ #bartab { opacity:0; }
-#barclose { display:none; background:transparent; border:0; color:var(--dim); font:16px/1 var(--mono); padding:2px 4px; cursor:pointer; }
-#barclose:hover { color:var(--text); }
-body.playing #barclose { display:inline-block; }
+#leave .x { font-size:15px; line-height:0; margin-right:5px; position:relative; top:1px; opacity:.85; }   /* × is the Leave icon */
 #bar a.back { color:var(--cyan); text-decoration:none; white-space:nowrap; }
 #bar a.back:hover { text-decoration:underline; }
 .brand { font-weight:700; letter-spacing:.18em; color:#fff; }

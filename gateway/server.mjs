@@ -54,8 +54,9 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ listedAt, servers }));
   }
   if (u.pathname === "/healthz") { res.writeHead(200); return res.end("ok " + sessions.size); }
-  let f = path.join(STATIC, decodeURIComponent(u.pathname));
-  if (!f.startsWith(STATIC)) { res.writeHead(403); return res.end(); }
+  let rel; try { rel = decodeURIComponent(u.pathname); } catch { res.writeHead(400); return res.end(); }   // malformed %-escape
+  let f = path.join(STATIC, rel);
+  if (f !== STATIC && !f.startsWith(STATIC + path.sep)) { res.writeHead(403); return res.end(); }
   if (f.endsWith("/")) f += "index.html";
   fs.stat(f, (e, st) => {
     if (e || !st.isFile()) { res.writeHead(404); return res.end("not found"); }
@@ -78,12 +79,15 @@ const server = http.createServer((req, res) => {
 const sessions = new Set(); const perIp = new Map();
 const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_DGRAM + 2, perMessageDeflate: false });
 
-server.on("upgrade", async (req, sock, head) => {
+server.on("upgrade", (req, sock, head) => { upgrade(req, sock, head).catch(e => { log(`upgrade error ${e.message}`); sock.destroy(); }); });
+async function upgrade(req, sock, head) {
+  sock.on("error", () => {});
   const u = new URL(req.url, "http://x");
   const deny = (code, msg) => { sock.end(`HTTP/1.1 ${code} ${msg}\r\ncontent-length: 0\r\n\r\n`); };
   if (u.pathname !== "/udp" && u.pathname !== "/native-ws") return deny(404, "Not Found");
   const origin = req.headers.origin || "";
-  const sameHost = origin && new URL(origin).host === req.headers.host;
+  let originHost = ""; try { originHost = origin ? new URL(origin).host : ""; } catch { return deny(403, "Origin"); }
+  const sameHost = origin && originHost === req.headers.host;
   if (origin && !sameHost && !origins.includes(origin)) return deny(403, "Origin");
   const viaProxy = env.TRUST_PROXY && (env.TRUST_PROXY === "1" || req.socket.remoteAddress.replace(/^::ffff:/, "") === env.TRUST_PROXY);
   const ip = (viaProxy && String(req.headers["x-forwarded-for"] || "").split(",")[0].trim()) || req.socket.remoteAddress;
@@ -94,7 +98,7 @@ server.on("upgrade", async (req, sock, head) => {
   try { addr = pins[host] ?? (net.isIPv4(host) ? host : await resolveA(host)); } catch { return deny(502, "Unresolvable"); }
   if (allow) { const r = allow.check(2, addr, port); if (r && allow.check(2, host, port)) return deny(403, "Not An Allowlisted Server"); }
   wss.handleUpgrade(req, sock, head, ws => session(ws, ip, host, addr, port));
-});
+}
 
 function bucket(rate) { let tokens = rate, t = Date.now(); return n => { const now = Date.now(); tokens = Math.min(rate * 2, tokens + (now - t) * rate / 1000); t = now; if (tokens < n) return false; tokens -= n; return true; }; }
 
@@ -123,6 +127,7 @@ function session(ws, ip, host, addr, contactPort) {
   };
   open();
   log(`[${id}] open ${ip} -> ${host} (${addr}):${contactPort}`);
+  ws.on("error", e => { log(`[${id}] ws error ${e.message}`); });   // e.g. a frame over maxPayload: ws closes it; never crash
   ws.on("message", (data, isBinary) => {
     last = Date.now();
     if (!isBinary) {

@@ -4,6 +4,8 @@ import { GatewayTransport } from "./net/ws";
 import { Renderer, Hud } from "./render";
 import { BINDINGS, HELP, STARTER, keycaps } from "./input";
 import { getPref, setPref, callsign } from "./prefs";
+import { KEY } from "./net/proto";
+import { clamp } from "./util";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const qs = new URLSearchParams(location.search);
@@ -36,7 +38,7 @@ function playout(f: Frame) {
   const pred = lastTs + tickEst;
   if (!lastTs || Math.abs(f.recvAt - pred) > 4 * tickEst) f.ts = f.recvAt;                       // first frame / big gap: resync
   else { f.ts = pred + 0.12 * (f.recvAt - pred); tickEst += 0.02 * ((f.recvAt - lastTs) - tickEst);   // drift slowly to arrivals
-    tickEst = Math.max(nominal * 0.5, Math.min(nominal * 2, tickEst)); }
+    tickEst = clamp(tickEst, nominal * 0.5, nominal * 2); }
   lastTs = f.ts!; hist.push(f); if (hist.length > 8) hist.shift();
 }
 function pickFrames(now: number): [Frame | null, Frame | null, number] {
@@ -44,7 +46,7 @@ function pickFrames(now: number): [Frame | null, Frame | null, number] {
   const t = now - (tickEst + Math.min(40, 0.5 * tickEst + 12));
   for (let i = hist.length - 1; i > 0; i--) {
     const A = hist[i - 1], B = hist[i];
-    if (A.ts! <= t) { const al = (t - A.ts!) / Math.max(1, B.ts! - A.ts!); return [B, A, Math.max(0, Math.min(1, al))]; }
+    if (A.ts! <= t) return [B, A, clamp((t - A.ts!) / Math.max(1, B.ts! - A.ts!), 0, 1)];
   }
   return [hist[1] || hist[0], hist[1] ? hist[0] : null, 0];   // render time before our oldest pair: hold the oldest
 }
@@ -78,7 +80,7 @@ const statusEl = $("status");
 const DEF_TURN = 40, DEF_POWER = 45;
 const tuning = { turnspeed: +(qs.get("turnspeed") || Number(getPref("turnspeed")) || DEF_TURN), power: +(qs.get("power") || Number(getPref("power")) || DEF_POWER) };
 function tune(dt: number, dp: number) {
-  tuning.turnspeed = Math.max(4, Math.min(64, tuning.turnspeed + dt)); tuning.power = Math.max(5, Math.min(55, tuning.power + dp));
+  tuning.turnspeed = clamp(tuning.turnspeed + dt, 4, 64); tuning.power = clamp(tuning.power + dp, 5, 55);
   if (dt) setPref("turnspeed", tuning.turnspeed === DEF_TURN ? undefined : tuning.turnspeed); else setPref("power", tuning.power === DEF_POWER ? undefined : tuning.power);
   client?.setTuning(dt ? { turnspeed: tuning.turnspeed } : { power: tuning.power });
   hud.messages.push({ text: dt ? `Turn speed ${tuning.turnspeed}` : `Power ${tuning.power}`, t: performance.now() });
@@ -128,13 +130,15 @@ function join() {
 }
 /** The game ended or never started. After playing: back to the server list. Before: say why, offer Retry / Back. */
 function ended(reason: string) {
-  const played = joinedAt > 0 && client?.phase === "playing";
+  const played = joinedAt > 0;   // (the client is already "closed" when it reports why)
   leave();
   if (played && underLobby) { overlay("connecting", `${sentence(reason).replace(/[.!]$/, "")} — back to the server list…`); setTimeout(toLobby, 1200); }
   else overlay("error", reason || "Could not connect.");
 }
 function leave() {
-  client?.close(); transport?.close(); client = null; transport = null; frame = prev = null; hist.length = 0; lastTs = 0; tickEst = 0; dbg.phase = "idle";
+  const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
+  c?.close(); t?.close(); frame = prev = null; hist.length = 0; lastTs = 0; tickEst = 0; dbg.phase = "idle";
+  R.reset(); held.clear(); hud.talk = null; joinedAt = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
 function overlay(mode: "connecting" | "error" | null, msg = "") {
@@ -239,7 +243,6 @@ const closeBar = (delay = 350) => { clearTimeout(barTimer); barTimer = setTimeou
 $("barzone").addEventListener("mouseenter", openBar); $("bartab").addEventListener("mouseenter", openBar);
 $("bartab").onclick = e => { e.stopPropagation(); openBar(); };
 $("bar").addEventListener("mouseenter", () => clearTimeout(barTimer)); $("bar").addEventListener("mouseleave", () => closeBar());
-$("barclose").onclick = e => { e.stopPropagation(); closeBar(0); ($("barclose") as HTMLButtonElement).blur(); canvas.focus({ preventScroll: true }); };
 addEventListener("resize", () => { view = R.resize(); client?.setView(view.viewW, view.viewH); });
 // ---------------------------------------------------------------- zoom: wheel / trackpad pinch (ctrl+wheel), 9 out · 0 in · 8 reset
 const zoomBy = (f: number) => { R.setZoom(R.zoomTarget * f); showZoom(); };
@@ -273,7 +276,7 @@ function loop(now: number) {
     $("stats").textContent = client?.phase === "playing" ? `${hud.fps.toFixed(0)} fps · ${hud.serverFps.toFixed(0)} Hz · ${hud.ping ? hud.ping.toFixed(0) + " ms" : "– ms"} · ${hud.kbps.toFixed(1)} KB/s` : "";
     Object.assign(dbg, { fps: hud.fps, serverFps: hud.serverFps, ping: hud.ping, kbps: hud.kbps, frames: stats.serverFrames, self: frame?.self ?? null });
   }
-  hud.thrusting = !!client && (client.keyv[30 >> 3] & (1 << (30 & 7))) !== 0 && !!frame?.self && frame.self.fuelSum > 0;
+  hud.thrusting = !!client && client.keyDown(KEY.THRUST) && !!frame?.self && frame.self.fuelSum > 0;
   hud.hint = null;
   const playing = client?.phase === "playing";
   if (playing !== hintShown) { hintShown = playing; syncHint(); document.body.classList.toggle("playing", playing); if (!playing) $("bar").classList.remove("open"); }

@@ -3,17 +3,26 @@
 // (self: PKT_SELF vx/vy, others: delta to the previous frame matched by id), capped at ~1 frame.
 import { GameMap } from "./net/map";
 import { PolyMap, STYLE } from "./net/polymap";
-import { Fx } from "./fx";
+import { Fx, BG } from "./fx";
 import { Terrain, BIOMES, BIOME_P, wallWobble } from "./terrain";
-import { itemSprite } from "./items";
+import { itemSprite, itemName, ITEM_KEYS } from "./items";
 import type { ClassicClient, Frame, ShipObj, Self } from "./net/classic";
 import { SETUP, BLOCK_SZ as B, RES, DEBRIS_TYPES, MAX_STATION_FUEL , MAX_VIEW_SIZE } from "./net/proto";
 import { setPref } from "./prefs";
+import { clamp, mod, wrapDelta, mkCanvas } from "./util";
 
 export const COLORS = {
-  bg: "#02040a", wall: "#4e7cff", wallFill: "rgba(78,124,255,0.12)", accent: "#22d3ee", text: "#d6ecff", dim: "#7088a6",
+  bg: BG, wall: "#4e7cff", wallFill: "rgba(78,124,255,0.12)", accent: "#22d3ee", text: "#d6ecff", dim: "#7088a6",
   fuel: "#ffb02e", red: "#ff4d5e", white: "#ffffff", panel: "rgba(4,10,20,0.62)", panelLine: "rgba(34,211,238,0.22)",
 };
+/** rim-light stroke colours per biome (wide soft glow, narrow bright edge), built once */
+const rimOf = (rgb: string) => ({ wide: `rgba(${rgb},0.07)`, narrow: `rgba(${rgb},0.14)`, polyWide: `rgba(${rgb},0.08)`, polyNarrow: `rgba(${rgb},0.16)` });
+const RIM = BIOME_P.map(p => rimOf(p.rim)), RIM_DEFAULT = rimOf("150,185,255");
+/** NG edge line styles: solid, on-off dash, double dash */
+const DASH: number[][] = [[], [8, 8], [8, 4, 2, 4]];
+const hexCache = new Map<number, string>();
+/** 0xRRGGBB → "#rrggbb" (memoised: polygon and edge styles are drawn every frame) */
+const hex = (rgb: number) => { let h = hexCache.get(rgb); if (!h) hexCache.set(rgb, h = "#" + (rgb & 0xffffff).toString(16).padStart(6, "0")); return h; };
 const TEAM = ["#c7d2e0", "#22d3ee", "#ff5c7a", "#7cff6b", "#ffd23f", "#c084fc", "#ff9f43", "#6b8cff", "#f472b6", "#a3e635"];
 // client default sparkColors "5,6,7,3" from the classic 16-colour palette (colors.c), indexed by debris colour 0..3
 const SPARK = ["#b0391a", "#bb7700", "#ee9900", "#ff3a27"];   // classic 5,6,7,3; the coolest lifted from #992200 so it stays visible
@@ -25,6 +34,11 @@ const WRECK: Pt[][] = [
 ];
 export type WallStyle = "grid" | "outline" | "filled";
 const FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+/** HUD fonts (fixed CSS px; built once instead of a template string per draw call) */
+const F = { b11: `600 11px ${FONT}`, n11: `11px ${FONT}`, n12: `12px ${FONT}`, b12: `600 12px ${FONT}`, pill: `700 11px ${FONT}`, key: `600 10px ${FONT}`,
+  b13: `600 13px ${FONT}`, n13: `13px ${FONT}`, b18: `600 18px ${FONT}` } as const;
+/** chat pill colours: public (green), addressed (amber); text on the pill, message text */
+const CHAT = { pill: "#7cff6b", pillTo: "#ffd166", ink: "#04140a", text: "#9dff8c" } as const;
 
 export interface Hud {
   fps: number; serverFps: number; ping: number; kbps: number; server: string; thrusting: boolean;
@@ -34,17 +48,25 @@ export interface Hud {
 type Pt = [number, number];
 const DEFAULT_PTS: Pt[] = [[15, 0], [-9, 8], [-9, -8]];
 
-// item.h order (classic 4.5 and NG/TNG): names as shown in pickup toasts
-/** activation key per item (item.h order) as bound in input.ts; passive items have none */
-const ITEM_KEYS: Record<number, string> = { 4: "Del", 6: "T", 8: "Tab", 9: "\\", 10: "[", 11: "/", 12: "J", 13: ",", 15: "G", 16: "O", 17: "Q", 18: "P" };
-const ITEM_NAMES = ["Fuel", "Wideangle", "Rearshot", "Afterburner", "Cloaking", "Sensor", "Transporter", "Tank", "Mine", "Missile", "ECM",
-  "Laser", "Emergency thrust", "Tractor beam", "Autopilot", "Emergency shield", "Deflector", "Hyperjump", "Phasing", "Mirror", "Armor"];
-
 /** a message from a player (public "… [Name]", team/private "… [Name]:[Name]"), not a server line ("[*Server notice*]") */
 const isChat = (t: string) => /\[[^\]*][^\]]*\](:\[[^\]]*\])?$/.test(t);
 /** "text [Sender]" / "text [Sender]:[Target]" → parts (null for anything else, e.g. "[*Server notice*]") */
 export function parseChat(t: string): { from: string; to: string; text: string } | null {
   const m = /^(.*?)\s*\[([^\]*][^\]]*)\](?::\[([^\]]*)\])?$/.exec(t); return m ? { from: m[2], to: m[3] || "", text: m[1] } : null;
+}
+
+/** the radar's backing canvas (2× for HiDPI): at most 220×220 CSS px, aspect of the map, dark translucent ground */
+function radarCanvas(mw: number, mh: number): HTMLCanvasElement {
+  const RW = 220, RH = clamp(Math.round(RW * mh / mw), 40, 220), rw = Math.min(RW, Math.round(RH * mw / mh));
+  const c = mkCanvas(rw * 2, RH * 2), g = c.getContext("2d")!; g.fillStyle = "rgba(2,6,14,0.82)"; g.fillRect(0, 0, c.width, c.height);
+  return c;
+}
+/** t shortened with "…" to fit maxW in the current font */
+export function fitText(g: CanvasRenderingContext2D, t: string, maxW: number): string {
+  if (g.measureText(t).width <= maxW) return t;
+  let lo = 0, hi = t.length;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (g.measureText(t.slice(0, mid) + "…").width <= maxW) lo = mid; else hi = mid - 1; }
+  return t.slice(0, lo) + "…";
 }
 
 export class Renderer {
@@ -72,6 +94,11 @@ export class Renderer {
     this.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true })!;
   }
 
+  /** Forget per-session state (after leaving a game): smoothing, callouts, ship shapes, flash. The map caches stay. */
+  reset() {
+    this.camInit = false; this.lastSelf = null; this.tickFrame = null; this.tickMs = 0; this.flash = 0; this.toasts = [];
+    this.shapes.clear(); this.shapeSrc.clear(); this.shipSX = this.shipSY = NaN; this.dynZoom = 1; this.lastDrawT = 0; this.fx.nLights = 0;
+  }
   /** Fit canvas to the window; choose the server view (<=1024 px world) that covers the screen. */
   resize(): { viewW: number; viewH: number } {
     const dpr = Math.min(window.devicePixelRatio || 1, 3), w = window.innerWidth, h = window.innerHeight;
@@ -89,7 +116,7 @@ export class Renderer {
   /** smallest zoom keeps the visible world within the server's maximum view; largest is 3× */
   get zoomMin() { return Math.min(1, Math.max(this.cssW, this.cssH, 1) / (MAX_VIEW_SIZE * this.baseK)); }
   get zoomMax() { return 3; }
-  clampZoom(z: number) { return Math.max(this.zoomMin, Math.min(this.zoomMax, Number.isFinite(z) ? z : 1)); }
+  clampZoom(z: number) { return clamp(Number.isFinite(z) ? z : 1, this.zoomMin, this.zoomMax); }
   setZoom(z: number) { this.zoomTarget = this.clampZoom(z); setPref("zoom", Math.abs(this.zoomTarget - 1) < 1e-3 ? undefined : +this.zoomTarget.toFixed(3)); }
   private applyZoom() {
     const k = Math.max(this.baseK * this.zoomMin, this.baseK * this.zoom * this.dynZoom); this.scale = k;
@@ -112,10 +139,7 @@ export class Renderer {
     m.fuels.forEach((f, i) => this.fuelAt.set(f.pos, i)); m.cannons.forEach((c, i) => this.cannonAt.set(c.pos, i));
     m.targets.forEach((t, i) => this.targetAt.set(t.pos, i)); m.bases.forEach((b, i) => this.baseAt.set(b.pos, i));
     // Pre-render the radar walls once (idea borrowed from xpilot.io's build_radar_walls).
-    const RW = 220, RH = Math.max(40, Math.min(220, Math.round(RW * m.Y / m.X)));
-    const rw = Math.round(RH * m.X / m.Y) > RW ? RW : Math.round(RH * m.X / m.Y);
-    const c = document.createElement("canvas"); c.width = rw * 2; c.height = RH * 2;
-    const g = c.getContext("2d")!; g.fillStyle = "rgba(2,6,14,0.82)"; g.fillRect(0, 0, c.width, c.height);
+    const c = radarCanvas(m.X, m.Y), g = c.getContext("2d")!;
     const sx = c.width / m.X, sy = c.height / m.Y;
     for (let x = 0; x < m.X; x++) for (let y = 0; y < m.Y; y++) {
       const t = m.data[x * m.Y + y];
@@ -155,11 +179,7 @@ export class Renderer {
     });
   }
   private polyRadar(m: PolyMap): HTMLCanvasElement {
-    const MW = m.setup.width, MH = m.setup.height;
-    const RW = 220, RH = Math.max(40, Math.min(220, Math.round(RW * MH / MW)));
-    const rw = Math.min(RW, Math.round(RH * MW / MH));
-    const c = document.createElement("canvas"); c.width = rw * 2; c.height = RH * 2;
-    const g = c.getContext("2d")!; g.fillStyle = "rgba(2,6,14,0.82)"; g.fillRect(0, 0, c.width, c.height);
+    const MW = m.setup.width, MH = m.setup.height, c = radarCanvas(MW, MH), g = c.getContext("2d")!;
     g.setTransform(c.width / MW, 0, 0, -c.height / MH, 0, c.height);
     m.polys.forEach((p, i) => {
       const st = m.pstyles[p.style]; if (st.flags & (STYLE.INVISIBLE | STYLE.INVISIBLE_RADAR)) return;
@@ -180,7 +200,6 @@ export class Renderer {
     if (this.polyVer !== m.version) this.buildPolyPaths(m);
     const vx0 = camX - cx / k - 40, vx1 = camX + cx / k + 40, vy0 = camY - cy / k - 40, vy1 = camY + cy / k + 40;
     const offs = m.wrap ? [-1, 0, 1] : [0];
-    const hex = (rgb: number) => "#" + (rgb & 0xffffff).toString(16).padStart(6, "0");
     const fillAll = this.wallStyle !== "outline";
     const wallPat = this.fx.wallFill(0, 0, 1);   // world-space pattern: the polygon transform scales it
     if (wallPat) this.terrain.build(m, g);
@@ -194,12 +213,12 @@ export class Renderer {
         const pp = this.polyPaths[i];
         let didFill = false;
         if (wallPat) {   // Scenery: the polygon's biome rock, lightly tinted by the map's own colour, rim-lit edges
-          const pb = this.terrain.polyBiome ? this.terrain.polyBiome[i] : 0, rim = BIOME_P[pb]?.rim || "150,185,255";
+          const pb = this.terrain.polyBiome ? this.terrain.polyBiome[i] : 0, rim = RIM[pb] || RIM_DEFAULT;
           g.fillStyle = (this.terrain.polyBiome && this.terrain.pattern(pb, 1, 1, 0, 0)) || wallPat; g.fill(pp.fill, "evenodd");
           if (st.flags & STYLE.FILLED) { g.globalCompositeOperation = "color"; g.globalAlpha = 0.12; g.fillStyle = hex(st.rgb); g.fill(pp.fill, "evenodd"); g.globalCompositeOperation = "source-over"; g.globalAlpha = 1; }
           g.save(); g.clip(pp.fill, "evenodd"); g.lineJoin = "round";
-          g.strokeStyle = `rgba(${rim},0.08)`; g.lineWidth = 16; g.stroke(pp.fill);
-          g.strokeStyle = `rgba(${rim},0.16)`; g.lineWidth = 5; g.stroke(pp.fill);
+          g.strokeStyle = rim.polyWide; g.lineWidth = 16; g.stroke(pp.fill);
+          g.strokeStyle = rim.polyNarrow; g.lineWidth = 5; g.stroke(pp.fill);
           g.restore();
           didFill = true;
         }
@@ -211,7 +230,7 @@ export class Renderer {
           if (e.es === 0) continue;                       // edge style 0 marks internal edges, never drawn
           if (es.width < 0 && didFill) continue;          // hidden edge (but an unfilled polygon must stay visible)
           g.lineWidth = Math.max(1 / (d * k), es.width < 0 ? 0 : es.width);
-          g.setLineDash(es.style === 1 ? [8, 8] : es.style === 2 ? [8, 4, 2, 4] : []);
+          g.setLineDash(DASH[es.style] || DASH[0]);
           g.strokeStyle = es.width < 0 ? COLORS.wall : hex(es.rgb); g.lineJoin = "miter"; g.lineCap = "butt"; g.stroke(e.path);
         }
       });
@@ -220,7 +239,7 @@ export class Renderer {
     if (wallPat) this.drawTerrainFeatures(m, cx, cy, camX, camY, k);
     g.setTransform(d, 0, 0, d, 0, 0);
     // fuel stations, bases, checkpoints (positions are block centres in pixels)
-    const z = B * k, wdx = (v: number) => m.wrap ? v - MW * Math.round(v / MW) : v, wdy = (v: number) => m.wrap ? v - MH * Math.round(v / MH) : v;
+    const z = B * k, wdx = (v: number) => wrapDelta(v, m.wrap ? MW : 0), wdy = (v: number) => wrapDelta(v, m.wrap ? MH : 0);
     const on = (x: number, y: number) => { const sx = cx + wdx(x - camX) * k, sy = cy - wdy(y - camY) * k;
       return sx > -z && sx < 2 * cx + z && sy > -z && sy < 2 * cy + z ? [sx - z / 2, sy - z / 2] : null; };
     m.fuels.forEach((f, i) => { const q = on(f.x, f.y); if (q) this.drawFuel(q[0], q[1], z, f.fuel); });
@@ -247,11 +266,11 @@ export class Renderer {
   }
 
   draw(client: ClassicClient | null, f: Frame | null, prev: Frame | null, now: number, hud: Hud, alphaIn = -1, tickIn = 0) {
-    const dt = this.lastDrawT ? Math.max(0, Math.min(100, now - this.lastDrawT)) : 16; this.lastDrawT = now;
+    const dt = this.lastDrawT ? clamp(now - this.lastDrawT, 0, 100) : 16; this.lastDrawT = now;
     this.stepZoom(dt);
     const g = this.ctx, k = this.scale, W = this.cssW, H = this.cssH, m = this.map;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    g.fillStyle = COLORS.bg; g.fillRect(0, 0, W, H);
+    if (!(client && m && f && this.fx.scenery)) { g.fillStyle = COLORS.bg; g.fillRect(0, 0, W, H); }   // Scenery paints an opaque sky
     if (!client) { this.idle(now); return; }
     if (!m || !f) { this.drawHud(client, f, hud); return; }
     // Smooth motion between server ticks (14 Hz on game1): everything is extrapolated from the latest frame by its
@@ -264,16 +283,16 @@ export class Renderer {
     // a = alpha - 1 (−1..0): objects matched to the previous frame are drawn at curr + v·a.
     const nominal = 1000 / Math.max(1, client.setup?.fps || 14);
     if (this.tickFrame !== f) {
-      if (this.tickFrame && f.recvAt > this.tickFrame.recvAt) { const d = f.recvAt - this.tickFrame.recvAt; this.tickMs += (Math.max(nominal * 0.4, Math.min(nominal * 2.5, d)) - this.tickMs) * 0.1; }
+      if (this.tickFrame && f.recvAt > this.tickFrame.recvAt) { const d = f.recvAt - this.tickFrame.recvAt; this.tickMs += (clamp(d, nominal * 0.4, nominal * 2.5) - this.tickMs) * 0.1; }
       this.tickFrame = f;
     }
     if (!(this.tickMs > 0) || Math.abs(this.tickMs / nominal - 1) > 1.6) this.tickMs = nominal;
     if (tickIn > 0) this.tickMs = tickIn;
-    const frameMs = this.tickMs, alpha = alphaIn >= 0 ? alphaIn : Math.max(0, Math.min(1, (now - f.recvAt) / frameMs)), a = alpha - 1;
+    const frameMs = this.tickMs, alpha = alphaIn >= 0 ? alphaIn : clamp((now - f.recvAt) / frameMs, 0, 1), a = alpha - 1;
     const s = f.self || this.lastSelf; if (f.self) this.lastSelf = f.self;
     this.roundDelay = f.roundDelay ? f.roundDelay[0] : 0;
     const MW = m.setup.width, MH = m.setup.height, wrap = m.wrap;
-    const wrapD = (d: number, M: number) => wrap ? d - M * Math.round(d / M) : d;
+    const wrapD = (d: number, M: number) => wrapDelta(d, wrap ? M : 0);
     if (s) {
       // Self ship: interpolated between the previous and the latest PKT_SELF (wrap-aware), then a very light 25 ms
       // filter that only hides uneven packet arrival. It stays within real server positions (no extrapolation).
@@ -286,22 +305,22 @@ export class Renderer {
       if (!this.camInit || Math.hypot(ex, ey) > 120) {   // spawn / teleport: cut
         this.shipX = tx; this.shipY = ty; this.svx = s.vx * vms; this.svy = s.vy * vms; this.leadX = this.leadY = 0; this.camInit = true;
       } else { const kc = 1 - Math.exp(-dt / 25); this.shipX += ex * kc; this.shipY += ey * kc; }
-      if (wrap) { this.shipX = ((this.shipX % MW) + MW) % MW; this.shipY = ((this.shipY % MH) + MH) % MH; }
+      if (wrap) { this.shipX = mod(this.shipX, MW); this.shipY = mod(this.shipY, MH); }
       // Camera = that same smoothed ship position + a slowly eased look-ahead, so the ship never jitters against the
       // background; only the lead (τ 350 ms) moves the view relative to the ship.
       // look-ahead kept small and slow (≤ 6% of the view, eases over ~0.8 s) so the camera stays close to the ship
       const maxLead = Math.min(W, H) / k * 0.06, LEAD_MS = 110;
-      const lx = Math.max(-maxLead, Math.min(maxLead, this.svx * LEAD_MS)), ly = Math.max(-maxLead, Math.min(maxLead, this.svy * LEAD_MS));
+      const lx = clamp(this.svx * LEAD_MS, -maxLead, maxLead), ly = clamp(this.svy * LEAD_MS, -maxLead, maxLead);
       const kl = 1 - Math.exp(-dt / 800); this.leadX += (lx - this.leadX) * kl; this.leadY += (ly - this.leadY) * kl;
       // speed zoom: up to 14% wider view at high speed (on top of the user's zoom), eased over ~0.9 s both ways
-      const sp = Math.hypot(this.svx, this.svy) * 1000, sm = Math.max(0, Math.min(1, (sp - 90) / 520)), want = 1 - 0.14 * sm * sm * (3 - 2 * sm);
+      const sp = Math.hypot(this.svx, this.svy) * 1000, sm = clamp((sp - 90) / 520, 0, 1), want = 1 - 0.14 * sm * sm * (3 - 2 * sm);
       const nz = this.dynZoom + (want - this.dynZoom) * (1 - Math.exp(-dt / 900));
       if (Math.abs(nz - this.dynZoom) > 1e-4) { this.dynZoom = nz; this.applyZoom(); }
       this.camX = this.shipX + this.leadX; this.camY = this.shipY + this.leadY;
       // heading: shortest-way ease over the 0..RES wrap
       const sh = f.ships.find(q => q.id === client.selfId);
       if (sh) { let dd = sh.dir - this.selfDir; dd -= RES * Math.round(dd / RES);
-        this.selfDir = Math.abs(dd) > RES / 4 ? sh.dir : this.selfDir + dd * (1 - Math.exp(-dt / 35)); this.selfDir = ((this.selfDir % RES) + RES) % RES; }
+        this.selfDir = Math.abs(dd) > RES / 4 ? sh.dir : this.selfDir + dd * (1 - Math.exp(-dt / 35)); this.selfDir = mod(this.selfDir, RES); }
     }
     // id-less objects: velocity per tick from the nearest object of the same kind in the previous frame
     const nTicks = prev ? Math.max(1, f.loops - prev.loops) : 1;
@@ -318,12 +337,11 @@ export class Renderer {
     };
     const flat = (objs: { x: number; y: number }[] | undefined) => { if (!objs || !objs.length) return null; const o = new Float64Array(objs.length * 2); objs.forEach((q, j) => { o[2 * j] = q.x; o[2 * j + 1] = q.y; }); return o; };
     const cx = W / 2, cy = H / 2, camX = this.camX, camY = this.camY;
-    const wdx = (d: number) => wrap ? d - MW * Math.round(d / MW) : d;
-    const wdy = (d: number) => wrap ? d - MH * Math.round(d / MH) : d;
+    const wdx = (d: number) => wrapD(d, MW), wdy = (d: number) => wrapD(d, MH);
     const X = (wx: number) => cx + wdx(wx - camX) * k, Y = (wy: number) => cy - wdy(wy - camY) * k;
 
     this.fx.background(g, this.dpr, m.setup.name, camX, camY, W, H, wrap ? MW : 0, wrap ? MH : 0, k);
-    const lw = Math.max(1, Math.min(2.2, 1.25 * k));
+    const lw = clamp(1.25 * k, 1, 2.2);
     if (m instanceof PolyMap) this.drawPolyMap(client, m, cx, cy, camX, camY, k, now);
     else {
     // ---- walls + map objects (only blocks on screen) ----
@@ -334,7 +352,9 @@ export class Renderer {
     const grid = this.wallStyle === "grid" && !sceneryFill, filled = this.wallStyle === "filled";
     const fill = new Path2D(), line = new Path2D(), dots = new Path2D();
     if (sceneryFill) this.terrain.build(m, g);
-    const tb = sceneryFill ? this.terrain.blockBiome : null, bfill = BIOMES.map(() => new Path2D());
+    const tb = sceneryFill ? this.terrain.blockBiome : null, bfill = BIOMES.map(() => new Path2D()), bline = BIOMES.map(() => new Path2D());
+    /** the fill and outline paths a block's rock goes into (its island's biome, or the plain rock) */
+    const fillOf = (i: number) => (tb && tb[i] !== 255 ? bfill[tb[i]] : fill), lineOf = (i: number) => (tb && tb[i] !== 255 ? bline[tb[i]] : line);
     const objs: [number, number, number, number, number][] = [];   // type, screen x (left), y (top), mx, my
     const L = (x1: number, y1: number, x2: number, y2: number) => { line.moveTo(x1, y1); line.lineTo(x2, y2); };
     const s35 = B * k;
@@ -348,7 +368,7 @@ export class Renderer {
     const SP = (wx: number, wy: number): [number, number] => { const d = WB(wx, wy); return [cx + (wx + d[0] - camX) * k, cy - (wy + d[1] - camY) * k]; };
     const SUB = 3, R5 = 5;
     // one closed block polygon (world points, CCW in y-up), each edge flagged as outline or not; corners flagged convex get rounded
-    const orgPoly = (P: Path2D, pts: [number, number][], out: boolean[], round: boolean[]) => {
+    const orgPoly = (P: Path2D, LN: Path2D, pts: [number, number][], out: boolean[], round: boolean[]) => {
       const n = pts.length, seq: [number, number, boolean][] = [];   // world points + "edge leading here is outline"
       for (let j = 0; j < n; j++) {
         const [ax, ay] = pts[j], [bx2, by2] = pts[(j + 1) % n], len = Math.hypot(bx2 - ax, by2 - ay), ux = (bx2 - ax) / len, uy = (by2 - ay) / len;
@@ -360,10 +380,10 @@ export class Renderer {
       // outline: straight runs on outline edges, and a quadratic round-off through the original corner where both sides are outline
       for (let j = 0, q = 0; j < n; j++) {
         const base = j * (SUB + 1);
-        if (out[j]) { line.moveTo(...scr[base]); for (let r = 1; r <= SUB; r++) line.lineTo(...scr[base + r]); }
+        if (out[j]) { LN.moveTo(...scr[base]); for (let r = 1; r <= SUB; r++) LN.lineTo(...scr[base + r]); }
         const nj = (j + 1) % n;
         if (round[nj]) { const a = scr[base + SUB], b = scr[nj * (SUB + 1)], c = SP(pts[nj][0], pts[nj][1]);
-          if (out[j] && out[nj]) { line.moveTo(...a); line.quadraticCurveTo(c[0], c[1], b[0], b[1]); }
+          if (out[j] && out[nj]) { LN.moveTo(...a); LN.quadraticCurveTo(c[0], c[1], b[0], b[1]); }
           P.moveTo(...a); P.quadraticCurveTo(c[0], c[1], b[0], b[1]); P.lineTo(...a); P.closePath(); }
         q++;
       }
@@ -375,33 +395,33 @@ export class Renderer {
       const x0 = cx + (bx * B - camX) * k, y1 = cy - (by * B - camY) * k, x1 = x0 + s35, y0 = y1 - s35;   // y0 = top
       const e = grid ? m.grid[i] : m.edges[i];
       if (org && t >= SETUP.REC_RU && t <= SETUP.REC_LD) {   // slopes: same wobble (no rounding), so they meet the blocks around them
-        const wx = bx * B, wy = by * B, P2 = tb && tb[i] !== 255 ? bfill[tb[i]] : fill;
+        const wx = bx * B, wy = by * B, P2 = fillOf(i), LN = lineOf(i);
         const BL: [number, number] = [wx, wy], BR: [number, number] = [wx + B, wy], TR: [number, number] = [wx + B, wy + B], TL: [number, number] = [wx, wy + B];
         const no = [false, false, false];
-        if (t === SETUP.REC_LU) orgPoly(P2, [BL, TR, TL], [true, !!(e & 1), !!(e & 8)], no);
-        else if (t === SETUP.REC_RU) orgPoly(P2, [BR, TR, TL], [!!(e & 2), !!(e & 1), true], no);
-        else if (t === SETUP.REC_LD) orgPoly(P2, [BL, BR, TL], [!!(e & 4), true, !!(e & 8)], no);
-        else orgPoly(P2, [BL, BR, TR], [!!(e & 4), !!(e & 2), true], no);
+        if (t === SETUP.REC_LU) orgPoly(P2, LN, [BL, TR, TL], [true, !!(e & 1), !!(e & 8)], no);
+        else if (t === SETUP.REC_RU) orgPoly(P2, LN, [BR, TR, TL], [!!(e & 2), !!(e & 1), true], no);
+        else if (t === SETUP.REC_LD) orgPoly(P2, LN, [BL, BR, TL], [!!(e & 4), true, !!(e & 8)], no);
+        else orgPoly(P2, LN, [BL, BR, TR], [!!(e & 4), !!(e & 2), true], no);
         continue;
       }
       switch (t) {
         case SETUP.FILLED: case SETUP.FILLED_NO_DRAW: case SETUP.FUEL:
           if (org) {   // corners BL, BR, TR, TL (world, y up); edges bottom(4), right(2), top(1), left(8)
             const wx = bx * B, wy = by * B, ed = m.edges[i], o = [!!(ed & 4), !!(ed & 2), !!(ed & 1), !!(ed & 8)];
-            const P2 = tb && tb[i] !== 255 ? bfill[tb[i]] : fill;
+            const P2 = fillOf(i);
             // a corner is rounded (cut by R5 on both sides, filled back with a curve) only where both edges meeting there face open space
-            orgPoly(P2, [[wx, wy], [wx + B, wy], [wx + B, wy + B], [wx, wy + B]], o, [o[3] && o[0], o[0] && o[1], o[1] && o[2], o[2] && o[3]]);
+            orgPoly(P2, lineOf(i), [[wx, wy], [wx + B, wy], [wx + B, wy + B], [wx, wy + B]], o, [o[3] && o[0], o[0] && o[1], o[1] && o[2], o[2] && o[3]]);
             if (t === SETUP.FUEL) objs.push([t, x0, y0, mx, my]);
             break;
           }
-          if (filled || sceneryFill) (tb && tb[i] !== 255 ? bfill[tb[i]] : fill).rect(x0, y0, s35, s35);
+          if (filled || sceneryFill) fillOf(i).rect(x0, y0, s35, s35);
           if (e & 8) L(x0, y0, x0, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); if (e & 4) L(x0, y1, x1, y1);
           if (t === SETUP.FUEL) objs.push([t, x0, y0, mx, my]);
           break;
-        case SETUP.REC_LU: if (filled || sceneryFill) { const T = tb && tb[i] !== 255 ? bfill[tb[i]] : fill; T.moveTo(x0, y1); T.lineTo(x0, y0); T.lineTo(x1, y0); T.closePath(); } L(x0, y1, x1, y0); if (e & 8) L(x0, y0, x0, y1); if (e & 1) L(x0, y0, x1, y0); break;
-        case SETUP.REC_RU: if (filled || sceneryFill) { const T = tb && tb[i] !== 255 ? bfill[tb[i]] : fill; T.moveTo(x0, y0); T.lineTo(x1, y0); T.lineTo(x1, y1); T.closePath(); } L(x0, y0, x1, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); break;
-        case SETUP.REC_LD: if (filled || sceneryFill) { const T = tb && tb[i] !== 255 ? bfill[tb[i]] : fill; T.moveTo(x0, y0); T.lineTo(x0, y1); T.lineTo(x1, y1); T.closePath(); } L(x0, y0, x1, y1); if (e & 8) L(x0, y0, x0, y1); if (e & 4) L(x0, y1, x1, y1); break;
-        case SETUP.REC_RD: if (filled || sceneryFill) { const T = tb && tb[i] !== 255 ? bfill[tb[i]] : fill; T.moveTo(x1, y0); T.lineTo(x1, y1); T.lineTo(x0, y1); T.closePath(); } L(x0, y1, x1, y0); if (e & 2) L(x1, y0, x1, y1); if (e & 4) L(x0, y1, x1, y1); break;
+        case SETUP.REC_LU: if (filled || sceneryFill) { const T = fillOf(i); T.moveTo(x0, y1); T.lineTo(x0, y0); T.lineTo(x1, y0); T.closePath(); } L(x0, y1, x1, y0); if (e & 8) L(x0, y0, x0, y1); if (e & 1) L(x0, y0, x1, y0); break;
+        case SETUP.REC_RU: if (filled || sceneryFill) { const T = fillOf(i); T.moveTo(x0, y0); T.lineTo(x1, y0); T.lineTo(x1, y1); T.closePath(); } L(x0, y0, x1, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); break;
+        case SETUP.REC_LD: if (filled || sceneryFill) { const T = fillOf(i); T.moveTo(x0, y0); T.lineTo(x0, y1); T.lineTo(x1, y1); T.closePath(); } L(x0, y0, x1, y1); if (e & 8) L(x0, y0, x0, y1); if (e & 4) L(x0, y1, x1, y1); break;
+        case SETUP.REC_RD: if (filled || sceneryFill) { const T = fillOf(i); T.moveTo(x1, y0); T.lineTo(x1, y1); T.lineTo(x0, y1); T.closePath(); } L(x0, y1, x1, y0); if (e & 2) L(x1, y0, x1, y1); if (e & 4) L(x0, y1, x1, y1); break;
         case SETUP.SPACE_DOT: dots.rect(x0 + s35 / 2 - 0.75, y0 + s35 / 2 - 0.75, 1.5, 1.5); break;
         default: objs.push([t, x0, y0, mx, my]);
       }
@@ -411,9 +431,11 @@ export class Renderer {
       // each island its own biome rock (world-anchored, seamless), rim-lit along the crust, then surface features
       const T = this.terrain;
       const all = new Path2D(); for (const p of bfill) all.addPath(p); all.addPath(fill);
-      // provinces cross-fade: pre-blended 256 px world chunks (built once, cached), clipped to the walls
+      // one clip for the whole rock: the province chunks, then each island's rim light along its own crust only (one
+      // clip and two strokes of its outline per biome used to cost ~2 full-screen passes per biome on software canvases)
+      g.save(); g.clip(all);
       if (T.layerOrder.length) {
-        g.save(); g.clip(all); g.imageSmoothingEnabled = true;
+        g.imageSmoothingEnabled = true;
         const wx0 = camX - cx / k, wx1 = camX + cx / k, wy0 = camY - cy / k, wy1 = camY + cy / k, CHW = 256;
         // chunks are laid out per map copy (a map width/height need not be a multiple of 256): the last chunk of a row is
         // cropped at the map edge so the next copy's chunk 0 starts exactly at x = W (no misplaced or doubled strip)
@@ -430,23 +452,23 @@ export class Renderer {
             g.drawImage(ch, 0, CHW - sh, sw, sh, cx + (ox + gx * CHW - camX) * k - 0.25, cy - (oy + gy * CHW + sh - camY) * k - 0.25, sw * k + 0.5, sh * k + 0.5);
           }
         }
-        g.restore();
       }
+      g.lineJoin = "round";
       for (let b = 0; b < BIOMES.length; b++) {
-        if (!this.terrain.biomesUsed.has(b)) continue;
-        g.save(); g.clip(bfill[b]); g.lineJoin = "round";
-        g.strokeStyle = `rgba(${BIOME_P[b].rim},0.07)`; g.lineWidth = 16 * k; g.stroke(line);
-        g.strokeStyle = `rgba(${BIOME_P[b].rim},0.14)`; g.lineWidth = 5 * k; g.stroke(line);
-        g.restore();
+        if (!T.biomesUsed.has(b)) continue;
+        const rim = RIM[b];
+        g.strokeStyle = rim.wide; g.lineWidth = 16 * k; g.stroke(bline[b]);
+        g.strokeStyle = rim.narrow; g.lineWidth = 5 * k; g.stroke(bline[b]);
       }
+      g.restore();
       if (!T.layerOrder.length) { g.fillStyle = wallPat; g.fill(fill); }
       this.drawTerrainFeatures(m, cx, cy, camX, camY, k);
     }
     // classic: crisp 1-device-pixel-ish blue lines on black (wallColor = colour 2, #4E7CFF); no fill, no glow
     g.lineCap = org ? "round" : "square"; g.lineJoin = org ? "round" : "miter"; g.strokeStyle = COLORS.wall;
-    g.lineWidth = grid ? Math.max(1 / this.dpr, Math.min(1.6, k)) : lw;
+    g.lineWidth = grid ? clamp(k, 1 / this.dpr, 1.6) : lw;
     if (!grid && !sceneryFill) { g.shadowColor = "rgba(78,124,255,0.55)"; g.shadowBlur = 6 * k; }
-    g.stroke(line); g.shadowBlur = 0;
+    g.stroke(line); if (tb) for (const p of bline) g.stroke(p); g.shadowBlur = 0;
     g.fillStyle = "rgba(160,180,255,0.35)"; g.fill(dots);
     for (const [t, x0, y0, mx, my] of objs) this.drawBlockObject(client, t, x0, y0, s35, mx * m.Y + my, now);
     }
@@ -479,12 +501,15 @@ export class Renderer {
       const anchorW = (wx: number, wy: number) => { const d = Math.hypot(wrapD(wx - fs.x, MW), wrapD(wy - fs.y, MH)); return d < 130 ? 1 : d < 220 ? (220 - d) / 90 : 0; };
       this.anchor = (wx, wy) => { const w = anchorW(wx, wy); return [wx + offX * w, wy + offY * w]; };
       this.sparkGap = 1e9;
-      for (const d of f.debris) {
+      for (const d of f.debris) {   // the hottest loop (hundreds of sparks per frame): inline math, no per-spark tuples
         g.fillStyle = SPARK[Math.min(SPARK.length - 1, Math.floor(d.type / areas))];
-        if (d.pts.length >= 2) { const [wx, wy] = this.anchor(...at(d.type, d.pts[0], d.pts[1])); this.fx.light(X(wx), Y(wy), Math.min(90, 18 + d.pts.length) * k, "255,140,40", Math.min(0.5, 0.12 + d.pts.length / 200)); }
-        for (let j = 0; j < d.pts.length; j += 2) { const [wx, wy] = this.anchor(...at(d.type, d.pts[j], d.pts[j + 1]));
-          { const gd = Math.hypot(wrapD(wx - this.shipX, MW), wrapD(wy - this.shipY, MH)); if (gd < this.sparkGap) this.sparkGap = gd; }
-          g.fillRect(Math.round(X(wx) - r / 2), Math.round(Y(wy) - r / 2), r, r); }
+        const P = d.pts, area = d.type % areas, ax = ox + (area % xa) * 256, ay = oy + (Math.floor(area / xa) % ya) * 256;
+        for (let j = 0; j < P.length; j += 2) {
+          let wx = ax + P[j], wy = ay + P[j + 1]; const w = anchorW(wx, wy); wx += offX * w; wy += offY * w;
+          if (j === 0) this.fx.light(X(wx), Y(wy), Math.min(90, 18 + P.length) * k, "255,140,40", Math.min(0.5, 0.12 + P.length / 200));
+          const gd = Math.hypot(wrapD(wx - this.shipX, MW), wrapD(wy - this.shipY, MH)); if (gd < this.sparkGap) this.sparkGap = gd;
+          g.fillRect(Math.round(X(wx) - r / 2), Math.round(Y(wy) - r / 2), r, r);
+        }
       }
       for (const sh of f.fastshots) {
         const team = sh.type >= DEBRIS_TYPES, t = team ? sh.type - DEBRIS_TYPES : sh.type, col = Math.floor(t / areas);
@@ -557,7 +582,7 @@ export class Renderer {
       g.strokeStyle = COLORS.accent; g.fillStyle = COLORS.accent; g.lineWidth = 1.5;
       g.beginPath(); g.moveTo(px + Math.cos(ang) * 9, py - Math.sin(ang) * 9); g.lineTo(px + Math.cos(ang + 2.5) * 7, py - Math.sin(ang + 2.5) * 7);
       g.lineTo(px + Math.cos(ang - 2.5) * 7, py - Math.sin(ang - 2.5) * 7); g.closePath(); g.fill();
-      g.font = `11px ${FONT}`; g.textAlign = "center"; g.textBaseline = "top"; g.fillText(`${p ? p.name : "#" + f.self.lockId}${f.self.lockDist > 0 ? " " + f.self.lockDist : ""}`, px, py + 10);
+      g.font = F.n11; g.textAlign = "center"; g.textBaseline = "top"; g.fillText(`${p ? p.name : "#" + f.self.lockId}${f.self.lockDist > 0 ? " " + f.self.lockDist : ""}`, px, py + 10);
     }
 
     if (f.damaged > 0) this.flash = 1;
@@ -575,9 +600,12 @@ export class Renderer {
   private drawFuel(x0: number, y0: number, z: number, fuel: number) {
     const g = this.ctx, cxb = x0 + z / 2, cyb = y0 + z / 2;
     this.fx.pulse(g, cxb, cyb, z * 1.3, "255,176,46", x0 * 0.01);
-    const h = (z - 4) * Math.max(0, Math.min(1, fuel / MAX_STATION_FUEL));
+    const h = (z - 4) * clamp(fuel / MAX_STATION_FUEL, 0, 1);
     g.fillStyle = "rgba(255,176,46,0.22)"; g.fillRect(x0 + 2, y0 + 2, z - 4, z - 4);
     g.fillStyle = "rgba(255,176,46,0.85)"; g.fillRect(x0 + 2, y0 + z - 2 - h, z - 4, h);
+    // crisp gold rim (full or drained alike) so neighbouring stations and the level read clearly next to the walls
+    g.lineWidth = 1; g.strokeStyle = "rgba(255,200,95,0.55)"; g.strokeRect(x0 + 1.5, y0 + 1.5, z - 3, z - 3);   // soft gold halo
+    g.strokeStyle = "rgba(138,72,0,0.9)"; g.strokeRect(x0 + 2.5, y0 + 2.5, z - 5, z - 5);                         // dark amber edge
     g.fillStyle = "#1a0f00"; g.font = `bold ${Math.round(z * 0.55)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("F", cxb, cyb + 1);
   }
   /** d: 0 up, 1 right, 2 down, 3 left (the way a ship on the base faces; the pad is on the opposite side) */
@@ -664,18 +692,23 @@ export class Renderer {
    *  green; returns its width */
   private chatLine(c: { from: string; to: string; text: string }, x: number, y: number, maxW: number, measureOnly = false): number {
     const g = this.ctx, name = c.to ? `${c.from} → ${c.to}` : c.from;
-    g.font = `700 11px ${FONT}`; const pw = g.measureText(name).width + 12;
-    g.font = `12px ${FONT}`; let t = c.text; const room = maxW - pw - 7;
-    if (g.measureText(t).width > room) { while (t.length && g.measureText(t + "…").width > room) t = t.slice(0, -1); t += "…"; }
+    const pw = this.pill(name, x, y, c.to ? CHAT.pillTo : CHAT.pill, CHAT.ink, true);
+    g.font = F.n12; const room = maxW - pw - 7, t = fitText(g, c.text, room);
     const total = pw + 7 + g.measureText(t).width; if (measureOnly) return total;
-    g.fillStyle = c.to ? "#ffd166" : "#7cff6b"; g.beginPath(); g.roundRect(x, y - 12, pw, 16, 3.5); g.fill();
-    g.font = `700 11px ${FONT}`; g.fillStyle = "#04140a"; g.textAlign = "left"; g.fillText(name, x + 6, y);
-    g.font = `12px ${FONT}`; g.fillStyle = "#9dff8c"; g.fillText(t, x + pw + 7, y);
+    this.pill(name, x, y, c.to ? CHAT.pillTo : CHAT.pill, CHAT.ink);
+    g.font = F.n12; g.fillStyle = CHAT.text; g.textAlign = "left"; g.fillText(t, x + pw + 7, y);
     return total;
+  }
+  /** an inverse name pill (3.5 px corners, 16 px tall) with its left edge at x and the text baseline at y; returns its width */
+  private pill(text: string, x: number, y: number, bg: string, ink: string, measureOnly = false, font: string = F.pill): number {
+    const g = this.ctx; g.font = font; const w = g.measureText(text).width + 12; if (measureOnly) return w;
+    g.fillStyle = bg; g.beginPath(); g.roundRect(x, y - 12, w, 16, 3.5); g.fill();
+    g.fillStyle = ink; g.textAlign = "left"; g.fillText(text, x + 6, y);
+    return w;
   }
   /** a small keycap badge with its left edge at x, vertically centred on y; returns its width */
   private keycap(label: string, x: number, y: number, measureOnly = false): number {
-    const g = this.ctx; g.save(); g.font = `600 10px ${FONT}`; const w = Math.max(15, g.measureText(label).width + 8);
+    const g = this.ctx; g.save(); g.font = F.key; const w = Math.max(15, g.measureText(label).width + 8);
     if (!measureOnly) { g.beginPath(); g.roundRect(x + 0.5, y - 7.5, w, 15, 3); g.fillStyle = "rgba(214,236,255,0.10)"; g.fill();
       g.strokeStyle = "rgba(214,236,255,0.45)"; g.lineWidth = 1; g.stroke();
       g.fillStyle = "#e6f2ff"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(label, x + 0.5 + w / 2, y + 0.5); }
@@ -701,18 +734,31 @@ export class Renderer {
     if (!isFinite(this.shipSX)) return;
     for (const o of this.toasts) {
       const age = now - o.t, u = age / LIFE, a = Math.min(1, age / 120) * (u < 0.6 ? 1 : 1 - (u - 0.6) / 0.4);
-      const y = this.shipSY - 30 - o.slot * 20 - 36 * (1 - (1 - u) * (1 - u)), txt = `+${o.n} ${ITEM_NAMES[o.item] || "Item " + o.item}`;
-      g.save(); g.globalAlpha = a; g.font = `600 13px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
-      // [icon] [key] +1 Name: the key to activate it sits right after the icon (passive items have none)
-      const key = ITEM_KEYS[o.item], kw = key ? this.keycap(key, 0, 0, true) + 6 : 0;
-      const tw = g.measureText(txt).width, x = this.shipSX - (tw + 20 + kw) / 2;
-      if (key) { g.save(); g.globalAlpha = a; g.fillStyle = "rgba(0,0,0,0.55)"; g.beginPath(); g.roundRect(x + 19, y - 9, kw - 2, 18, 4); g.fill(); g.restore(); this.keycap(key, x + 20, y); }
+      const y = this.shipSY - 30 - o.slot * 20 - 36 * (1 - (1 - u) * (1 - u)), txt = `+${o.n} ${itemName(o.item)}`;
+      g.save(); g.globalAlpha = a; g.font = F.b13; g.textBaseline = "middle"; g.textAlign = "left";
+      // [icon] +1 Name, centred over the ship (the activation key is shown in the inventory pane only)
+      const tw = g.measureText(txt).width, x = this.shipSX - (tw + 20) / 2;
       g.shadowColor = "rgba(0,0,0,0.95)"; g.shadowBlur = 6;
-      g.lineWidth = 3; g.strokeStyle = "rgba(0,0,0,0.85)"; g.strokeText(txt, x + 20 + kw, y);
-      g.fillStyle = "#ffd36b"; g.fillText(txt, x + 20 + kw, y); g.shadowBlur = 0;
+      g.lineWidth = 3; g.strokeStyle = "rgba(0,0,0,0.85)"; g.strokeText(txt, x + 20, y);
+      g.fillStyle = "#ffd36b"; g.fillText(txt, x + 20, y); g.shadowBlur = 0;
       const sp = itemSprite(o.item, "#ffd36b"); if (sp) { g.imageSmoothingEnabled = false; g.drawImage(sp, x, y - 8, 16, 16); g.imageSmoothingEnabled = true; }
       g.restore();
     }
+  }
+
+  /** talk composer: looks like the line it will become — your name as the green chat pill, then the text in chat green,
+   *  a blinking caret, and a very faint placeholder while empty */
+  private drawComposer(client: ClassicClient, talk: string, W: number, H: number, nowMs: number) {
+    const g = this.ctx, pw0 = Math.min(620, W - 24), y = H - 20;
+    this.panel(12, H - 38, pw0, 26);
+    const me = client.players.get(client.selfId)?.name || client.nick || "you";
+    const pw = this.pill(me, 19, y, CHAT.pill, CHAT.ink), tx = 19 + pw + 7;
+    g.font = F.n12; g.textAlign = "left"; g.textBaseline = "alphabetic";
+    // keep the end of a long message (where you type) in view
+    let t = talk; while (t.length && g.measureText(t).width > pw0 - (tx - 12) - 16) t = t.slice(1);
+    if (t) { g.fillStyle = CHAT.text; g.fillText(t, tx, y); }
+    else { g.fillStyle = "rgba(157,255,140,0.26)"; g.fillText("message…", tx + 3, y); }
+    if (Math.floor(nowMs / 530) % 2 === 0) { g.fillStyle = CHAT.text; g.fillRect(Math.round(tx + (t ? g.measureText(t).width + 1 : 0)), y - 10, 1.5, 13); }
   }
 
   private drawHud(client: ClassicClient, f: Frame | null, hud: Hud) {
@@ -729,12 +775,12 @@ export class Renderer {
       g.drawImage(this.radar, rx, ry, rw, rh);
       if (f) for (const d of f.radar) { const friend = d.size & 0x80, z = Math.max(2, (d.size & 7) + 1);
         g.fillStyle = friend ? "#6b8cff" : "#ffffff"; g.fillRect(rx + d.x * rw - z / 2, ry + rh - d.y * rh - z / 2, z, z); }
-      const MW = m.setup.width, MH = m.setup.height, sx = ((this.camX % MW) + MW) % MW, sy = ((this.camY % MH) + MH) % MH;
+      const MW = m.setup.width, MH = m.setup.height, sx = mod(this.camX, MW), sy = mod(this.camY, MH);
       g.fillStyle = COLORS.accent; g.fillRect(rx + (sx / MW) * rw - 2, ry + rh - (sy / MH) * rh - 2, 4, 4);
       // view rectangle
       g.strokeStyle = "rgba(34,211,238,0.45)"; const vw = W / this.scale, vh = H / this.scale; g.strokeRect(rx + ((sx - vw / 2) / MW) * rw, ry + rh - ((sy + vh / 2) / MH) * rh, (vw / MW) * rw, (vh / MH) * rh);
       { // overlaid map name: a soft dark fade behind it plus a text shadow keep it readable over bright radar walls
-        g.font = `600 11px ${FONT}`; g.textAlign = "left"; g.textBaseline = "alphabetic";
+        g.font = F.b11; g.textAlign = "left"; g.textBaseline = "alphabetic";
         let name = (m.setup.name || "XPilot").toUpperCase(); while (name.length > 4 && g.measureText(name).width > rw - 20) name = name.slice(0, -2).trimEnd() + "…";
         const fade = g.createLinearGradient(0, ry, 0, ry + 26); fade.addColorStop(0, "rgba(4,10,20,0.7)"); fade.addColorStop(1, "rgba(4,10,20,0)");
         g.fillStyle = fade; g.fillRect(rx, ry, rw, 26);
@@ -747,9 +793,9 @@ export class Renderer {
     if (players.length) {
       const rows = Math.min(players.length, 14), w = 220, x = W - w - 12;
       this.panel(x, ry, w, 24 + rows * 16);
-      g.font = `600 11px ${FONT}`; g.fillStyle = COLORS.accent; g.fillText("PILOTS", x + 10, ry + 16);
+      g.font = F.b11; g.fillStyle = COLORS.accent; g.fillText("PILOTS", x + 10, ry + 16);
       g.textAlign = "right"; g.fillText("SCORE", x + w - 10, ry + 16); g.textAlign = "left";
-      g.font = `12px ${FONT}`;
+      g.font = F.n12;
       players.slice(0, rows).forEach((p, i) => {
         const y = ry + 34 + i * 16, me = p.id === client.selfId;
         if (f?.self && f.self.lockId === p.id && !me) {   // locked-on pilot: a gentle cyan pulse on its row
@@ -757,9 +803,10 @@ export class Renderer {
           g.fillStyle = `rgba(34,211,238,${0.06 + 0.10 * q})`; g.beginPath(); g.roundRect(x + 3, y - 12, w - 6, 16, 4); g.fill();
           g.strokeStyle = `rgba(34,211,238,${0.25 + 0.4 * q})`; g.lineWidth = 1; g.stroke();
         }
-        g.fillStyle = me ? COLORS.accent : client.setup && client.setup.mode & 256 ? TEAM[p.team % 10] : COLORS.text;
         const tag = p.char === "R" ? "🤖" : p.char === "P" ? "‖" : p.char === "W" ? "·" : "";
-        g.fillText(p.name.slice(0, 16) + (tag ? " " + tag : ""), x + 10, y);
+        const label = p.name.slice(0, 16) + (tag ? " " + tag : "");
+        if (me) { this.pill(label, x + 4, y, COLORS.accent, "#021418", false, F.pill); g.font = F.n12; g.fillStyle = COLORS.accent; }   // you: an inverse cyan pill, text flush with the names below
+        else { g.fillStyle = client.setup && client.setup.mode & 256 ? TEAM[p.team % 10] : COLORS.text; g.fillText(label, x + 10, y); }
         g.textAlign = "right"; g.fillText(p.score.toFixed(p.score % 1 ? 1 : 0), x + w - 10, y); g.textAlign = "left";
       });
     }
@@ -771,29 +818,29 @@ export class Renderer {
       // (the server's name for us once known, else the nick we joined with: never blank while playing)
       const me = (client.players.get(client.selfId)?.name || client.nick || "").toUpperCase();
       this.panel(x, y0, w, 56);
-      g.font = `600 11px ${FONT}`; g.fillStyle = COLORS.accent; g.textAlign = "left"; g.textBaseline = "alphabetic"; g.fillText(me, x + 12, y0 + 16);
-      const frac = s.fuelMax > 0 ? Math.max(0, Math.min(1, s.fuelSum / s.fuelMax)) : 0;
+      g.font = F.b11; g.fillStyle = COLORS.accent; g.textAlign = "left"; g.textBaseline = "alphabetic"; g.fillText(me, x + 12, y0 + 16);
+      const frac = s.fuelMax > 0 ? clamp(s.fuelSum / s.fuelMax, 0, 1) : 0;
       g.fillStyle = "rgba(255,176,46,0.18)"; g.fillRect(x + 12, y + 12, w - 24, 8);
       g.fillStyle = frac < 0.2 ? COLORS.red : COLORS.fuel; g.fillRect(x + 12, y + 12, (w - 24) * frac, 8);
       if (f.shieldTime) { g.fillStyle = "rgba(120,170,255,0.9)"; g.fillRect(x + 12, y + 22, (w - 24) * f.shieldTime[0] / Math.max(1, f.shieldTime[1]), 2); }
-      g.font = `11px ${FONT}`; g.textBaseline = "alphabetic"; g.textAlign = "left"; g.fillStyle = COLORS.text;
+      g.font = F.n11; g.textBaseline = "alphabetic"; g.textAlign = "left"; g.fillStyle = COLORS.text;
       g.fillText(`FUEL ${s.fuelSum}`, x + 12, y + 35);
       g.textAlign = "right"; g.fillStyle = COLORS.dim;
       g.fillText(`SPD ${Math.hypot(s.vx, s.vy).toFixed(0)} · PWR ${s.power} · TRN ${s.turnspeed}`, x + w - 12, y + 35); g.textAlign = "left";
       const inv = client.items.map((n, i) => [i, n] as [number, number]).filter(([i, n]) => n > 0 && i > 0 && i < 21);
       if (inv.length) {
         // rows: [icon] Name ……… count [key]; the key column only exists if something you carry is activatable
-        g.font = `12px ${FONT}`;
-        const nameW = Math.max(...inv.map(([i]) => g.measureText(ITEM_NAMES[i] || "Item").width));
+        g.font = F.n12;
+        const nameW = Math.max(...inv.map(([i]) => g.measureText(itemName(i)).width));
         const keyW = Math.max(0, ...inv.map(([i]) => ITEM_KEYS[i] ? this.keycap(ITEM_KEYS[i], 0, 0, true) : 0));
         const rowH = 20, iy = y + 52, pw = 10 + 16 + 8 + nameW + 12 + 22 + (keyW ? 8 + keyW : 0) + 10;
         this.panel(x, iy, pw, inv.length * rowH + 8);
         g.textBaseline = "middle"; g.imageSmoothingEnabled = false;
         inv.forEach(([i, n], r) => { const ry2 = iy + 4 + r * rowH, cyR = ry2 + rowH / 2 + 0.5, sp = itemSprite(i, "#ff6a55");
           if (sp) g.drawImage(sp, x + 10, ry2 + 2, 16, 16);
-          g.font = `12px ${FONT}`; g.textAlign = "left"; g.fillStyle = "rgba(214,236,255,0.82)"; g.fillText(ITEM_NAMES[i] || "Item " + i, x + 34, cyR);
+          g.font = F.n12; g.textAlign = "left"; g.fillStyle = "rgba(214,236,255,0.82)"; g.fillText(itemName(i), x + 34, cyR);
           const cr = x + pw - 10 - (keyW ? keyW + 8 : 0);
-          g.font = `600 12px ${FONT}`; g.fillStyle = COLORS.text; g.textAlign = "right"; g.fillText(String(n), cr, cyR);
+          g.font = F.b12; g.fillStyle = COLORS.text; g.textAlign = "right"; g.fillText(String(n), cr, cyR);
           if (ITEM_KEYS[i]) { const kw = this.keycap(ITEM_KEYS[i], 0, 0, true); this.keycap(ITEM_KEYS[i], x + pw - 10 - keyW + (keyW - kw) / 2, cyR - 0.5); } });
         g.imageSmoothingEnabled = true; g.textAlign = "left";
       }
@@ -802,12 +849,12 @@ export class Renderer {
     // centre notices
     g.textAlign = "center"; g.textBaseline = "middle";
     if (f && (f.destruct > 0 || f.shutdown)) {
-      g.font = `600 18px ${FONT}`; g.fillStyle = COLORS.red;
+      g.font = F.b18; g.fillStyle = COLORS.red;
       g.fillText(f.destruct > 0 ? `SELF DESTRUCT IN ${f.destruct}` : `SERVER SHUTDOWN IN ${f.shutdown!.count}`, W / 2, H * 0.3);
     }
-    if (hud.hint) { g.font = `13px ${FONT}`; const tw = g.measureText(hud.hint).width; this.panel(W / 2 - tw / 2 - 12, 104, tw + 24, 26); g.fillStyle = "rgba(214,236,255,0.85)"; g.fillText(hud.hint, W / 2, 118); }
+    if (hud.hint) { g.font = F.n13; const tw = g.measureText(hud.hint).width; this.panel(W / 2 - tw / 2 - 12, 104, tw + 24, 26); g.fillStyle = "rgba(214,236,255,0.85)"; g.fillText(hud.hint, W / 2, 118); }
     // messages (bottom-left)
-    g.textAlign = "left"; g.textBaseline = "alphabetic"; g.font = `12px ${FONT}`;
+    g.textAlign = "left"; g.textBaseline = "alphabetic"; g.font = F.n12;
     const nowMs = performance.now(); const live = hud.messages.filter(mm => nowMs - mm.t < 30000), msgs = live.slice(-7);
     // player chat ("… [Name]" or "… [Name]:[Name]", not "[*Server notice*]") that has left the feed (scrolled out by
     // activity spam, or aged out) stays in a sticky queue just above it for another 10 s
@@ -820,15 +867,13 @@ export class Renderer {
     // keep clear of the centred fuel panel: clip to the space left of it, or stack above it on narrow screens
     const panelL = W, roomLeft = panelL - 16 - 14, narrow = roomLeft < 360;
     const maxW = narrow ? W - 32 : roomLeft, lift = narrow && f?.self ? 62 : 0;
-    const clip = (t: string) => { if (g.measureText(t).width <= maxW) return t; let lo = 0, hi = t.length;
-      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (g.measureText(t.slice(0, mid) + "…").width <= maxW) lo = mid; else hi = mid - 1; } return t.slice(0, lo) + "…"; };
     msgs.forEach((mm, i) => {
       const age = (nowMs - mm.t) / 30000, y = H - 20 - lift - (msgs.length - 1 - i) * 17 - (hud.talk !== null ? 26 : 0);
       g.fillStyle = `rgba(214,236,255,${Math.max(0.15, 1 - age * age)})`;
       const pc = parseChat(mm.text);
       if (pc) { g.globalAlpha = Math.max(0.2, 1 - age * age); this.chatLine(pc, 16, y, maxW); g.globalAlpha = 1; return; }
       if (/\[\*[^\]]*\*\]$/.test(mm.text)) g.fillStyle = `rgba(150,200,255,${Math.max(0.15, 1 - age * age)})`;   // server notices
-      g.fillText(clip(mm.text), 16, y);
+      g.fillText(fitText(g, mm.text, maxW), 16, y);
     });
     if (sticky.length) {
       const top = H - 20 - lift - (msgs.length - 1) * 17 - (hud.talk !== null ? 26 : 0) - 17 - 10;
@@ -840,6 +885,6 @@ export class Renderer {
         this.chatLine(pc, 17, y, maxW - 14); g.globalAlpha = 1;
       });
     }
-    if (hud.talk !== null) { this.panel(12, H - 38, Math.min(620, W - 24), 26); g.fillStyle = COLORS.accent; g.fillText("say › " + hud.talk + (Math.floor(nowMs / 500) % 2 ? "▏" : ""), 22, H - 20); }
+    if (hud.talk !== null) this.drawComposer(client, hud.talk, W, H, nowMs);
   }
 }

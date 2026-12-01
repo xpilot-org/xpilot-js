@@ -4,6 +4,7 @@
 import { GameMap } from "./net/map";
 import { PolyMap } from "./net/polymap";
 import { SETUP, BLOCK_SZ as B } from "./net/proto";
+import { rng, hashStr, tileNoise, mkCanvas as mk } from "./util";
 
 export const BIOMES = ["basalt", "sandstone", "magma", "ice", "moss", "amethyst", "brass", "sulfur"] as const;
 /** Per biome: rock tint, vein/fissure colour, vein width & strength, strata strength & band count, craters, body brightness,
@@ -21,22 +22,12 @@ export const BIOME_P: BiomeP[] = [
 ];
 type Biome = number;
 
-function rng(seed: number) { return () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-export function hashStr(s: string) { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; }
 const hash2 = (a: number, b: number) => { let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x632be5ab, 0xc2b2ae35); h ^= h >>> 15; return h >>> 0; };
-const mk = (w: number, h: number) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
 
 // ---------------------------------------------------------------- textures (seamless: every term is periodic in the tile)
 function biomeTile(seed: number, biome: Biome): HTMLCanvasElement {
   const S = 256, R = rng(seed ^ (biome * 0x51ed27));
-  const grids = [4, 8, 16, 32, 64].map(n => { const a = new Float32Array(n * n); for (let i = 0; i < a.length; i++) a[i] = R(); return { n, a }; });
-  const vn = (u: number, v: number, gi: number) => {
-    const { n, a } = grids[gi], fx = u * n, fy = v * n, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
-    const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty), i = (X: number, Y: number) => a[(((Y % n) + n) % n) * n + (((X % n) + n) % n)];
-    const top = i(x0, y0) + (i(x0 + 1, y0) - i(x0, y0)) * sx, bot = i(x0, y0 + 1) + (i(x0 + 1, y0 + 1) - i(x0, y0 + 1)) * sx;
-    return top + (bot - top) * sy;
-  };
+  const vn = tileNoise(R);
   const P = BIOME_P[biome];
   const craters = Array.from({ length: P.craters }, () => ({ x: R() * S, y: R() * S, r: 6 + R() * 18 }));
   const kx = Math.floor(R() * 3) - 1, bands = P.bands;       // integer slopes keep strata periodic

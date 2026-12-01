@@ -5,23 +5,28 @@
 //  Scenery: parallax starfield and faint nebula seeded from the map name, a subtle texture inside walls, and a gentle
 //           pulse on fuel stations, bases and wormholes. Never drawn over objects, so readability is unchanged.
 
+import { rng, hashStr, tileNoise, mkCanvas as mk, mod } from "./util";
+
+/** the space colour under everything */
+export const BG = "#02040a";
+
 export type Light = [x: number, y: number, r: number, rgb: string, a: number];
-
-/** small deterministic PRNG (mulberry32) */
-function rng(seed: number) { return () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-export function hashStr(s: string) { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; }
-
-const mk = (w: number, h: number) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
 
 export class Fx {
   neon = false; scenery = false;
   lights: Light[] = [];
   private glow: HTMLCanvasElement | null = null; private glowG: CanvasRenderingContext2D | null = null;
-  private seed = -1; private stars: HTMLCanvasElement[] = []; private dustPat: CanvasPattern | null = null;
-  private pats: (CanvasPattern | null)[] = []; private nebPat: CanvasPattern | null = null; private wallPat: CanvasPattern | null = null;
+  private shrink: HTMLCanvasElement | null = null; private shrinkG: CanvasRenderingContext2D | null = null;
+  private seed = -1; private stars: HTMLCanvasElement[] = []; private dust: Float32Array = new Float32Array(0);   // 512-px tile specks: x, y, r, alpha, blue?
+  private skyPat: CanvasPattern | null = null; private nebPat: CanvasPattern | null = null; private wallPat: CanvasPattern | null = null;
 
-  light(x: number, y: number, r: number, rgb: string, a: number) { if (this.neon && this.lights.length < 120) this.lights.push([x, y, r, rgb, a]); }
+  /** queue a light pool for this frame (pooled tuples: no garbage per light) */
+  light(x: number, y: number, r: number, rgb: string, a: number) {
+    if (!this.neon || this.nLights >= 120) return;
+    const L = this.lights[this.nLights++];
+    if (L) { L[0] = x; L[1] = y; L[2] = r; L[3] = rgb; L[4] = a; } else this.lights.push([x, y, r, rgb, a]);
+  }
+  nLights = 0;
 
   // ---------------------------------------------------------------- scenery
   private build(g: CanvasRenderingContext2D, name: string) {
@@ -38,11 +43,11 @@ export class Fx {
       return c;
     });
     // space dust in the ship's own plane (world-locked 1:1): crisp sparse specks that make speed and drift readable
-    { const S = 512, d = mk(S, S), q = d.getContext("2d")!;
-      for (let i = 0; i < 64; i++) { const x = R() * S, y = R() * S, big = R() < 0.18, r = big ? 1.1 + R() * 0.5 : 0.6 + R() * 0.4, a = big ? 0.75 : 0.42 + R() * 0.3;
-        q.fillStyle = R() < 0.25 ? `rgba(170,215,255,${a})` : `rgba(230,238,255,${a})`;
-        for (let ox = -S; ox <= S; ox += S) for (let oy = -S; oy <= S; oy += S) { q.beginPath(); q.arc(x + ox, y + oy, r, 0, 7); q.fill(); } }
-      this.dustPat = g.createPattern(d, "repeat"); }
+    // (kept as a list of specks drawn directly: a scaled full-screen pattern fill is the most expensive op on software canvases)
+    { const sp: number[][] = [];
+      for (let i = 0; i < 64; i++) { const x = R() * 512, y = R() * 512, big = R() < 0.18, r = big ? 1.1 + R() * 0.5 : 0.6 + R() * 0.4, a = big ? 0.75 : 0.42 + R() * 0.3;
+        sp.push([x, y, r, a, R() < 0.25 ? 1 : 0]); }
+      sp.sort((p, q) => p[4] - q[4]); this.dust = Float32Array.from(sp.flat()); }
     // nebula: a handful of very soft colour clouds on a 1024 tile (drawn at low alpha, barely-there wisps)
     const N = 1024, c = mk(N, N), s = c.getContext("2d")!, hues = [[60, 120, 255], [150, 70, 220], [30, 200, 210], [220, 80, 140]];
     const base = Math.floor(R() * hues.length);
@@ -54,7 +59,12 @@ export class Fx {
         s.fillStyle = gr; s.fillRect(0, 0, N, N);
       }
     }
-    this.pats = this.stars.map(t => g.createPattern(t, "repeat")); this.nebPat = g.createPattern(c, "repeat");
+    // both star layers are fixed (no parallax), so they are baked once onto an opaque space tile: the background starts
+    // with one opaque pattern fill instead of a clear + two blended full-screen fills
+    { const sky = mk(512, 512), q = sky.getContext("2d")!; q.fillStyle = BG; q.fillRect(0, 0, 512, 512);
+      q.globalAlpha = 0.8; q.drawImage(this.stars[0], 0, 0); q.globalAlpha = 0.55; q.drawImage(this.stars[1], 0, 0);
+      this.skyPat = g.createPattern(sky, "repeat"); }
+    this.nebPat = g.createPattern(c, "repeat");
     // wall interior: procedural rock (tileable value-noise fBm, ridges, strata, craters, mineral veins), rendered once
     const w = rockTile(seed);
     this.wallPat = g.createPattern(w, "repeat");
@@ -74,19 +84,30 @@ export class Fx {
     this.lastX = camX0; this.lastY = camY0;
     const camX = this.ux, camY = this.uy;
     const draw = (p: CanvasPattern | null, par: number, tile: number, alpha: number) => {
-      if (!p) return; const ox = -(((camX * par) % tile + tile) % tile), oy = (((camY * par) % tile) + tile) % tile;
+      if (!p) return;   // whole device pixels: a sub-pixel pattern offset makes every pixel a filtered sample
+      const ox = -Math.round(mod(camX * par, tile) * dpr) / dpr, oy = Math.round(mod(camY * par, tile) * dpr) / dpr;
       g.setTransform(dpr, 0, 0, dpr, dpr * ox, dpr * oy); g.globalAlpha = alpha; g.fillStyle = p;
       g.fillRect(-ox - tile, -oy - tile, W + 2 * tile, H + 2 * tile);
     };
     // three planes: distant stars fixed (too far for parallax), smoky nebulae with gentle parallax in between, and the
     // world-locked dust in the ships' own plane (1:1) below
-    draw(this.pats[0], 0, 512, 0.8); draw(this.pats[1], 0, 512, 0.55);
+    draw(this.skyPat, 0, 512, 1);
     draw(this.nebPat, 0.25, 1024, 0.6);
-    if (this.dustPat) {   // 1:1 with the world (same plane as the ships); the tile is stretched so a whole number spans a wrap map
+    // dust: 1:1 with the world (same plane as the ships); the tile is stretched so a whole number spans a wrap map.
+    // Tile point (u, v) is world (u·tx/512, −v·ty/512) → screen (W/2 + (wx − cam)·k, H/2 − (wy − cam)·k)
+    const D = this.dust;
+    if (D.length) {
       const tx = MW ? MW / Math.max(1, Math.round(MW / 512)) : 512, ty = MH ? MH / Math.max(1, Math.round(MH / 512)) : 512;
-      // world (wx, wy) → screen (W/2 + (wx − cam)·k, H/2 − (wy − cam)·k); pattern pixel (u, v) = world (u·tx/512, −v·ty/512)
-      this.dustPat.setTransform(new DOMMatrix([dpr * k * tx / 512, 0, 0, dpr * k * ty / 512, dpr * (W / 2 - camX0 * k), dpr * (H / 2 + camY0 * k)]));
-      g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.fillStyle = this.dustPat; g.fillRect(0, 0, W * dpr, H * dpr);
+      const sx = k * tx / 512, sy = k * ty / 512, ox = W / 2 - camX0 * k, oy = H / 2 + camY0 * k, rk = (sx + sy) / 2;
+      const i0 = Math.floor(-ox / (512 * sx)) - 1, i1 = Math.floor((W - ox) / (512 * sx)) + 1, j0 = Math.floor(-oy / (512 * sy)) - 1, j1 = Math.floor((H - oy) / (512 * sy)) + 1;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0); let blue = -1;
+      for (let n = 0; n < D.length; n += 5) {
+        if (D[n + 4] !== blue) { blue = D[n + 4]; g.fillStyle = blue ? "rgb(170,215,255)" : "rgb(230,238,255)"; }
+        const r = Math.max(0.35, D[n + 2] * rk); g.globalAlpha = D[n + 3];
+        for (let i = i0; i <= i1; i++) { const x = ox + (D[n] + 512 * i) * sx; if (x < -r || x > W + r) continue;
+          for (let j = j0; j <= j1; j++) { const y = oy + (D[n + 1] + 512 * j) * sy; if (y < -r || y > H + r) continue;
+            g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); } }
+      }
     }
     g.globalAlpha = 1; g.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
@@ -104,24 +125,33 @@ export class Fx {
   }
 
   // ---------------------------------------------------------------- neon
-  /** bloom + light pools, after the world and before the HUD. Canvas transform must be dpr-only. */
+  /** bloom + light pools, after the world and before the HUD. Canvas transform must be dpr-only.
+   *  The frame is first downscaled to 1/4 with a plain copy, and only that small image is blurred: a canvas filter on
+   *  the full-size source costs ~20 ms per frame on software (non-GPU) canvases, the small blur well under 1 ms. The
+   *  two glow passes (0.7 + a slightly larger 0.25 halo) are summed at 1/4 size too, so one full-screen upscale remains. */
   bloom(g: CanvasRenderingContext2D, canvas: HTMLCanvasElement, dpr: number, W: number, H: number) {
-    const lights = this.lights; this.lights = [];
+    const lights = this.lights;
+    const n = this.nLights; this.nLights = 0;
     if (!this.neon) return;
     const gw = Math.max(1, Math.round(W / 4)), gh = Math.max(1, Math.round(H / 4));
-    if (!this.glow || this.glow.width !== gw || this.glow.height !== gh) { this.glow = mk(gw, gh); this.glowG = this.glow.getContext("2d")!; }
-    const q = this.glowG!;
-    q.globalCompositeOperation = "copy"; q.filter = "blur(2.5px)"; q.drawImage(canvas, 0, 0, gw, gh);
-    q.filter = "none"; q.globalCompositeOperation = "source-over";
+    if (!this.glow || this.glow.width !== gw || this.glow.height !== gh) {
+      this.glow = mk(gw, gh); this.glowG = this.glow.getContext("2d")!; this.shrink = mk(gw, gh); this.shrinkG = this.shrink.getContext("2d")!;
+    }
+    const q = this.glowG!, sg = this.shrinkG!;
+    sg.globalCompositeOperation = "copy"; sg.globalAlpha = 1; sg.drawImage(canvas, 0, 0, gw, gh);           // 1/4-size frame
+    q.globalCompositeOperation = "copy"; q.filter = "blur(2.5px)"; q.drawImage(this.shrink!, 0, 0); q.filter = "none";   // blurred
+    sg.globalAlpha = 0.7; sg.drawImage(this.glow!, 0, 0);                                                     // glow…
+    sg.globalCompositeOperation = "lighter"; sg.globalAlpha = 0.25; sg.drawImage(this.glow!, -0.5, -0.5, gw + 1, gh + 1);   // …+ halo
+    sg.globalCompositeOperation = "source-over"; sg.globalAlpha = 1;
     g.save(); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.globalCompositeOperation = "lighter";
-    // light pools first (soft), then the bloom twice-ish strong for that Tron edge glow
-    for (const [x, y, r, rgb, a] of lights) {
+    // light pools first (soft), then the bloom for that Tron edge glow
+    for (let i = 0; i < n; i++) {
+      const [x, y, r, rgb, a] = lights[i];
       if (x < -r || y < -r || x > W + r || y > H + r) continue;
       const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, `rgba(${rgb},${a})`); gr.addColorStop(0.4, `rgba(${rgb},${a * 0.35})`); gr.addColorStop(1, `rgba(${rgb},0)`);
       g.fillStyle = gr; g.fillRect(x - r, y - r, 2 * r, 2 * r);
     }
-    g.imageSmoothingEnabled = true; g.globalAlpha = 0.7; g.drawImage(this.glow!, 0, 0, W, H);
-    g.globalAlpha = 0.25; g.drawImage(this.glow!, -2, -2, W + 4, H + 4);
+    g.imageSmoothingEnabled = true; g.drawImage(this.shrink!, 0, 0, W, H);
     g.restore();
   }
 }
@@ -129,13 +159,7 @@ export class Fx {
 /** 256×256 seamless rock texture: dark blue-grey stone with ridged fBm grain, bent strata, a few craters and thin veins. */
 function rockTile(seed: number): HTMLCanvasElement {
   const S = 256, R = rng(seed ^ 0x9e3779b9);
-  const grids = [4, 8, 16, 32, 64].map(n => { const a = new Float32Array(n * n); for (let i = 0; i < a.length; i++) a[i] = R(); return { n, a }; });
-  const vn = (x: number, y: number, gi: number) => {   // tileable value noise, x,y in 0..1
-    const { n, a } = grids[gi], fx = x * n, fy = y * n, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
-    const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty), i = (X: number, Y: number) => a[((Y % n + n) % n) * n + ((X % n + n) % n)];
-    const top = i(x0, y0) + (i(x0 + 1, y0) - i(x0, y0)) * sx, bot = i(x0, y0 + 1) + (i(x0 + 1, y0 + 1) - i(x0, y0 + 1)) * sx;
-    return top + (bot - top) * sy;
-  };
+  const vn = tileNoise(R);   // tileable value noise, u,v in 0..1
   const craters = Array.from({ length: 5 }, () => ({ x: R() * S, y: R() * S, r: 6 + R() * 18 }));
   const veinPhase = R() * 10, strataTilt = (R() - 0.5) * 0.6;
   const c = mk(S, S), g = c.getContext("2d")!, img = g.createImageData(S, S), d = img.data;
