@@ -11,6 +11,16 @@ const R = new Renderer(canvas);
 { const w = qs.get("walls"); if (w === "outline" || w === "filled" || w === "grid") R.wallStyle = w; }   // default: classic boxed grid
 try { const z = parseFloat(localStorage.getItem("xp.zoom") || "1"); R.zoom = R.zoomTarget = z > 0 ? z : 1; } catch {}
 let view = R.resize();
+// ---------------------------------------------------------------- look toggles: Neon (bloom + light) and Scenery (stars, nebula, wall texture)
+for (const [id, key] of [["neon", "neon"], ["scenery", "scenery"]] as const) {
+  const q = new URLSearchParams(location.search).get(key);
+  let on = q !== null ? q !== "0" && q !== "false" : (() => { try { return localStorage.getItem("xp." + key) === "1"; } catch { return false; } })();
+  const btn = $(id) as HTMLButtonElement;
+  const set = (v: boolean, save: boolean) => { on = v; R.fx[key] = v; btn.setAttribute("aria-pressed", String(v)); btn.classList.toggle("on", v);
+    if (save) try { localStorage.setItem("xp." + key, v ? "1" : "0"); } catch {} };
+  set(on, false);
+  btn.onclick = () => { set(!on, true); btn.blur(); canvas.focus({ preventScroll: true }); };
+}
 
 let client: ClassicClient | null = null, transport: GatewayTransport | null = null;
 let frame: Frame | null = null, prev: Frame | null = null;

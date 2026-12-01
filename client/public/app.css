@@ -72,3 +72,5 @@ a.allsrv { color:var(--cyan); text-decoration:none; white-space:nowrap; } a.alls
 .zoom { display:inline-flex; align-items:center; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
 .zoom button { border:0; border-radius:0; background:transparent; color:var(--dim); padding:3px 8px; font-size:12px; min-width:0; height:auto; cursor:pointer; }
 .zoom button:hover { color:var(--text); background:rgba(34,211,238,.08); } #zval { min-width:48px; font-variant-numeric:tabular-nums; }
+.tog { background:transparent; border:1px solid var(--line); color:var(--dim); border-radius:8px; padding:3px 10px; font-size:12px; cursor:pointer; height:auto; }
+.tog:hover { color:var(--text); } .tog.on { color:#04121a; background:var(--cyan); border-color:var(--cyan); box-shadow:0 0 10px rgba(34,211,238,.45); }

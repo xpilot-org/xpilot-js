@@ -3,6 +3,7 @@
 // (self: PKT_SELF vx/vy, others: delta to the previous frame matched by id), capped at ~1 frame.
 import { GameMap } from "./net/map";
 import { PolyMap, STYLE } from "./net/polymap";
+import { Fx } from "./fx";
 import type { ClassicClient, Frame, ShipObj, Self } from "./net/classic";
 import { SETUP, BLOCK_SZ as B, RES, DEBRIS_TYPES, MAX_STATION_FUEL , MAX_VIEW_SIZE } from "./net/proto";
 
@@ -45,6 +46,7 @@ export class Renderer {
   private lastSelf: Self | null = null;
   private flash = 0;
   wallStyle: WallStyle = "grid";
+  fx = new Fx();
   private roundDelay = 0;
   private camErrX = 0; private camErrY = 0; private camFrame: Frame | null = null; private lastCamX = NaN; private lastCamY = NaN;
 
@@ -155,6 +157,7 @@ export class Renderer {
     const offs = m.wrap ? [-1, 0, 1] : [0];
     const hex = (rgb: number) => "#" + (rgb & 0xffffff).toString(16).padStart(6, "0");
     const fillAll = this.wallStyle !== "outline";
+    const wallPat = this.fx.wallFill(0, 0, 1);   // world-space pattern: the polygon transform scales it
     for (const ox of offs) for (const oy of offs) {
       const dx = ox * MW, dy = oy * MH;
       if (vx1 < dx || vx0 > dx + MW || vy1 < dy || vy0 > dy + MH) continue;
@@ -164,6 +167,7 @@ export class Renderer {
         const st = m.pstyles[p.style]; if (st.flags & STYLE.INVISIBLE) return;
         const pp = this.polyPaths[i];
         let didFill = false;
+        if (wallPat && !(st.flags & STYLE.FILLED)) { g.fillStyle = wallPat; g.fill(pp.fill, "evenodd"); }
         if (fillAll && st.flags & (STYLE.FILLED | STYLE.TEXTURED)) {   // no bitmap textures: a textured wall gets its tint
           g.globalAlpha = st.flags & STYLE.FILLED ? 1 : 0.55; g.fillStyle = hex(st.rgb); g.fill(pp.fill, "evenodd"); g.globalAlpha = 1; didFill = true;
         }
@@ -266,6 +270,7 @@ export class Renderer {
     const wdy = (d: number) => wrap ? d - MH * Math.round(d / MH) : d;
     const X = (wx: number) => cx + wdx(wx - camX) * k, Y = (wy: number) => cy - wdy(wy - camY) * k;
 
+    this.fx.background(g, this.dpr, m.setup.name, camX, camY, W, H);
     const lw = Math.max(1, Math.min(2.2, 1.25 * k));
     if (m instanceof PolyMap) this.drawPolyMap(client, m, cx, cy, camX, camY, k, now);
     else {
@@ -273,6 +278,7 @@ export class Renderer {
     const bx0 = Math.floor((camX - cx / k) / B) - 1, bx1 = Math.ceil((camX + cx / k) / B) + 1;
     const by0 = Math.floor((camY - cy / k) / B) - 1, by1 = Math.ceil((camY + cy / k) / B) + 1;
     const grid = this.wallStyle === "grid", filled = this.wallStyle === "filled";
+    const wallPat = this.fx.wallFill(cx - camX * k, cy + camY * k, k), sceneryFill = !!wallPat;
     const fill = new Path2D(), line = new Path2D(), dots = new Path2D();
     const objs: [number, number, number, number, number][] = [];   // type, screen x (left), y (top), mx, my
     const L = (x1: number, y1: number, x2: number, y2: number) => { line.moveTo(x1, y1); line.lineTo(x2, y2); };
@@ -285,19 +291,19 @@ export class Renderer {
       const e = grid ? m.grid[i] : m.edges[i];
       switch (t) {
         case SETUP.FILLED: case SETUP.FILLED_NO_DRAW: case SETUP.FUEL:
-          if (filled) fill.rect(x0, y0, s35, s35);
+          if (filled || sceneryFill) fill.rect(x0, y0, s35, s35);
           if (e & 8) L(x0, y0, x0, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); if (e & 4) L(x0, y1, x1, y1);
           if (t === SETUP.FUEL) objs.push([t, x0, y0, mx, my]);
           break;
-        case SETUP.REC_LU: if (filled) { fill.moveTo(x0, y1); fill.lineTo(x0, y0); fill.lineTo(x1, y0); fill.closePath(); } L(x0, y1, x1, y0); if (e & 8) L(x0, y0, x0, y1); if (e & 1) L(x0, y0, x1, y0); break;
-        case SETUP.REC_RU: if (filled) { fill.moveTo(x0, y0); fill.lineTo(x1, y0); fill.lineTo(x1, y1); fill.closePath(); } L(x0, y0, x1, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); break;
-        case SETUP.REC_LD: if (filled) { fill.moveTo(x0, y0); fill.lineTo(x0, y1); fill.lineTo(x1, y1); fill.closePath(); } L(x0, y0, x1, y1); if (e & 8) L(x0, y0, x0, y1); if (e & 4) L(x0, y1, x1, y1); break;
-        case SETUP.REC_RD: if (filled) { fill.moveTo(x1, y0); fill.lineTo(x1, y1); fill.lineTo(x0, y1); fill.closePath(); } L(x0, y1, x1, y0); if (e & 2) L(x1, y0, x1, y1); if (e & 4) L(x0, y1, x1, y1); break;
+        case SETUP.REC_LU: if (filled || sceneryFill) { fill.moveTo(x0, y1); fill.lineTo(x0, y0); fill.lineTo(x1, y0); fill.closePath(); } L(x0, y1, x1, y0); if (e & 8) L(x0, y0, x0, y1); if (e & 1) L(x0, y0, x1, y0); break;
+        case SETUP.REC_RU: if (filled || sceneryFill) { fill.moveTo(x0, y0); fill.lineTo(x1, y0); fill.lineTo(x1, y1); fill.closePath(); } L(x0, y0, x1, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); break;
+        case SETUP.REC_LD: if (filled || sceneryFill) { fill.moveTo(x0, y0); fill.lineTo(x0, y1); fill.lineTo(x1, y1); fill.closePath(); } L(x0, y0, x1, y1); if (e & 8) L(x0, y0, x0, y1); if (e & 4) L(x0, y1, x1, y1); break;
+        case SETUP.REC_RD: if (filled || sceneryFill) { fill.moveTo(x1, y0); fill.lineTo(x1, y1); fill.lineTo(x0, y1); fill.closePath(); } L(x0, y1, x1, y0); if (e & 2) L(x1, y0, x1, y1); if (e & 4) L(x0, y1, x1, y1); break;
         case SETUP.SPACE_DOT: dots.rect(x0 + s35 / 2 - 0.75, y0 + s35 / 2 - 0.75, 1.5, 1.5); break;
         default: objs.push([t, x0, y0, mx, my]);
       }
     }
-    if (filled) { g.fillStyle = COLORS.wallFill; g.fill(fill); }
+    if (filled) { g.fillStyle = COLORS.wallFill; g.fill(fill); } else if (wallPat) { g.fillStyle = wallPat; g.fill(fill); }
     // classic: crisp 1-device-pixel-ish blue lines on black (wallColor = colour 2, #4E7CFF); no fill, no glow
     g.lineCap = "square"; g.lineJoin = "miter"; g.strokeStyle = COLORS.wall;
     g.lineWidth = grid ? Math.max(1 / this.dpr, Math.min(1.6, k)) : lw;
@@ -328,6 +334,7 @@ export class Renderer {
       const r = Math.max(1, 2 * k);
       for (const d of f.debris) {
         g.fillStyle = SPARK[Math.min(SPARK.length - 1, Math.floor(d.type / areas))];
+        if (d.pts.length >= 2) { const [wx, wy] = at(d.type, d.pts[0], d.pts[1]); this.fx.light(X(wx), Y(wy), Math.min(90, 18 + d.pts.length) * k, "255,140,40", Math.min(0.5, 0.12 + d.pts.length / 200)); }
         for (let j = 0; j < d.pts.length; j += 2) { const [wx, wy] = at(d.type, d.pts[j], d.pts[j + 1]); const [vx, vy] = vel(wx, wy, pDeb, 24);
           g.fillRect(Math.round(X(wx + vx * a) - r / 2), Math.round(Y(wy + vy * a) - r / 2), r, r); }
       }
@@ -336,7 +343,7 @@ export class Renderer {
         g.fillStyle = team ? TEAM[(col % 9) + 1] : col === 2 ? "#8fb0ff" : COLORS.white;
         const rs = Math.max(2, 2.4 * k);
         for (let j = 0; j < sh.pts.length; j += 2) { const [wx, wy] = at(t, sh.pts[j], sh.pts[j + 1]); const [vx, vy] = vel(wx, wy, pShot, 48);
-          g.fillRect(X(wx + vx * a) - rs / 2, Y(wy + vy * a) - rs / 2, rs, rs); }
+          g.fillRect(X(wx + vx * a) - rs / 2, Y(wy + vy * a) - rs / 2, rs, rs); if (j < 40) this.fx.light(X(wx + vx * a), Y(wy + vy * a), 16 * k, team ? "120,170,255" : "200,230,255", 0.35); }
       }
     }
 
@@ -354,7 +361,8 @@ export class Renderer {
     for (const { o: ms, x, y } of ex(f.missiles, prev?.missiles, 60)) { const ang = ms.dir * 2 * Math.PI / RES; g.strokeStyle = "#ffe066"; g.beginPath(); g.moveTo(X(x), Y(y));
       g.lineTo(X(x - Math.cos(ang) * ms.len), Y(y - Math.sin(ang) * ms.len)); g.stroke(); }
     for (const la of f.lasers) { const ang = la.dir * 2 * Math.PI / RES; g.strokeStyle = COLORS.red; g.lineWidth = lw * 1.5; g.beginPath(); g.moveTo(X(la.x), Y(la.y));
-      g.lineTo(X(la.x + Math.cos(ang) * la.len), Y(la.y + Math.sin(ang) * la.len)); g.stroke(); g.lineWidth = lw; }
+      g.lineTo(X(la.x + Math.cos(ang) * la.len), Y(la.y + Math.sin(ang) * la.len)); g.stroke(); g.lineWidth = lw;
+      this.fx.light(X(la.x + Math.cos(ang) * la.len), Y(la.y + Math.sin(ang) * la.len), 30 * k, "255,40,60", 0.45); }
     for (const e of f.ecm) { g.strokeStyle = "rgba(192,132,252,0.7)"; g.beginPath(); g.arc(X(e.x), Y(e.y), e.size * k, 0, 7); g.stroke(); }
     for (const w of f.wormholes) { g.strokeStyle = "#c084fc"; for (let r = 4; r <= 16; r += 6) { g.beginPath(); g.arc(X(w.x), Y(w.y), r * k, 0, 7); g.stroke(); } }
     // PKT_WRECKAGE (x, y, type, size, rot): a small closed 12-point outline (Gui_paint_wreck), red, white if deadly (0x80)
@@ -362,7 +370,7 @@ export class Renderer {
       const shape = WRECK[(w.type & 0x7f) % WRECK.length], ang = (w.rot % RES) * 2 * Math.PI / RES, c = Math.cos(ang), sn = Math.sin(ang), z = w.size / 256;
       g.strokeStyle = w.type & 0x80 ? COLORS.white : "#ff3a27"; g.lineWidth = Math.max(1, k); g.beginPath();
       shape.forEach(([px, py], j) => { const rx = (px * c - py * sn) * z, ry = (px * sn + py * c) * z; j ? g.lineTo(X(x + rx), Y(y + ry)) : g.moveTo(X(x + rx), Y(y + ry)); });
-      g.closePath(); g.stroke(); }
+      g.closePath(); g.stroke(); this.fx.light(X(x), Y(y), 40 * k, "255,90,40", 0.35); }
     g.lineWidth = lw;
     for (const as of f.asteroids) { const z = (10 + as.size * 8) * k, ang = as.rot * 2 * Math.PI / RES; g.strokeStyle = "#c7b299"; g.beginPath();
       for (let j = 0; j <= 9; j++) { const q = ang + j * 2 * Math.PI / 9, rr = z * (0.8 + 0.2 * Math.sin(j * 7.3)); const px = X(as.x) + Math.cos(q) * rr, py = Y(as.y) - Math.sin(q) * rr; j ? g.lineTo(px, py) : g.moveTo(px, py); } g.stroke(); }
@@ -378,7 +386,12 @@ export class Renderer {
       else { const p = prevShips.get(sh.id); if (p && prev) { const dx = wdx(sh.x - p.x), dy = wdy(sh.y - p.y), n = Math.max(1, f.loops - prev.loops);
         if (Math.abs(dx) < 200 && Math.abs(dy) < 200) { x += (dx / n) * a; y += (dy / n) * a; } } }
       this.drawShip(client, sh, X(x), Y(y), isSelf, isSelf && hud.thrusting, now);
+      this.fx.light(X(x), Y(y), 46 * k, "150,190,255", 0.16);
+      if (sh.shield || sh.eshield) this.fx.light(X(x), Y(y), 70 * k, "90,150,255", 0.32);
+      if (isSelf && hud.thrusting) { const ang = sh.dir * 2 * Math.PI / RES; this.fx.light(X(x - Math.cos(ang) * 22), Y(y - Math.sin(ang) * 22), 60 * k, "255,150,50", 0.45); }
     }
+    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    this.fx.bloom(g, this.canvas, this.dpr, W, H);
 
     // ---- lock indicator (server sends lockId/lockDir/lockDist in PKT_SELF) ----
     if (f.self && f.self.lockId >= 0) {
@@ -404,6 +417,7 @@ export class Renderer {
 
   private drawFuel(x0: number, y0: number, z: number, fuel: number) {
     const g = this.ctx, cxb = x0 + z / 2, cyb = y0 + z / 2;
+    this.fx.pulse(g, cxb, cyb, z * 1.3, "255,176,46", x0 * 0.01);
     const h = (z - 4) * Math.max(0, Math.min(1, fuel / MAX_STATION_FUEL));
     g.fillStyle = "rgba(255,176,46,0.22)"; g.fillRect(x0 + 2, y0 + 2, z - 4, z - 4);
     g.fillStyle = "rgba(255,176,46,0.85)"; g.fillRect(x0 + 2, y0 + z - 2 - h, z - 4, h);
@@ -412,6 +426,7 @@ export class Renderer {
   /** d: 0 up, 1 right, 2 down, 3 left (the way a ship on the base faces; the pad is on the opposite side) */
   private drawBase(client: ClassicClient, x0: number, y0: number, z: number, d: number, b: { team: number; id: number } | null, mode: number) {
     const g = this.ctx, k = this.scale, cxb = x0 + z / 2, col = TEAM[b ? b.team % 10 : 0];
+    this.fx.pulse(g, cxb, y0 + z / 2, z, "120,160,255", x0 * 0.013);
     g.lineWidth = Math.max(1, 1.25 * k); g.strokeStyle = col; g.beginPath();
     if (d === 0) { g.moveTo(x0, y0 + z); g.lineTo(x0 + z, y0 + z); } else if (d === 2) { g.moveTo(x0, y0); g.lineTo(x0 + z, y0); }
     else if (d === 1) { g.moveTo(x0, y0); g.lineTo(x0, y0 + z); } else { g.moveTo(x0 + z, y0); g.lineTo(x0 + z, y0 + z); }
@@ -452,6 +467,7 @@ export class Renderer {
     } else if (t === SETUP.CHECK) {
       g.strokeStyle = "#ffd23f"; g.beginPath(); g.moveTo(cxb, y0 + 3); g.lineTo(x0 + z - 3, cyb); g.lineTo(cxb, y0 + z - 3); g.lineTo(x0 + 3, cyb); g.closePath(); g.stroke();
     } else if (t >= SETUP.WORM_NORMAL && t <= SETUP.WORM_OUT) {
+      this.fx.pulse(g, cxb, cyb, z * 1.4, "192,132,252", pos);
       const ph = now / 400; g.strokeStyle = "#c084fc";
       for (let r = 0.15; r < 0.5; r += 0.12) { g.beginPath(); g.arc(cxb, cyb, z * r, ph + r * 8, ph + r * 8 + 4.2); g.stroke(); }
     } else if ((t >= SETUP.ACWISE_GRAV && t <= SETUP.NEG_GRAV) || (t >= SETUP.UP_GRAV && t <= SETUP.LEFT_GRAV)) {
