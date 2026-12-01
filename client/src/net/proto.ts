@@ -1,5 +1,8 @@
 // Constants of the XPilot 4.5.5 wire protocol (src/common/{pack,packet,setup,const,keys,rules}.h).
-export const MAGIC = 0x4501f4ed;
+export const MAGIC = 0x4501f4ed;                 // classic 4.5.x protocol
+export const NG_VERSION = 0x4f15;                // XPilot NG polygon protocol (4.F.1.5); TNG servers speak it too
+export const versionMagic = (v: number) => (((v & 0xffff) << 16) | 0xf4ed) >>> 0;
+export const E_VERSION = 0x0c;
 export const MY_VERSION = 0x4501;
 export const magicVersion = (m: number) => (m >>> 16) & 0xffff;
 
@@ -19,6 +22,7 @@ export const PKT = {
   FUEL: 30, BASE: 31, CANNON: 32, LEAVE: 33, POWER: 34, POWER_S: 35, TURNSPEED: 36, TURNSPEED_S: 37, TURNRESISTANCE: 38, TURNRESISTANCE_S: 39,
   WAR: 40, MAGIC: 41, RELIABLE: 42, ACK: 43, FASTRADAR: 44, TRANS: 45, ACK_CANNON: 46, ACK_FUEL: 47, ACK_TARGET: 48, SCORE_OBJECT: 49,
   AUDIO: 50, TALK: 51, TALK_ACK: 52, TIME_LEFT: 53, LASER: 54, DISPLAY: 55, EYES: 56, SHAPE: 57, MOTD: 58, LOSEITEM: 59,
+  APPEARING: 60, TEAM: 61, POLYSTYLE: 62, ACK_POLYSTYLE: 63,
   MODIFIERS: 68, FASTSHOT: 69, THRUSTTIME: 70, MODIFIERBANK: 71, SHIELDTIME: 72, POINTER_MOVE: 73, REQUEST_AUDIO: 74,
   ASYNC_FPS: 75, TIMING: 76, PHASINGTIME: 77, ROUNDDELAY: 78, WRECKAGE: 79, ASTEROID: 80, WORMHOLE: 81,
   FAILURE: 101, SUCCESS: 102, DEBRIS: 128,

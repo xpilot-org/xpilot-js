@@ -4,6 +4,9 @@ import fs from "node:fs"; import crypto from "node:crypto"; import dgram from "n
 import { spawn } from "node:child_process"; import { WebSocket } from "ws";
 import { Reader, Writer } from "../client/src/net/buf";
 import { uncompressMap, GameMap } from "../client/src/net/map";
+import { PolyMap, encodePolyMap, STYLE } from "../client/src/net/polymap";
+import { ClassicClient } from "../client/src/net/classic";
+import { PKT } from "../client/src/net/proto";
 
 test("buf round-trip", () => {
   const w = new Writer(); w.c(7); w.h(-2); w.l(0x4501f4ed); w.s("pilot");
@@ -46,4 +49,76 @@ test("gateway: never an open relay", async t => {
   send(loginPort); await new Promise(r => setTimeout(r, 300));
   assert.ok(seen.includes(contact) && seen.includes(loginPort), "learned login port is relayed");
   send(1234); ws.close();
+});
+
+// ---- XPilot NG / TNG polygon protocol ----
+const sampleMap = () => encodePolyMap({
+  pstyles: [{ rgb: 0x203060, texture: 0, defEdge: 1, flags: STYLE.FILLED }, { rgb: 0x112233, texture: 0, defEdge: 0, flags: STYLE.INVISIBLE }],
+  estyles: [{ width: -1, rgb: 0, style: 0 }, { width: 2, rgb: 0x4e7cff, style: 0 }, { width: 1, rgb: 0xff0000, style: 1 }],
+  polys: [
+    { style: 0, pts: [100, 100, 300, 100, 300, 250, 100, 250] },                        // default edges
+    { style: 0, pts: [1000, 50, 1200, 60, 1100, 400], changes: [0, 2, 2, 0] },          // edge 0,1 dashed red; edge 2 internal
+    { style: 1, pts: [5, 5, 30, 5, 30, 30] },
+  ],
+  bases: [{ team: 2, x: 717, y: 52, dir: 32 }, { team: 3, x: 1872, y: 1662, dir: 96 }],
+  fuels: [{ x: 437, y: 437 }], checks: [{ x: 52, y: 52 }, { x: 1000, y: 1000 }],
+});
+
+test("NG polygon setup decodes (styles, delta points, edge-style runs, bases, fuels, checks)", () => {
+  const setup = { mapDataLen: 0, mode: 1 << 9, lives: 0, x: 0, y: 0, width: 2100, height: 1750, fps: 50, mapOrder: 0, name: "t", author: "a" };
+  const m = new PolyMap(setup, sampleMap());
+  assert.equal(m.pstyles.length, 2); assert.equal(m.estyles[0].width, -1); assert.equal(m.estyles[2].style, 1);
+  assert.equal(m.polys.length, 3);
+  assert.deepEqual([...m.polys[0].pts], [100, 100, 300, 100, 300, 250, 100, 250]);
+  assert.equal(m.polys[0].edgeStyles, null);
+  assert.deepEqual([...m.polys[1].edgeStyles!], [2, 2, 0]);
+  assert.deepEqual([m.polys[1].minX, m.polys[1].minY, m.polys[1].maxX, m.polys[1].maxY], [1000, 50, 1200, 400]);
+  assert.deepEqual(m.bases.map(b => [b.team, b.x, b.y, b.dir]), [[2, 717, 52, 32], [3, 1872, 1662, 96]]);
+  assert.deepEqual(m.fuels.map(f => [f.x, f.y]), [[437, 437]]); assert.equal(m.checks.length, 2);
+  assert.equal(m.wrap, true); assert.equal(m.X, 60); assert.equal(m.Y, 50);
+  assert.throws(() => new PolyMap(setup, sampleMap().subarray(0, 40)), /truncated/);
+});
+
+/** Drive a ClassicClient against a scripted fake server: contact → queue → verify → (poly or block) setup. */
+function fakeSession(serverVersion: number, opts: { refuseNg?: boolean } = {}) {
+  const sent: { port: number; data: Uint8Array }[] = [];
+  const c = new ClassicClient((port, data) => sent.push({ port, data: data.slice() }), { nick: "tester", contactPort: 15345 });
+  let map: any = null; c.onMap = m => { map = m; };
+  c.start(); clearInterval((c as any).timer);
+  const magicOf = (d: Uint8Array) => new Reader(d).u32();
+  const reply = (magic: number, to: number, status: number, extra?: number) => { const w = new Writer(); w.l(magic).c(to).c(status); if (extra !== undefined) w.h(extra); return w.take(); };
+  return { c, sent, magicOf, reply, get map() { return map; } };
+}
+
+test("NG handshake: offers 0x4F15, falls back to classic 0x4501 on E_VERSION", () => {
+  const s = fakeSession(0x4501);
+  assert.equal(s.magicOf(s.sent[0].data) >>> 0, 0x4f15f4ed);
+  s.c.input(15345, s.reply(0x4501f4ed, 0x31, 0x0c));             // classic server: incompatible version
+  assert.equal(s.magicOf(s.sent[1].data) >>> 0, 0x4501f4ed);
+  s.c.input(15345, s.reply(0x4501f4ed, 0x31, 0));
+  assert.equal(s.c.version, 0x4501); assert.equal(s.c.isPoly, false);
+});
+
+test("NG handshake + polygon setup over the reliable stream; POLYSTYLE is acked", () => {
+  const s = fakeSession(0x4f15);
+  s.c.input(15345, s.reply(0x4f15f4ed, 0x31, 0));
+  assert.equal(s.c.version, 0x4f15); assert.equal(s.c.isPoly, true);
+  const enter = s.sent[s.sent.length - 1]; assert.equal(s.magicOf(enter.data) >>> 0, 0x4f15f4ed);
+  s.c.input(15345, s.reply(0x4f15f4ed, 0x00, 0, 40000));          // ENTER_GAME → login port
+  const mapBytes = sampleMap();
+  const w = new Writer();
+  w.c(PKT.REPLY).c(PKT.VERIFY).c(PKT.SUCCESS).c(PKT.MAGIC).l(0x4f15f4ed);
+  w.l(mapBytes.length).l(1 << 9).h(0).h(2100).h(1750).h(50).s("Poly Test").s("Someone").s("");
+  w.raw(mapBytes);
+  const stream = w.take();
+  const pkt = new Writer(); pkt.c(PKT.RELIABLE).h(stream.length).l(0).l(1).raw(stream);
+  s.c.input(40000, pkt.take());
+  assert.ok(s.map instanceof PolyMap, "poly map delivered");
+  assert.equal(s.map.setup.name, "Poly Test"); assert.equal(s.map.setup.width, 2100); assert.equal(s.map.polys.length, 3);
+  // a frame with a polygon style change and an NG ball
+  const f = new Writer(); f.c(PKT.START).l(5).l(0).c(PKT.POLYSTYLE).h(1).h(1).c(PKT.BALL).h(10).h(20).h(3).c(7).c(PKT.END).l(5);
+  const before = s.sent.length; s.c.input(40000, f.take()); (s.c as any).flush?.();
+  assert.equal(s.map.polys[1].style, 1); assert.equal(s.map.version, 1);
+  const out = s.sent.slice(before).map(x => [...x.data]).flat();
+  assert.ok(out.includes(PKT.ACK_POLYSTYLE), "ACK_POLYSTYLE sent");
 });

@@ -2,7 +2,7 @@
 import { ClassicClient, Frame } from "./net/classic";
 import { GatewayTransport } from "./net/ws";
 import { Renderer, Hud } from "./render";
-import { BINDINGS, HELP } from "./input";
+import { BINDINGS, HELP, STARTER, keycaps } from "./input";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const qs = new URLSearchParams(location.search);
@@ -88,7 +88,12 @@ $("back").onclick = () => { if (underLobby) location.href = LOBBY; else join(); 
 $("leave").onclick = () => { leave(); if (underLobby) location.href = LOBBY; else overlay("error", "Left the game"); };
 $("help").onclick = () => $("helpbox").classList.toggle("hidden");
 $("helpbox").onclick = () => closeOverlays();
-$("keys").innerHTML = HELP.map(([k, v]) => `<tr><td><kbd>${k}</kbd></td><td>${v}</td></tr>`).join("");
+$("keys").innerHTML = HELP.map(([k, v]) => `<tr><td>${keycaps(k)}</td><td>${v}</td></tr>`).join("");
+// bottom-right starter-key card; "More" opens the full list (Esc / click closes it)
+$("hintkeys").innerHTML = STARTER.map(([k, v]) => `<li>${keycaps(k)}<span>${v}</span></li>`).join("");
+$("hintmore").onclick = e => { e.stopPropagation(); $("helpbox").classList.remove("hidden"); ($("hintmore") as HTMLButtonElement).blur(); };
+$("helpbox").querySelector(".card")!.addEventListener("click", e => { if ((e.target as HTMLElement).id !== "keysclose") e.stopPropagation(); });
+$("keysclose").onclick = () => closeOverlays();
 
 // ---------------------------------------------------------------- full screen
 async function toggleFullscreen() {
@@ -128,12 +133,29 @@ addEventListener("keydown", e => {
   e.preventDefault(); if (e.repeat) return;
   held.add(e.code); for (const k of b) client.setKey(k, true);
 });
+/** Release a held key code (and the key bits no other held key still asks for). */
+function release(code: string) {
+  if (!held.delete(code) || !client) return;
+  for (const k of BINDINGS[code] || []) if (![...held].some(h => BINDINGS[h].includes(k))) client.setKey(k, false);
+}
+const SHIFTS = ["ShiftLeft", "ShiftRight"];
 addEventListener("keyup", e => {
+  // Shift: release BOTH sides whatever e.code says (one side's keyup can be lost or reported as the other, e.g. after
+  // focus left the window mid-press), so a Shift tap always stops thrusting.
+  if (e.key === "Shift" || SHIFTS.includes(e.code)) { e.preventDefault(); SHIFTS.forEach(release); return; }
   const b = BINDINGS[e.code]; if (!b || !client) return;
-  e.preventDefault(); held.delete(e.code);
-  for (const k of b) if (![...held].some(h => BINDINGS[h].includes(k))) client.setKey(k, false);
-});
-addEventListener("blur", () => { held.clear(); client?.clearKeys(); });
+  e.preventDefault(); release(e.code);
+}, true);
+/** Focus/visibility loss: no keyup will come for keys held now, so drop every key bit and tell the server at once. */
+function releaseAll() { held.clear(); client?.clearKeys(true); }
+addEventListener("blur", releaseAll);
+document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
+addEventListener("pagehide", releaseAll);
+// belt and braces: any input event that says Shift is up while we still think it is held releases it
+const syncShift = (e: KeyboardEvent | MouseEvent | PointerEvent) => { if (!e.shiftKey && SHIFTS.some(c => held.has(c))) SHIFTS.forEach(release); };
+addEventListener("pointermove", syncShift, true); addEventListener("pointerdown", syncShift, true);
+document.addEventListener("mouseenter", syncShift as any); document.documentElement.addEventListener("mouseleave", syncShift);
+addEventListener("keydown", e => { if (!SHIFTS.includes(e.code) && e.key !== "Shift") syncShift(e); }, true);
 let barTimer = 0;
 addEventListener("mousemove", () => { $("bar").classList.remove("auto"); clearTimeout(barTimer);
   barTimer = setTimeout(() => { if (client?.phase === "playing") $("bar").classList.add("auto"); }, 2500) as unknown as number; });
@@ -154,7 +176,10 @@ function loop(now: number) {
     Object.assign(dbg, { fps: hud.fps, serverFps: hud.serverFps, ping: hud.ping, kbps: hud.kbps, frames: stats.serverFrames, self: frame?.self ?? null });
   }
   hud.thrusting = !!client && (client.keyv[30 >> 3] & (1 << (30 & 7))) !== 0 && !!frame?.self && frame.self.fuelSum > 0;
-  hud.hint = client?.phase === "playing" && now - joinedAt < 14000 ? "Shift thrust · A/S turn · Enter fire · Space shield · F refuel · M talk · ? keys" : null;
+  hud.hint = null;
+  const playing = client?.phase === "playing";
+  $("keyhint").classList.toggle("hidden", !playing);
+  $("keyhint").classList.toggle("quiet", playing && now - joinedAt > 14000);
   const t0 = performance.now(); R.draw(client, client ? frame : null, prev, now, hud);
   drawMs = drawMs * 0.95 + (performance.now() - t0) * 0.05; dbg.drawMs = drawMs;
 }

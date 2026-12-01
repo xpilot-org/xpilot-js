@@ -4,6 +4,7 @@ import { SETUP, BLOCK_SZ, MAX_STATION_FUEL, TARGET_DAMAGE, MODE } from "./proto"
 export interface Setup {
   mapDataLen: number; mode: number; lives: number; x: number; y: number; fps: number; mapOrder: number;
   name: string; author: string; width: number; height: number;
+  dataUrl?: string;   // NG polygon maps: optional texture/data URL
 }
 export interface Fuel { pos: number; bx: number; by: number; fuel: number }
 export interface Cannon { pos: number; bx: number; by: number; type: number; deadTime: number }

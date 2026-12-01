@@ -3,9 +3,11 @@
 // every datagram the server sends back (with its source port). Works in browsers (via the WS gateway)
 // and in Node (direct dgram), which is how the protocol tests run.
 import { Reader, Writer, Incomplete } from "./buf";
-import { PKT, MAGIC, magicVersion, CONTACT_pack, ENTER_QUEUE_pack, ENTER_GAME_pack, CONTACT_STATUS, KEYBOARD_SIZE,
+import { PKT, MAGIC, NG_VERSION, versionMagic, E_VERSION, magicVersion, CONTACT_pack, ENTER_QUEUE_pack, ENTER_GAME_pack, CONTACT_STATUS, KEYBOARD_SIZE,
   DEBRIS_TYPES, DEFAULT_SHIP, MIN_VIEW_SIZE, MAX_VIEW_SIZE } from "./proto";
 import { GameMap, Setup, uncompressMap } from "./map";
+import { PolyMap } from "./polymap";
+export type AnyMap = GameMap | PolyMap;
 
 export interface Self {
   x: number; y: number; vx: number; vy: number; heading: number; power: number; turnspeed: number; turnresistance: number;
@@ -21,7 +23,8 @@ export interface Frame {
   debris: { type: number; pts: Uint8Array }[];
   radar: { x: number; y: number; size: number }[];   // x, y normalised 0..1 (world space, y up)
   refuel: number[][]; connector: number[][]; lasers: { color: number; x: number; y: number; len: number; dir: number }[];
-  missiles: { x: number; y: number; len: number; dir: number }[]; balls: { x: number; y: number; id: number }[];
+  missiles: { x: number; y: number; len: number; dir: number }[]; balls: { x: number; y: number; id: number; style: number }[];
+  appearing: { x: number; y: number; id: number; count: number }[];   // NG: ship about to (re)appear at its base
   mines: { x: number; y: number; team: number; id: number }[]; items: { x: number; y: number; type: number }[];
   ecm: { x: number; y: number; size: number }[]; trans: number[][]; paused: { x: number; y: number; count: number }[];
   wreckage: { x: number; y: number; type: number; size: number; rot: number }[];
@@ -43,7 +46,7 @@ export type Send = (port: number, data: Uint8Array) => void;
 
 const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 const emptyFrame = (loops: number): Frame => ({ loops, recvAt: now(), self: null, ships: [], fastshots: [], debris: [], radar: [],
-  refuel: [], connector: [], lasers: [], missiles: [], balls: [], mines: [], items: [], ecm: [], trans: [], paused: [], wreckage: [],
+  refuel: [], connector: [], lasers: [], missiles: [], balls: [], mines: [], items: [], ecm: [], trans: [], paused: [], wreckage: [], appearing: [],
   asteroids: [], wormholes: [], damaged: 0, destruct: 0, shutdown: null, thrustTime: null, shieldTime: null, phasingTime: null,
   roundDelay: null, timeLeft: -1, eyes: -1, modifiers: "" });
 
@@ -51,9 +54,10 @@ type Phase = "contact" | "queue" | "verify" | "setup" | "play" | "playing" | "cl
 
 export class ClassicClient {
   phase: Phase = "contact";
-  version = 0x4501;               // server version from the contact reply magic
+  version = 0x4501;               // negotiated protocol version (min of ours and the server's)
+  serverVersion = 0;
   loginPort = 0; queuePos = -1;
-  map: GameMap | null = null; setup: Setup | null = null;
+  map: AnyMap | null = null; setup: Setup | null = null;
   players = new Map<number, Player>(); teamScores = new Map<number, number>();
   selfId = -1; nick: string; private baseNick: string; rejoins = 0;
   frame: Frame | null = null;      // frame being received
@@ -77,7 +81,7 @@ export class ClassicClient {
   onFrame: (f: Frame) => void = () => {};
   onMessage: (m: string) => void = () => {};
   onPlayers: () => void = () => {};
-  onMap: (m: GameMap) => void = () => {};
+  onMap: (m: AnyMap) => void = () => {};
   onClose: (reason: string) => void = () => {};
 
   /** Optional: ask the transport for a new local UDP socket (new NAT flows) before a re-join. */
@@ -107,7 +111,11 @@ export class ClassicClient {
   private out(d: Uint8Array) { this.stats.bytesOut += d.length; this.stats.pktsOut++; this.lastSendAt = now(); this.send(this.loginPort, d); }
 
   // ---- contact port (UDP 15345): CONTACT_pack, then ENTER_QUEUE_pack -> ENTER_GAME_pack(login port) ----
-  private contactHeader(w: Writer, magic = MAGIC) { return w.l(magic).s(this.opts.real).h(0); }
+  /** Protocol we offer: NG polygon (0x4F15) first, unless told otherwise; a server that cannot speak it (classic 4.5.x,
+   *  or an NG server running a block map) answers E_VERSION and we fall back to the classic 0x4501 protocol. */
+  clientVersion = NG_VERSION;
+  get isPoly() { return this.version >= 0x4f00; }
+  private contactHeader(w: Writer) { return w.l(versionMagic(this.clientVersion)).s(this.opts.real).h(0); }
   private sendContact() { const w = new Writer(); this.contactHeader(w).c(CONTACT_pack); this.send(this.opts.contactPort, w.take()); }
   private sendEnter() {
     const w = new Writer();
@@ -165,10 +173,14 @@ export class ClassicClient {
     const replyTo = r.u8(), status = r.u8();
     if (replyTo === CONTACT_pack) {
       if (this.phase !== "contact") return;
+      if (status === E_VERSION && this.clientVersion !== 0x4501) {   // speak classic instead
+        this.clientVersion = 0x4501; this.tries = 0; this.lastTry = now(); this.sendContact(); return;
+      }
       if (status !== 0) return this.finish(`server refused contact: ${CONTACT_STATUS[status] || status}`);
-      this.version = magicVersion(magic);
+      this.serverVersion = magicVersion(magic);
+      this.version = Math.min(this.clientVersion, this.serverVersion);   // the server talks to us in our version
       this.phase = "queue"; this.tries = 0; this.lastTry = now();
-      this.status(`server version ${this.version.toString(16)}; joining as ${this.nick}…`);
+      this.status(`server ${this.serverVersion.toString(16)} · protocol ${this.version.toString(16)}${this.isPoly ? " (NG polygon)" : ""}; joining as ${this.nick}…`);
       this.sendEnter();
     } else if (replyTo === ENTER_QUEUE_pack || replyTo === ENTER_GAME_pack) {
       if (status === 0x08 && this.phase === "queue" && this.tries < 5) {   // name in use: add a digit and retry
@@ -238,7 +250,8 @@ export class ClassicClient {
     this.keyv[i] = down ? old | m : old & ~m;
     if (this.keyv[i] !== old) { this.keyChange++; if (this.phase === "playing") this.sendKeyboard(); }
   }
-  clearKeys() { if (this.keyv.some(b => b)) { this.keyv.fill(0); this.keyChange++; if (this.phase === "playing") this.sendKeyboard(); } }
+  /** Clear every key bit; force = send an all-up keyboard packet even if we think nothing is held. */
+  clearKeys(force = false) { if (force || this.keyv.some(b => b)) { this.keyv.fill(0); this.keyChange++; if (this.phase === "playing") this.sendKeyboard(); } }
   private sendKeyboard() {
     const size = this.version < 0x3800 ? KEYBOARD_SIZE - 1 : KEYBOARD_SIZE;
     this.w.c(PKT.KEYBOARD).l(this.keyChange).raw(this.keyv.subarray(0, size));   // at most ONE per datagram ("no macros")
@@ -324,7 +337,7 @@ export class ClassicClient {
         if (s) F().radar.push({ x: x / s.width, y: y / s.height, size }); return true; }
       case PKT.FASTRADAR: {
         r.u8(); const n = r.u8(); const b = r.bytes(n * 3); const s = this.setup; if (!s) return true;
-        const rh = Math.max(1, Math.floor((256 * s.y) / s.x));
+        const rh = Math.max(1, this.isPoly ? Math.floor((256 * s.height) / s.width) : Math.floor((256 * s.y) / s.x));
         for (let i = 0; i < n; i++) { const x = b[i * 3], c = b[i * 3 + 2], y = b[i * 3 + 1] | ((c & 0xc0) << 2);
           let size = c & 7; if (c & 0x20) size |= 0x80; F().radar.push({ x: x / 256, y: y / rh, size }); }
         return true;
@@ -334,7 +347,12 @@ export class ClassicClient {
       case PKT.CONNECTOR: r.u8(); F().connector.push([r.i16(), r.i16(), r.i16(), r.i16(), r.u8()]); return true;
       case PKT.LASER: { r.u8(); const color = r.u8(); F().lasers.push({ color, x: r.i16(), y: r.i16(), len: r.i16(), dir: r.u8() }); return true; }
       case PKT.MISSILE: { r.u8(); const x = r.i16(), y = r.i16(), len = r.u8(), dir = r.u8(); F().missiles.push({ x, y, len, dir }); return true; }
-      case PKT.BALL: r.u8(); F().balls.push({ x: r.i16(), y: r.i16(), id: r.i16() }); return true;
+      case PKT.BALL: { r.u8(); const x = r.i16(), y = r.i16(), id = r.i16(); const style = this.version >= 0x4f14 ? r.u8() : 0xff;
+        F().balls.push({ x, y, id, style }); return true; }
+      case PKT.APPEARING: { r.u8(); const x = r.i16(), y = r.i16(), id = r.i16(), count = r.i16(); F().appearing.push({ x, y, id, count }); return true; }
+      case PKT.POLYSTYLE: { r.u8(); const num = r.u16(), style = r.u16(); const m = this.map;
+        if (m instanceof PolyMap && m.polys[num] && style < m.pstyles.length) { m.polys[num].style = style; m.version++; }
+        if (this.w.length < 500) this.w.c(PKT.ACK_POLYSTYLE).l(this.lastLoops).h(num); return true; }
       case PKT.MINE: { r.u8(); const x = r.i16(), y = r.i16(), team = r.u8(), id = r.i16(); F().mines.push({ x, y, team, id }); return true; }
       case PKT.ITEM: r.u8(); F().items.push({ x: r.i16(), y: r.i16(), type: r.u8() }); return true;
       case PKT.ECM: r.u8(); F().ecm.push({ x: r.i16(), y: r.i16(), size: r.i16() }); return true;
@@ -393,6 +411,15 @@ export class ClassicClient {
       return true;
     }
     if (this.phase === "setup") {
+      if (!this.setupHdr && this.isPoly) {   // NG: %ld%ld%hd %hd%hd (width, height in pixels) %hd fps %s%s%S (name, author, data URL)
+        const s: Setup = { mapDataLen: r.i32(), mode: r.i32(), lives: r.i16(), x: 0, y: 0, width: r.i16(), height: r.i16(), fps: r.i16(),
+          mapOrder: 0, name: r.str(), author: r.str() };
+        s.dataUrl = r.str(4096);
+        if (s.mapDataLen <= 0 || s.width <= 0 || s.height <= 0) throw new Error("bad map specs");
+        s.x = Math.ceil(s.width / 35); s.y = Math.ceil(s.height / 35); this.setupHdr = s;
+        this.status(`receiving polygon map "${s.name}" (${s.width}×${s.height} px, ${s.mapDataLen} bytes)…`);
+        return true;
+      }
       if (!this.setupHdr) {
         const s: Setup = { mapDataLen: r.i32(), mode: r.i32(), lives: r.i16(), x: r.i16(), y: r.i16(), fps: r.i16(), mapOrder: r.i16(),
           name: r.str(), author: r.str(), width: 0, height: 0 };
@@ -404,6 +431,12 @@ export class ClassicClient {
       const s = this.setupHdr;
       if (r.left < s.mapDataLen) throw new Incomplete();
       const raw = r.bytes(s.mapDataLen);
+      if (this.isPoly) {
+        this.setup = s; this.map = new PolyMap(s, raw.slice()); this.onMap(this.map);
+        this.phase = "play"; this.tries = 0; this.lastTry = now(); this.status("starting play…");
+        this.sendPlay();
+        return true;
+      }
       const data = s.mapOrder === 3 ? raw.slice() : uncompressMap(raw, s.mapDataLen, s.x * s.y);
       if (s.mapOrder !== 1 && s.mapOrder !== 3) throw new Error("unknown map order " + s.mapOrder);
       this.setup = s; this.map = new GameMap(s, data); this.onMap(this.map);
@@ -427,9 +460,10 @@ export class ClassicClient {
       case PKT.PLAYER: {
         r.u8(); const id = r.i16(), team = r.u8(), ch = r.u8(); const name = r.str(), real = r.str(), host = r.str(); let shape = r.str(256);
         if (this.version > 0x3200) shape += r.str(256);
+        if (this.version >= 0x4f10) { if (r.u8()) this.selfId = id; }   // NG: explicit "this is you" flag
+        else if (name === this.nick) this.selfId = id;
         const old = this.players.get(id);
         this.players.set(id, { id, team, char: String.fromCharCode(ch), name, real, host, shape, score: old?.score ?? 0, life: old?.life ?? 0, alliance: " " });
-        if (name === this.nick) this.selfId = id;
         this.onPlayers(); return true;
       }
       case PKT.SCORE: {
@@ -439,6 +473,7 @@ export class ClassicClient {
         this.onPlayers(); return true;
       }
       case PKT.TIMING: r.u8(); r.i16(); r.u16(); return true;
+      case PKT.TEAM: { r.u8(); const id = r.i16(), team = r.u8(); const p = this.players.get(id); if (p) p.team = team; this.onPlayers(); return true; }
       case PKT.LEAVE: { r.u8(); const id = r.i16(); this.players.delete(id); this.onPlayers(); return true; }
       case PKT.WAR: r.u8(); r.i16(); r.i16(); return true;
       case PKT.SEEK: r.u8(); r.i16(); r.i16(); r.i16(); return true;

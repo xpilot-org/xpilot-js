@@ -2,6 +2,7 @@
 // the server's FPS (often 12–30 Hz), so the camera and other ships are extrapolated by their per-frame velocity
 // (self: PKT_SELF vx/vy, others: delta to the previous frame matched by id), capped at ~1 frame.
 import { GameMap } from "./net/map";
+import { PolyMap, STYLE } from "./net/polymap";
 import type { ClassicClient, Frame, ShipObj, Self } from "./net/classic";
 import { SETUP, BLOCK_SZ as B, RES, DEBRIS_TYPES, MAX_STATION_FUEL } from "./net/proto";
 
@@ -32,7 +33,8 @@ const DEFAULT_PTS: Pt[] = [[15, 0], [-9, 8], [-9, -8]];
 
 export class Renderer {
   ctx: CanvasRenderingContext2D;
-  map: GameMap | null = null;
+  map: GameMap | PolyMap | null = null;
+  private polyPaths: { fill: Path2D; edges: { path: Path2D; es: number }[] }[] = []; private polyVer = -1;
   private radar: HTMLCanvasElement | null = null;
   private shapes = new Map<number, Pt[]>();
   private shapeSrc = new Map<number, string>();
@@ -43,6 +45,7 @@ export class Renderer {
   private lastSelf: Self | null = null;
   private flash = 0;
   wallStyle: WallStyle = "grid";
+  private roundDelay = 0;
   private camErrX = 0; private camErrY = 0; private camFrame: Frame | null = null; private lastCamX = NaN; private lastCamY = NaN;
 
   constructor(public canvas: HTMLCanvasElement) {
@@ -60,7 +63,8 @@ export class Renderer {
     return { viewW: this.viewW, viewH: this.viewH };
   }
 
-  setMap(m: GameMap) {
+  setMap(m: GameMap | PolyMap) {
+    if (m instanceof PolyMap) { this.setPolyMap(m); return; }
     this.map = m; this.fuelAt.clear(); this.cannonAt.clear(); this.targetAt.clear(); this.baseAt.clear();
     m.fuels.forEach((f, i) => this.fuelAt.set(f.pos, i)); m.cannons.forEach((c, i) => this.cannonAt.set(c.pos, i));
     m.targets.forEach((t, i) => this.targetAt.set(t.pos, i)); m.bases.forEach((b, i) => this.baseAt.set(b.pos, i));
@@ -79,6 +83,92 @@ export class Renderer {
       g.fillRect(Math.floor(x * sx), Math.floor(c.height - (y + 1) * sy), Math.ceil(sx), Math.ceil(sy));
     }
     this.radar = c;
+  }
+
+  // ---- NG / TNG polygon maps ----
+  private setPolyMap(m: PolyMap) {
+    this.map = m; this.fuelAt.clear(); this.cannonAt.clear(); this.targetAt.clear(); this.baseAt.clear();
+    this.buildPolyPaths(m);
+    this.radar = this.polyRadar(m);
+  }
+  /** World-space Path2Ds, built once per map (and again after a PKT_POLYSTYLE change): the fill outline plus one path per
+   *  run of edges that share an edge style, so drawing is just a transform + fill/stroke per visible polygon. */
+  private buildPolyPaths(m: PolyMap) {
+    this.polyVer = m.version;
+    this.polyPaths = m.polys.map(p => {
+      const n = p.pts.length / 2, fill = new Path2D();
+      fill.moveTo(p.pts[0], p.pts[1]); for (let j = 1; j < n; j++) fill.lineTo(p.pts[2 * j], p.pts[2 * j + 1]); fill.closePath();
+      const edges: { path: Path2D; es: number }[] = [];
+      if (!p.edgeStyles) edges.push({ path: fill, es: -1 });   // -1: the polygon style's default edge style
+      else {
+        let j = 0;
+        while (j < n) {
+          const es = p.edgeStyles[j], path = new Path2D(); path.moveTo(p.pts[2 * j], p.pts[2 * j + 1]);
+          while (j < n && p.edgeStyles[j] === es) { const q = (j + 1) % n; path.lineTo(p.pts[2 * q], p.pts[2 * q + 1]); j++; }
+          edges.push({ path, es });
+        }
+      }
+      return { fill, edges };
+    });
+  }
+  private polyRadar(m: PolyMap): HTMLCanvasElement {
+    const MW = m.setup.width, MH = m.setup.height;
+    const RW = 220, RH = Math.max(40, Math.min(220, Math.round(RW * MH / MW)));
+    const rw = Math.min(RW, Math.round(RH * MW / MH));
+    const c = document.createElement("canvas"); c.width = rw * 2; c.height = RH * 2;
+    const g = c.getContext("2d")!; g.fillStyle = "rgba(2,6,14,0.82)"; g.fillRect(0, 0, c.width, c.height);
+    g.setTransform(c.width / MW, 0, 0, -c.height / MH, 0, c.height);
+    m.polys.forEach((p, i) => {
+      const st = m.pstyles[p.style]; if (st.flags & (STYLE.INVISIBLE | STYLE.INVISIBLE_RADAR)) return;
+      g.fillStyle = "#3653b8"; g.fill(this.polyPaths[i].fill, "evenodd");
+    });
+    g.fillStyle = "#b3781c"; for (const f of m.fuels) g.fillRect(f.x - 17, f.y - 17, 35, 35);
+    return c;
+  }
+  private drawPolyMap(client: ClassicClient, m: PolyMap, cx: number, cy: number, camX: number, camY: number, k: number, now: number) {
+    const g = this.ctx, MW = m.setup.width, MH = m.setup.height, d = this.dpr;
+    if (this.polyVer !== m.version) this.buildPolyPaths(m);
+    const vx0 = camX - cx / k - 40, vx1 = camX + cx / k + 40, vy0 = camY - cy / k - 40, vy1 = camY + cy / k + 40;
+    const offs = m.wrap ? [-1, 0, 1] : [0];
+    const hex = (rgb: number) => "#" + (rgb & 0xffffff).toString(16).padStart(6, "0");
+    const fillAll = this.wallStyle !== "outline";
+    for (const ox of offs) for (const oy of offs) {
+      const dx = ox * MW, dy = oy * MH;
+      if (vx1 < dx || vx0 > dx + MW || vy1 < dy || vy0 > dy + MH) continue;
+      g.setTransform(d * k, 0, 0, -d * k, d * (cx - (camX - dx) * k), d * (cy + (camY - dy) * k));
+      m.polys.forEach((p, i) => {
+        if (p.maxX + dx < vx0 || p.minX + dx > vx1 || p.maxY + dy < vy0 || p.minY + dy > vy1) return;
+        const st = m.pstyles[p.style]; if (st.flags & STYLE.INVISIBLE) return;
+        const pp = this.polyPaths[i];
+        let didFill = false;
+        if (fillAll && st.flags & (STYLE.FILLED | STYLE.TEXTURED)) {   // no bitmap textures: a textured wall gets its tint
+          g.globalAlpha = st.flags & STYLE.FILLED ? 1 : 0.55; g.fillStyle = hex(st.rgb); g.fill(pp.fill, "evenodd"); g.globalAlpha = 1; didFill = true;
+        }
+        for (const e of pp.edges) {
+          const idx = e.es < 0 ? st.defEdge : e.es; const es = m.estyles[idx]; if (!es) continue;
+          if (e.es === 0) continue;                       // edge style 0 marks internal edges, never drawn
+          if (es.width < 0 && didFill) continue;          // hidden edge (but an unfilled polygon must stay visible)
+          g.lineWidth = Math.max(1 / (d * k), es.width < 0 ? 0 : es.width);
+          g.setLineDash(es.style === 1 ? [8, 8] : es.style === 2 ? [8, 4, 2, 4] : []);
+          g.strokeStyle = es.width < 0 ? COLORS.wall : hex(es.rgb); g.lineJoin = "miter"; g.lineCap = "butt"; g.stroke(e.path);
+        }
+      });
+      g.setLineDash([]);
+    }
+    g.setTransform(d, 0, 0, d, 0, 0);
+    // fuel stations, bases, checkpoints (positions are block centres in pixels)
+    const z = B * k, wdx = (v: number) => m.wrap ? v - MW * Math.round(v / MW) : v, wdy = (v: number) => m.wrap ? v - MH * Math.round(v / MH) : v;
+    const on = (x: number, y: number) => { const sx = cx + wdx(x - camX) * k, sy = cy - wdy(y - camY) * k;
+      return sx > -z && sx < 2 * cx + z && sy > -z && sy < 2 * cy + z ? [sx - z / 2, sy - z / 2] : null; };
+    m.fuels.forEach((f, i) => { const q = on(f.x, f.y); if (q) this.drawFuel(q[0], q[1], z, f.fuel); });
+    m.bases.forEach(b => { const q = on(b.x, b.y); if (!q) return;
+      // NG base dir 0..127 (0 = right, counter-clockwise); the pad sits behind the ship
+      const dir = b.dir < 16 || b.dir >= 112 ? 1 : b.dir < 48 ? 0 : b.dir < 80 ? 3 : 2;
+      this.drawBase(client, q[0], q[1], z, dir, b, m.setup.mode); });
+    g.font = `bold ${Math.round(12 * k)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle";
+    m.checks.forEach((c, i) => { const q = on(c.x, c.y); if (!q) return;
+      g.strokeStyle = "rgba(255,214,90,0.8)"; g.lineWidth = Math.max(1, 1.25 * k); g.beginPath(); g.arc(q[0] + z / 2, q[1] + z / 2, z * 0.45, 0, Math.PI * 2); g.stroke();
+      g.fillStyle = "rgba(255,214,90,0.9)"; g.fillText(String.fromCharCode(65 + (i % 26)), q[0] + z / 2, q[1] + z / 2 + 1); });
   }
 
   private shipPts(id: number, client: ClassicClient): Pt[] {
@@ -106,6 +196,7 @@ export class Renderer {
     const fps = client.setup?.fps || 14, frameMs = 1000 / Math.max(1, fps);
     const a = Math.max(0, Math.min(1.15, (now - f.recvAt) / frameMs));
     const s = f.self || this.lastSelf; if (f.self) this.lastSelf = f.self;
+    this.roundDelay = f.roundDelay ? f.roundDelay[0] : 0;
     const MW = m.setup.width, MH = m.setup.height, wrap = m.wrap;
     const wrapD = (d: number, M: number) => wrap ? d - M * Math.round(d / M) : d;
     if (s) {
@@ -138,10 +229,13 @@ export class Renderer {
     const wdy = (d: number) => wrap ? d - MH * Math.round(d / MH) : d;
     const X = (wx: number) => cx + wdx(wx - camX) * k, Y = (wy: number) => cy - wdy(wy - camY) * k;
 
+    const lw = Math.max(1, Math.min(2.2, 1.25 * k));
+    if (m instanceof PolyMap) this.drawPolyMap(client, m, cx, cy, camX, camY, k, now);
+    else {
     // ---- walls + map objects (only blocks on screen) ----
     const bx0 = Math.floor((camX - cx / k) / B) - 1, bx1 = Math.ceil((camX + cx / k) / B) + 1;
     const by0 = Math.floor((camY - cy / k) / B) - 1, by1 = Math.ceil((camY + cy / k) / B) + 1;
-    const lw = Math.max(1, Math.min(2.2, 1.25 * k)), grid = this.wallStyle === "grid", filled = this.wallStyle === "filled";
+    const grid = this.wallStyle === "grid", filled = this.wallStyle === "filled";
     const fill = new Path2D(), line = new Path2D(), dots = new Path2D();
     const objs: [number, number, number, number, number][] = [];   // type, screen x (left), y (top), mx, my
     const L = (x1: number, y1: number, x2: number, y2: number) => { line.moveTo(x1, y1); line.lineTo(x2, y2); };
@@ -174,6 +268,7 @@ export class Renderer {
     g.stroke(line); g.shadowBlur = 0;
     g.fillStyle = "rgba(160,180,255,0.35)"; g.fill(dots);
     for (const [t, x0, y0, mx, my] of objs) this.drawBlockObject(client, t, x0, y0, s35, mx * m.Y + my, now);
+    }
 
     // ---- debris / sparks and shots (area-encoded, relative to the frame's view origin) ----
     const fs = f.self || s;
@@ -212,7 +307,7 @@ export class Renderer {
     g.lineWidth = lw;
     const ex = <T extends { x: number; y: number }>(list: T[], pl: T[] | undefined, maxD: number) => {
       const pp = flat(pl); return list.map(o => { const [vx, vy] = vel(o.x, o.y, pp, maxD); return { o, x: o.x + vx * a, y: o.y + vy * a }; }); };
-    for (const { x, y } of ex(f.balls, prev?.balls, 40)) { g.strokeStyle = "#ffd23f"; g.beginPath(); g.arc(X(x), Y(y), 10 * k, 0, 7); g.stroke(); }
+    for (const { x, y } of ex(f.balls, prev?.balls, 40)) { g.strokeStyle = "#ffffff"; g.lineWidth = Math.max(1, k); g.beginPath(); g.arc(X(x), Y(y), 10 * k, 0, 7); g.stroke(); }   // classic: white BALL_RADIUS circle
     for (const c of f.connector) { g.strokeStyle = c[4] ? "#7cff6b" : "#ffd23f"; g.beginPath(); g.moveTo(X(c[0]), Y(c[1])); g.lineTo(X(c[2]), Y(c[3])); g.stroke(); }
     for (const r of f.refuel) { g.strokeStyle = COLORS.fuel; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(X(r[0]), Y(r[1])); g.lineTo(X(r[2]), Y(r[3])); g.stroke(); g.setLineDash([]); }
     for (const t of f.trans) { g.strokeStyle = "#c084fc"; g.beginPath(); g.moveTo(X(t[0]), Y(t[1])); g.lineTo(X(t[2]), Y(t[3])); g.stroke(); }
@@ -270,15 +365,30 @@ export class Renderer {
     for (let x = -off; x < W; x += 35) for (let y = -off * 0.6; y < H; y += 35) g.fillRect(x, y, 1.5, 1.5);
   }
 
+  private drawFuel(x0: number, y0: number, z: number, fuel: number) {
+    const g = this.ctx, cxb = x0 + z / 2, cyb = y0 + z / 2;
+    const h = (z - 4) * Math.max(0, Math.min(1, fuel / MAX_STATION_FUEL));
+    g.fillStyle = "rgba(255,176,46,0.22)"; g.fillRect(x0 + 2, y0 + 2, z - 4, z - 4);
+    g.fillStyle = "rgba(255,176,46,0.85)"; g.fillRect(x0 + 2, y0 + z - 2 - h, z - 4, h);
+    g.fillStyle = "#1a0f00"; g.font = `bold ${Math.round(z * 0.55)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("F", cxb, cyb + 1);
+  }
+  /** d: 0 up, 1 right, 2 down, 3 left (the way a ship on the base faces; the pad is on the opposite side) */
+  private drawBase(client: ClassicClient, x0: number, y0: number, z: number, d: number, b: { team: number; id: number } | null, mode: number) {
+    const g = this.ctx, k = this.scale, cxb = x0 + z / 2, col = TEAM[b ? b.team % 10 : 0];
+    g.lineWidth = Math.max(1, 1.25 * k); g.strokeStyle = col; g.beginPath();
+    if (d === 0) { g.moveTo(x0, y0 + z); g.lineTo(x0 + z, y0 + z); } else if (d === 2) { g.moveTo(x0, y0); g.lineTo(x0 + z, y0); }
+    else if (d === 1) { g.moveTo(x0, y0); g.lineTo(x0, y0 + z); } else { g.moveTo(x0 + z, y0); g.lineTo(x0 + z, y0 + z); }
+    g.stroke();
+    const p = b && b.id >= 0 ? client.players.get(b.id) : null;
+    g.fillStyle = p ? col : "rgba(150,170,200,0.45)"; g.font = `${Math.round(9 * k)}px ${FONT}`; g.textAlign = "center";
+    g.textBaseline = d === 2 ? "bottom" : "top"; g.fillText(p ? p.name : b && mode & 256 ? String(b.team) : "", cxb, d === 2 ? y0 - 2 : y0 + z + 2);
+  }
+
   private drawBlockObject(client: ClassicClient, t: number, x0: number, y0: number, z: number, pos: number, now: number) {
     const g = this.ctx, m = this.map!, k = this.scale, cxb = x0 + z / 2, cyb = y0 + z / 2;
     g.lineWidth = Math.max(1, 1.25 * k);
     if (t === SETUP.FUEL) {
-      const fi = this.fuelAt.get(pos); const fuel = fi !== undefined ? m.fuels[fi].fuel : MAX_STATION_FUEL;
-      const h = (z - 4) * Math.max(0, Math.min(1, fuel / MAX_STATION_FUEL));
-      g.fillStyle = "rgba(255,176,46,0.22)"; g.fillRect(x0 + 2, y0 + 2, z - 4, z - 4);
-      g.fillStyle = "rgba(255,176,46,0.85)"; g.fillRect(x0 + 2, y0 + z - 2 - h, z - 4, h);
-      g.fillStyle = "#1a0f00"; g.font = `bold ${Math.round(z * 0.55)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("F", cxb, cyb + 1);
+      const fi = this.fuelAt.get(pos); this.drawFuel(x0, y0, z, fi !== undefined ? m.fuels[fi].fuel : MAX_STATION_FUEL);
     } else if (t >= SETUP.CANNON_UP && t <= SETUP.CANNON_LEFT) {
       const ci = this.cannonAt.get(pos); if (ci !== undefined && m.cannons[ci].deadTime > 0) return;
       g.strokeStyle = COLORS.white; g.beginPath();
@@ -288,21 +398,20 @@ export class Renderer {
       else { g.moveTo(x0 + z, y0); g.lineTo(x0 + z * 0.62, cyb); g.lineTo(x0 + z, y0 + z); }
       g.stroke();
     } else if (t >= SETUP.BASE_UP && t <= 69) {
-      const bi = this.baseAt.get(pos); const b = bi !== undefined ? m.bases[bi] : null; const col = TEAM[b ? b.team % 10 : 0];
-      g.strokeStyle = col; g.beginPath();
-      const d = Math.floor((t - 30) / 10);   // 0 up, 1 right, 2 down, 3 left: ship faces that way, pad is opposite
-      if (d === 0) { g.moveTo(x0, y0 + z); g.lineTo(x0 + z, y0 + z); } else if (d === 2) { g.moveTo(x0, y0); g.lineTo(x0 + z, y0); }
-      else if (d === 1) { g.moveTo(x0, y0); g.lineTo(x0, y0 + z); } else { g.moveTo(x0 + z, y0); g.lineTo(x0 + z, y0 + z); }
-      g.stroke();
-      const p = b && b.id >= 0 ? client.players.get(b.id) : null;
-      g.fillStyle = p ? col : "rgba(150,170,200,0.45)"; g.font = `${Math.round(9 * k)}px ${FONT}`; g.textAlign = "center";
-      g.textBaseline = d === 2 ? "bottom" : "top"; g.fillText(p ? p.name : b && m.setup.mode & 256 ? String(b.team) : "", cxb, d === 2 ? y0 - 2 : y0 + z + 2);
+      const bi = this.baseAt.get(pos); const b = bi !== undefined ? m.bases[bi] : null;
+      this.drawBase(client, x0, y0, z, Math.floor((t - 30) / 10), b, m.setup.mode);
     } else if (t >= SETUP.TARGET && t < SETUP.TARGET + 10) {
       const ti = this.targetAt.get(pos); if (ti !== undefined && m.targets[ti].deadTime > 0) return;
       g.strokeStyle = TEAM[t - SETUP.TARGET]; g.strokeRect(x0 + 3, y0 + 3, z - 6, z - 6);
       g.beginPath(); g.moveTo(x0 + 3, y0 + 3); g.lineTo(x0 + z - 3, y0 + z - 3); g.moveTo(x0 + z - 3, y0 + 3); g.lineTo(x0 + 3, y0 + z - 3); g.stroke();
     } else if (t >= SETUP.TREASURE && t < SETUP.TREASURE + 10) {
-      g.strokeStyle = TEAM[t - SETUP.TREASURE]; g.beginPath(); g.arc(cxb, y0 + z, z / 2, Math.PI, 0); g.stroke();
+      // classic Gui_paint_setup_treasure: an arch (bottom line, sides up to half height, half circle on top) in RED,
+      // BLUE for your own team's treasure; the team digit sits 2*BALL_RADIUS above the bottom in team play
+      const team = t - SETUP.TREASURE, me = client.players.get(client.selfId), own = !!me && me.team === team;
+      g.strokeStyle = own ? COLORS.wall : "#ff0000"; g.lineWidth = Math.max(1, k); g.beginPath();
+      g.moveTo(x0, cyb); g.lineTo(x0, y0 + z); g.lineTo(x0 + z, y0 + z); g.lineTo(x0 + z, cyb); g.arc(cxb, cyb, z / 2, 0, Math.PI, true); g.stroke();
+      if (m.setup.mode & 256) { g.fillStyle = own ? COLORS.wall : "#ff0000"; g.font = `${Math.round(11 * k)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "alphabetic";
+        g.fillText(String(team), cxb, y0 + z - 20 * k); }
     } else if (t === SETUP.CHECK) {
       g.strokeStyle = "#ffd23f"; g.beginPath(); g.moveTo(cxb, y0 + 3); g.lineTo(x0 + z - 3, cyb); g.lineTo(cxb, y0 + z - 3); g.lineTo(x0 + 3, cyb); g.closePath(); g.stroke();
     } else if (t >= SETUP.WORM_NORMAL && t <= SETUP.WORM_OUT) {
@@ -322,14 +431,17 @@ export class Renderer {
   private drawShip(client: ClassicClient, sh: ShipObj, x: number, y: number, isSelf: boolean, thrust: boolean, now: number) {
     const g = this.ctx, k = this.scale, pts = this.shipPts(sh.id, client), p = client.players.get(sh.id);
     const ang = sh.dir * 2 * Math.PI / RES, c = Math.cos(ang), s = Math.sin(ang);
-    const team = p && client.setup && client.setup.mode & 256 ? TEAM[p.team % 10] : null;
-    const col = sh.phased ? "rgba(255,255,255,0.35)" : sh.cloak ? "rgba(255,255,255,0.25)" : isSelf ? "#ffffff" : team || "#e8eef6";
+    // classic Gui_calculate_ship_color: WHITE; BLUE for team mates / allies (never yourself); RED while a round delay runs
+    const me = client.players.get(client.selfId);
+    const friend = !isSelf && !!p && !!me && ((!!client.setup && (client.setup.mode & 256) !== 0 && p.team === me.team) || (me.alliance !== " " && p.alliance === me.alliance));
+    const base = friend ? COLORS.wall : (this.roundDelay > 0 ? "#ff0000" : "#ffffff");
+    const team = friend ? COLORS.wall : null;
+    const col = sh.phased ? "rgba(255,255,255,0.35)" : sh.cloak ? "rgba(255,255,255,0.25)" : base;
     void thrust;   // no fake flame: the server sends the real exhaust sparks (PKT_DEBRIS), like the classic client
     g.beginPath();
     for (let i = 0; i < pts.length; i++) { const [px, py] = pts[i]; const wx = (px * c - py * s) * k, wy = (px * s + py * c) * k; i ? g.lineTo(x + wx, y - wy) : g.moveTo(x + wx, y - wy); }
     g.closePath(); g.strokeStyle = col; g.lineWidth = Math.max(1.2, 1.4 * k);
-    if (isSelf) { g.shadowColor = "rgba(34,211,238,0.8)"; g.shadowBlur = 8 * k; }
-    g.stroke(); g.shadowBlur = 0;
+    g.stroke();
     if (sh.shield || sh.eshield) { g.strokeStyle = sh.eshield ? "rgba(255,210,63,0.9)" : "rgba(120,170,255,0.9)"; g.lineWidth = 1.5;
       g.beginPath(); g.arc(x, y, 23 * k, 0, 7); g.stroke(); }
     if (sh.deflector) { g.strokeStyle = "rgba(124,255,107,0.6)"; g.beginPath(); g.arc(x, y, 27 * k, now / 200, now / 200 + 4); g.stroke(); }

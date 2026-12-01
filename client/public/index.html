@@ -26,7 +26,8 @@
     <div class="row"><button id="retry" class="primary" hidden>Retry</button><button id="back" hidden>Back to servers</button></div>
   </div>
 </section>
-<section id="helpbox" class="modal hidden"><div class="card"><h2>Keys</h2><table id="keys"></table></div></section>
+<section id="helpbox" class="modal hidden"><div class="card keyscard"><div class="khead"><h2>Keys</h2><button id="keysclose" title="Close (Esc)">Close <kbd>Esc</kbd></button></div><table id="keys"></table></div></section>
+<aside id="keyhint" class="hidden" aria-label="Key hints"><ul id="hintkeys"></ul><button id="hintmore" title="All keys (?)">More keys <kbd>?</kbd></button></aside>
 <script type="module" src="app.js"></script>
 </body>
 </html>

@@ -23,3 +23,15 @@ export const HELP: [string, string][] = [
   ["T · O · Q · P", "transporter · deflector · hyperjump · phasing"], ["J · G", "emergency thrust · shield"],
   ["H / Home", "change home base"], ["+ / −", "turn speed faster / slower"], ["Shift −", "less power"], ["Esc", "close this · swap settings in game"], ["End", "self destruct"], ["Pause", "pause"], ["M", "talk"], ["F11 / ⛶", "full screen"],
 ];
+
+/** Starter keys for the bottom-right hint card. */
+export const STARTER: [string, string][] = [["Shift", "thrust"], ["A S", "turn"], ["Enter", "fire"], ["Space", "shield"], ["F", "refuel"], ["M", "talk"]];
+
+const esc = (t: string) => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" } as Record<string, string>)[c]);
+/** "A / ←" → <kbd>A</kbd><i>/</i><kbd>←</kbd>; "Shift −" → two keycaps (a chord); "T · O" → keycaps with a dot between. */
+export function keycaps(keys: string): string {
+  return keys.split(/(\s+[\/·]\s+)/).map(part => {
+    const sep = part.trim(); if (sep === "/" || sep === "·") return `<i class="ksep">${sep === "/" ? "or" : "·"}</i>`;
+    return part.split(/\s+/).filter(Boolean).map(k => `<kbd>${esc(k)}</kbd>`).join("");
+  }).join("");
+}
