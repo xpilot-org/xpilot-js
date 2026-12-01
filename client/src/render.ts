@@ -601,10 +601,12 @@ export class Renderer {
     } else if (t >= SETUP.CANNON_UP && t <= SETUP.CANNON_LEFT) {
       const ci = this.cannonAt.get(pos); if (ci !== undefined && m.cannons[ci].deadTime > 0) return;
       g.strokeStyle = COLORS.white; g.beginPath();
-      if (t === SETUP.CANNON_UP) { g.moveTo(x0, y0 + z); g.lineTo(cxb, y0 + z * 0.62); g.lineTo(x0 + z, y0 + z); }
-      else if (t === SETUP.CANNON_DOWN) { g.moveTo(x0, y0); g.lineTo(cxb, y0 + z * 0.38); g.lineTo(x0 + z, y0); }
-      else if (t === SETUP.CANNON_RIGHT) { g.moveTo(x0, y0); g.lineTo(x0 + z * 0.38, cyb); g.lineTo(x0, y0 + z); }
-      else { g.moveTo(x0 + z, y0); g.lineTo(x0 + z * 0.62, cyb); g.lineTo(x0 + z, y0 + z); }
+      // the V's feet sit a little in from the block corners and ~2 px into the wall, so they stay planted on rounded / wobbly terrain
+      const a = z * 0.15, tk = z * 0.06;
+      if (t === SETUP.CANNON_UP) { g.moveTo(x0 + a, y0 + z + tk); g.lineTo(cxb, y0 + z * 0.62); g.lineTo(x0 + z - a, y0 + z + tk); }
+      else if (t === SETUP.CANNON_DOWN) { g.moveTo(x0 + a, y0 - tk); g.lineTo(cxb, y0 + z * 0.38); g.lineTo(x0 + z - a, y0 - tk); }
+      else if (t === SETUP.CANNON_RIGHT) { g.moveTo(x0 - tk, y0 + a); g.lineTo(x0 + z * 0.38, cyb); g.lineTo(x0 - tk, y0 + z - a); }
+      else { g.moveTo(x0 + z + tk, y0 + a); g.lineTo(x0 + z * 0.62, cyb); g.lineTo(x0 + z + tk, y0 + z - a); }
       g.stroke();
     } else if (t >= SETUP.BASE_UP && t <= 69) {
       const bi = this.baseAt.get(pos); const b = bi !== undefined ? m.bases[bi] : null;
