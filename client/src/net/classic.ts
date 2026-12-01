@@ -62,7 +62,7 @@ export class ClassicClient {
   loginPort = 0; queuePos = -1;
   map: AnyMap | null = null; setup: Setup | null = null;
   players = new Map<number, Player>(); teamScores = new Map<number, number>();
-  selfId = -1; nick: string; private baseNick: string; rejoins = 0;
+  selfId = -1; selfFlagged = false; nick: string; private baseNick: string; rejoins = 0;
   frame: Frame | null = null;      // frame being received
   lastFrame: Frame | null = null;  // last complete frame
   stats = { frames: 0, dropped: 0, bytesIn: 0, bytesOut: 0, pktsIn: 0, pktsOut: 0, lagMs: 0, keyRtt: 0 };
@@ -478,8 +478,10 @@ export class ClassicClient {
       case PKT.PLAYER: {
         r.u8(); const id = r.i16(), team = r.u8(), ch = r.u8(); const name = r.str(), real = r.str(), host = r.str(); let shape = r.str(256);
         if (this.version > 0x3200) shape += r.str(256);
-        if (this.version >= 0x4f10) { if (r.u8()) this.selfId = id; }   // NG: explicit "this is you" flag
-        else if (name === this.nick) this.selfId = id;
+        // NG: explicit "this is you" flag; servers that leave it 0 (and classic) are matched by our nick
+        const isMe = this.version >= 0x4f10 ? r.u8() !== 0 : false;
+        if (isMe) this.selfFlagged = true;
+        if (isMe || (name === this.nick && (this.selfId < 0 || !this.players.has(this.selfId)))) this.selfId = id;
         const old = this.players.get(id);
         this.players.set(id, { id, team, char: String.fromCharCode(ch), name, real, host, shape, score: old?.score ?? 0, life: old?.life ?? 0, alliance: " " });
         this.onPlayers(); return true;

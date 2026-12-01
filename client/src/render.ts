@@ -40,6 +40,10 @@ const ITEM_NAMES = ["Fuel", "Wideangle", "Rearshot", "Afterburner", "Cloaking", 
 
 /** a message from a player (public "… [Name]", team/private "… [Name]:[Name]"), not a server line ("[*Server notice*]") */
 const isChat = (t: string) => /\[[^\]*][^\]]*\](:\[[^\]]*\])?$/.test(t);
+/** "text [Sender]" / "text [Sender]:[Target]" → parts (null for anything else, e.g. "[*Server notice*]") */
+export function parseChat(t: string): { from: string; to: string; text: string } | null {
+  const m = /^(.*?)\s*\[([^\]*][^\]]*)\](?::\[([^\]]*)\])?$/.exec(t); return m ? { from: m[2], to: m[3] || "", text: m[1] } : null;
+}
 
 export class Renderer {
   ctx: CanvasRenderingContext2D;
@@ -477,6 +481,7 @@ export class Renderer {
       g.fillStyle = COLORS.dim; g.font = `bold ${Math.round(12 * k)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("P", x, y); }
 
     // ---- ships ----
+    this.shipSX = this.shipSY = NaN;
     const prevShips = new Map<number, ShipObj>(); if (prev) for (const p of prev.ships) prevShips.set(p.id, p);
     for (const sh of f.ships) {
       let x = sh.x, y = sh.y;
@@ -490,6 +495,8 @@ export class Renderer {
       if (sh.shield || sh.eshield) this.fx.light(X(x), Y(y), 70 * k, "90,150,255", 0.32);
       if (isSelf && hud.thrusting) { const ang = (f.self ? this.selfDir : sh.dir) * 2 * Math.PI / RES; this.fx.light(X(x - Math.cos(ang) * 22), Y(y - Math.sin(ang) * 22), 60 * k, "255,150,50", 0.45); }
     }
+    // own ship not in the ship list (self id unknown yet, or dead): callouts still float from our predicted position
+    if (!isFinite(this.shipSX) && f.self) { this.shipSX = X(this.shipX); this.shipSY = Y(this.shipY); }
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.fx.bloom(g, this.canvas, this.dpr, W, H);
 
@@ -601,6 +608,19 @@ export class Renderer {
     if (p && !isSelf && !sh.cloak) { g.fillStyle = team || COLORS.dim; g.font = `${Math.round(10 * Math.min(k, 1.4))}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "top"; g.fillText(p.name, x, y + 20 * k); }
   }
 
+  /** one player chat line: the sender (→ target) as an inverse pill (green; amber when addressed), then the text in
+   *  green; returns its width */
+  private chatLine(c: { from: string; to: string; text: string }, x: number, y: number, maxW: number, measureOnly = false): number {
+    const g = this.ctx, name = c.to ? `${c.from} → ${c.to}` : c.from;
+    g.font = `700 11px ${FONT}`; const pw = g.measureText(name).width + 12;
+    g.font = `12px ${FONT}`; let t = c.text; const room = maxW - pw - 7;
+    if (g.measureText(t).width > room) { while (t.length && g.measureText(t + "…").width > room) t = t.slice(0, -1); t += "…"; }
+    const total = pw + 7 + g.measureText(t).width; if (measureOnly) return total;
+    g.fillStyle = c.to ? "#ffd166" : "#7cff6b"; g.beginPath(); g.roundRect(x, y - 12, pw, 16, 8); g.fill();
+    g.font = `700 11px ${FONT}`; g.fillStyle = "#04140a"; g.textAlign = "left"; g.fillText(name, x + 6, y);
+    g.font = `12px ${FONT}`; g.fillStyle = "#9dff8c"; g.fillText(t, x + pw + 7, y);
+    return total;
+  }
   private panel(x: number, y: number, w: number, h: number) {
     const g = this.ctx; g.fillStyle = COLORS.panel; g.strokeStyle = COLORS.panelLine; g.lineWidth = 1;
     g.beginPath(); g.roundRect(x + 0.5, y + 0.5, w, h, 6); g.fill(); g.stroke();
@@ -677,7 +697,8 @@ export class Renderer {
     if (s) {
       const w = 264, x = 12, y = 70;   // room for "FUEL 1170" + "SPD 12 · PWR 45 · TRN 40" at 11px
       // our pilot name as a small header over the status box (mirrors the map name over the radar)
-      const me = client.players.get(client.selfId)?.name || "";
+      // (the server's name for us once known, else the nick we joined with: never blank while playing)
+      const me = client.players.get(client.selfId)?.name || client.nick || "";
       if (me) { g.font = `600 12px ${FONT}`; g.fillStyle = COLORS.accent; g.textAlign = "left"; g.textBaseline = "alphabetic"; g.fillText(me, x, 63); }
       this.panel(x, y, w, 44);
       const frac = s.fuelMax > 0 ? Math.max(0, Math.min(1, s.fuelSum / s.fuelMax)) : 0;
@@ -726,18 +747,19 @@ export class Renderer {
     msgs.forEach((mm, i) => {
       const age = (nowMs - mm.t) / 30000, y = H - 20 - lift - (msgs.length - 1 - i) * 17 - (hud.talk !== null ? 26 : 0);
       g.fillStyle = `rgba(214,236,255,${Math.max(0.15, 1 - age * age)})`;
-      if (isChat(mm.text)) g.fillStyle = `rgba(124,255,107,${Math.max(0.2, 1 - age * age)})`;
-      else if (/\[\*[^\]]*\*\]$/.test(mm.text)) g.fillStyle = `rgba(150,200,255,${Math.max(0.15, 1 - age * age)})`;   // server notices
+      const pc = parseChat(mm.text);
+      if (pc) { g.globalAlpha = Math.max(0.2, 1 - age * age); this.chatLine(pc, 16, y, maxW); g.globalAlpha = 1; return; }
+      if (/\[\*[^\]]*\*\]$/.test(mm.text)) g.fillStyle = `rgba(150,200,255,${Math.max(0.15, 1 - age * age)})`;   // server notices
       g.fillText(clip(mm.text), 16, y);
     });
     if (sticky.length) {
       const top = H - 20 - lift - (msgs.length - 1) * 17 - (hud.talk !== null ? 26 : 0) - 17 - 10;
       sticky.forEach((mm, i) => {
         const y = top - (sticky.length - 1 - i) * 19, left = 10000 - (nowMs - mm.outAt!), a = Math.min(1, left / 1500);
-        const t = clip(mm.text), tw = g.measureText(t).width;
+        const pc = parseChat(mm.text)!, tw = this.chatLine(pc, 0, 0, maxW - 14, true);
         g.globalAlpha = a; g.fillStyle = "rgba(10,40,20,0.72)"; g.strokeStyle = "rgba(124,255,107,0.35)"; g.lineWidth = 1;
-        g.beginPath(); g.roundRect(10.5, y - 13.5, tw + 14, 18, 5); g.fill(); g.stroke();
-        g.fillStyle = "#9dff8c"; g.fillText(t, 17, y); g.globalAlpha = 1;
+        g.beginPath(); g.roundRect(10.5, y - 14.5, tw + 14, 20, 6); g.fill(); g.stroke();
+        this.chatLine(pc, 17, y, maxW - 14); g.globalAlpha = 1;
       });
     }
     if (hud.talk !== null) { this.panel(12, H - 38, Math.min(620, W - 24), 26); g.fillStyle = COLORS.accent; g.fillText("say › " + hud.talk + (Math.floor(nowMs / 500) % 2 ? "▏" : ""), 22, H - 20); }

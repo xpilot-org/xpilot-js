@@ -52,7 +52,7 @@ const hud: Hud = { fps: 0, serverFps: 0, ping: 0, kbps: 0, server: "", thrusting
 let joinedAt = 0, hintShown = false;
 const held = new Set<string>();
 const stats = { rafFrames: 0, errors: 0, serverFrames: 0 };
-const dbg = (window as any).__xp = { phase: "idle", fps: 0, serverFps: 0, ping: 0, frames: 0, self: null as any, map: "", players: 0, status: "", errors: 0, kbps: 0, drawMs: 0 };
+const dbg = (window as any).__xp = { phase: "idle", fps: 0, serverFps: 0, ping: 0, frames: 0, self: null as any, map: "", players: 0, status: "", errors: 0, kbps: 0, drawMs: 0, selfId: -1, selfName: "", nick: "", selfFlagged: false };
 window.addEventListener("error", () => { dbg.errors = ++stats.errors; });
 
 // ---------------------------------------------------------------- what to join
@@ -119,7 +119,7 @@ function join() {
     c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; };
     c.onFrame = f => { prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f); };
     c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
-    c.onPlayers = () => { dbg.players = c.players.size; };
+    c.onPlayers = () => { dbg.players = c.players.size; dbg.selfId = c.selfId; dbg.selfName = c.players.get(c.selfId)?.name || ""; dbg.nick = c.nick; dbg.selfFlagged = c.selfFlagged; };
     c.onPickup = (item, n) => { if (performance.now() - joinedAt > 1500) R.pickup(item, n); };
     c.onClose = r => { if (client === c) { hud.messages.push({ text: `*** ${sentence(r, true)}`, t: performance.now() }); ended(r); } };
     c.start();
