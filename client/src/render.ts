@@ -5,7 +5,7 @@ import { GameMap } from "./net/map";
 import { PolyMap, STYLE } from "./net/polymap";
 import { Fx, BG } from "./fx";
 import { Terrain, BIOMES, BIOME_P, wallWobble } from "./terrain";
-import { itemSprite, itemName, ITEM_KEYS } from "./items";
+import { blitItem, itemName, ITEM_KEYS } from "./items";
 import type { ClassicClient, Frame, ShipObj, Self } from "./net/classic";
 import { SETUP, BLOCK_SZ as B, RES, DEBRIS_TYPES, MAX_STATION_FUEL , MAX_VIEW_SIZE } from "./net/proto";
 import { setPref } from "./prefs";
@@ -745,9 +745,10 @@ export class Renderer {
     // items: classic Paint_item — blue triangle (apex down, ITEM_TRIANGLE_SIZE 12) with the red 16×16 item symbol inside
     for (const { o: it, x: ix, y: iy } of ex(f.items, prev?.items, 30)) { const x = X(ix), y = Y(iy), S = 12 * k;
       g.strokeStyle = "#4f6bff"; g.lineWidth = Math.max(1, k); g.beginPath(); g.moveTo(x - S, y - S); g.lineTo(x, y + S); g.lineTo(x + S, y - S); g.closePath(); g.stroke();
-      const dpx = Math.round(16 * k * this.dpr), sp = itemSprite(it.type, "#ff3a27", dpx);
-      if (sp) { const d = this.dpr; g.drawImage(sp, Math.round((x - dpx / d / 2) * d) / d, Math.round((y - S + 2 * k) * d) / d, dpx / d, dpx / d); }
-      else { g.fillStyle = "#ff3a27"; g.font = `bold ${Math.round(10 * k)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("?", x, y - S / 3); }
+      const size = 16 * k, d = this.dpr;
+      if (!blitItem(g, it.type, "#ff3a27", x - size / 2, y - S + 2 * k, size, d)) {
+        g.fillStyle = "#ff3a27"; g.font = `bold ${Math.round(10 * k)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("?", x, y - S / 3);
+      }
       this.fx.light(x, y, 24 * k, "255,80,60", 0.25); }
     for (const { o: ms, x, y } of ex(f.missiles, prev?.missiles, 60)) { const ang = ms.dir * 2 * Math.PI / RES; g.strokeStyle = "#ffe066"; g.beginPath(); g.moveTo(X(x), Y(y));
       g.lineTo(X(x - Math.cos(ang) * ms.len), Y(y - Math.sin(ang) * ms.len)); g.stroke(); }
@@ -1037,7 +1038,7 @@ export class Renderer {
       g.shadowColor = "rgba(0,0,0,0.95)"; g.shadowBlur = 6;
       g.lineWidth = 3; g.strokeStyle = "rgba(0,0,0,0.85)"; g.strokeText(txt, x + 20, y);
       g.fillStyle = "#ffd36b"; g.fillText(txt, x + 20, y); g.shadowBlur = 0;
-      const sp = itemSprite(o.item, "#ffd36b", 16 * this.dpr); if (sp) { const d = this.dpr; g.drawImage(sp, Math.round(x * d) / d, Math.round((y - 8) * d) / d, sp.width / d, sp.height / d); }
+      blitItem(g, o.item, "#ffd36b", x, y - 8, 16, this.dpr);
       g.restore();
     }
   }
@@ -1134,8 +1135,8 @@ export class Renderer {
         const rowH = 20, iy = y + 52, pw = 10 + 16 + 8 + nameW + 12 + 22 + (keyW ? 8 + keyW : 0) + 10;
         this.panel(x, iy, pw, inv.length * rowH + 8);
         g.textBaseline = "middle";
-        inv.forEach(([i, n], r) => { const ry2 = iy + 4 + r * rowH, cyR = ry2 + rowH / 2 + 0.5, sp = itemSprite(i, "#ff6a55", 16 * this.dpr), d = this.dpr;
-          if (sp) g.drawImage(sp, Math.round((x + 10) * d) / d, Math.round((ry2 + 2) * d) / d, sp.width / d, sp.height / d);
+        inv.forEach(([i, n], r) => { const ry2 = iy + 4 + r * rowH, cyR = ry2 + rowH / 2 + 0.5;
+          blitItem(g, i, "#ff6a55", x + 10, ry2 + 2, 16, this.dpr);
           g.font = F.n12; g.textAlign = "left"; g.fillStyle = "rgba(214,236,255,0.82)"; g.fillText(itemName(i), x + 34, cyR);
           const cr = x + pw - 10 - (keyW ? keyW + 8 : 0);
           g.font = F.b12; g.fillStyle = COLORS.text; g.textAlign = "right"; g.fillText(String(n), cr, cyR);

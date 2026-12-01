@@ -76,220 +76,322 @@ export function itemCoverage(i: number, n: number): Uint8Array | null {
   return o;
 }
 
-// ---- HiDPI vector icons (16×16 design space, scaled to the device) ----
-const TAU = Math.PI * 2;
-const ship = (g: CanvasRenderingContext2D, cx: number, cy: number, len: number, half: number, a: number) => {
-  const c = Math.cos(a), s = Math.sin(a), p = (x: number, y: number): [number, number] => [cx + x * c - y * s, cy + x * s + y * c];
-  const n = p(len, 0), r = p(-len * 0.48, half), l = p(-len * 0.48, -half);
-  g.moveTo(n[0], n[1]); g.lineTo(r[0], r[1]); g.lineTo(l[0], l[1]); g.closePath();
-};
-const fillShip = (g: CanvasRenderingContext2D, cx: number, cy: number, len: number, half: number, a: number) => {
-  g.beginPath(); ship(g, cx, cy, len, half, a); g.fill();
-};
-const strokeShip = (g: CanvasRenderingContext2D, cx: number, cy: number, len: number, half: number, a: number, w: number) => {
-  g.beginPath(); ship(g, cx, cy, len, half, a); g.lineWidth = w; g.stroke();
-};
-const rr = (g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) => {
-  g.roundRect(x, y, w, h, r);
-};
-const dots = (g: CanvasRenderingContext2D, pts: [number, number, number][]) => {
-  g.beginPath(); for (const [x, y, r] of pts) { g.moveTo(x + r, y); g.arc(x, y, r, 0, TAU); } g.fill();
-};
+/** Items whose classic 16×16 XBM has a mine oval or a ship silhouette: those parts are traced
+ *  as HiDPI vectors (same composition as the bitmap, stairs smoothed). Everything else is the
+ *  authentic classic pixels, nearest-neighbour, integer-aligned. */
+export const SMOOTH_ITEMS: ReadonlySet<number> = new Set([
+  1,   // Wideangle: outlined ship-V
+  8,   // Mine
+  11,  // Laser: outlined ship-V
+  12,  // Emergency thrust: ship + exhaust
+  13,  // Tractor beam: ship pulling a target (the "transporter, thrust, etc." family)
+  14,  // Autopilot: ship in a circle
+  15,  // Emergency shield: ship in a shield
+]);
 
-/** Draw item `i` in a 16×16 design space (origin top-left). The caller scales the context to the target size. */
+const TAU = Math.PI * 2;
+const at = (m: Uint8Array, x: number, y: number) => x >= 0 && x < 16 && y >= 0 && y < 16 && m[y * 16 + x] !== 0;
+
+/** 8-connected components of a 16×16 mask (diagonal ships stay in one piece). */
+export function maskComponents(m: Uint8Array, eight = true): Uint8Array[] {
+  const seen = new Uint8Array(256), out: Uint8Array[] = [];
+  const nbr: [number, number][] = eight
+    ? [-1, 0, 1].flatMap(dy => [-1, 0, 1].map(dx => [dx, dy] as [number, number])).filter(([dx, dy]) => dx || dy)
+    : [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  for (let i = 0; i < 256; i++) {
+    if (!m[i] || seen[i]) continue;
+    const comp = new Uint8Array(256), q = [i]; seen[i] = 1;
+    while (q.length) {
+      const p = q.pop()!, x = p % 16, y = p >> 4; comp[p] = 1;
+      for (const [dx, dy] of nbr) {
+        const nx = x + dx, ny = y + dy, j = ny * 16 + nx;
+        if (nx >= 0 && nx < 16 && ny >= 0 && ny < 16 && m[j] && !seen[j]) { seen[j] = 1; q.push(j); }
+      }
+    }
+    out.push(comp);
+  }
+  return out;
+}
+
+/** Pixel-corner contours (outer + holes) of a 16×16 mask, winding suitable for even-odd fill. */
+export function maskContours(m: Uint8Array): [number, number][][] {
+  type E = [number, number, number, number];
+  const edges: E[] = [];
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) if (at(m, x, y)) {
+    if (!at(m, x, y - 1)) edges.push([x, y, x + 1, y]);
+    if (!at(m, x + 1, y)) edges.push([x + 1, y, x + 1, y + 1]);
+    if (!at(m, x, y + 1)) edges.push([x + 1, y + 1, x, y + 1]);
+    if (!at(m, x - 1, y)) edges.push([x, y + 1, x, y]);
+  }
+  const key = (x: number, y: number) => x * 17 + y;
+  const from = new Map<number, E[]>();
+  for (const e of edges) { const k = key(e[0], e[1]); const a = from.get(k); a ? a.push(e) : from.set(k, [e]); }
+  const used = new Set<E>(), loops: [number, number][][] = [];
+  const pick = (x: number, y: number, px: number, py: number): E | undefined => {
+    const a = (from.get(key(x, y)) || []).filter(e => !used.has(e));
+    if (!a.length) return;
+    // prefer the leftmost turn (keep holes and outers as simple cycles)
+    const ang = (e: E) => Math.atan2(e[3] - e[1], e[2] - e[0]);
+    const inc = ang([0, 0, x - px, y - py]);
+    a.sort((e1, e2) => {
+      const d = (e: E) => { let t = ang(e) - inc; while (t <= -Math.PI) t += TAU; while (t > Math.PI) t -= TAU; return t; };
+      return d(e2) - d(e1);
+    });
+    return a[0];
+  };
+  for (const e0 of edges) {
+    if (used.has(e0)) continue;
+    const loop: [number, number][] = [[e0[0], e0[1]]];
+    used.add(e0);
+    let x = e0[2], y = e0[3], px = e0[0], py = e0[1];
+    for (let n = 0; n < 1024; n++) {
+      if (x === e0[0] && y === e0[1]) break;
+      loop.push([x, y]);
+      const e = pick(x, y, px, py); if (!e) break;
+      used.add(e); px = x; py = y; x = e[2]; y = e[3];
+    }
+    if (loop.length >= 3) loops.push(loop);
+  }
+  return loops;
+}
+
+/** Replace unit-length 90° stair corners with a straight diagonal, so jaggies become smooth edges
+ *  while long axis-aligned sides and real corners (a 2+ px flat) stay put. */
+export function cutStairs(loop: [number, number][]): [number, number][] {
+  const n = loop.length; if (n < 3) return loop;
+  const out: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const a = loop[(i - 1 + n) % n], b = loop[i], c = loop[(i + 1) % n];
+    const dax = b[0] - a[0], day = b[1] - a[1], dbx = c[0] - b[0], dby = c[1] - b[1];
+    const axis = (dx: number, dy: number) => dx === 0 || dy === 0;
+    const man = (dx: number, dy: number) => Math.abs(dx) + Math.abs(dy);
+    const turn90 = dax * dbx + day * dby === 0 && (dax || day) && (dbx || dby);
+    if (turn90 && axis(dax, day) && axis(dbx, dby) && man(dax, day) === 1 && man(dbx, dby) === 1) continue;
+    out.push(b);
+  }
+  return out.length >= 3 ? out : loop;
+}
+/** One Chaikin pass: lightly rounds corners without collapsing 1-px holes. */
+function chaikin(loop: [number, number][]): [number, number][] {
+  const n = loop.length, out: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const a = loop[i], b = loop[(i + 1) % n];
+    out.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]]);
+    out.push([0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]]);
+  }
+  return out;
+}
+
+
+function loopArea(loop: [number, number][]) {
+  let a = 0;
+  for (let i = 0, n = loop.length; i < n; i++) {
+    const [x0, y0] = loop[i], [x1, y1] = loop[(i + 1) % n]; a += x0 * y1 - x1 * y0;
+  }
+  return a / 2;
+}
+function pathLoops(g: CanvasRenderingContext2D, loops: [number, number][][], mode: "stairs" | "chaikin" | "none" = "stairs") {
+  // the outer silhouette has the largest |area| (a hole can have more vertices)
+  let best = 0;
+  for (const l of loops) { const a = Math.abs(loopArea(l)); if (a > best) best = a; }
+  g.beginPath();
+  for (const raw of loops) {
+    const isOuter = Math.abs(loopArea(raw)) === best && best > 0;
+    const loop = !isOuter || mode === "none" ? raw : mode === "chaikin" ? chaikin(raw) : cutStairs(raw);
+    g.moveTo(loop[0][0], loop[0][1]);
+    for (let i = 1; i < loop.length; i++) g.lineTo(loop[i][0], loop[i][1]);
+    g.closePath();
+  }
+}
+
+function dotsOf(g: CanvasRenderingContext2D, m: Uint8Array) {
+  g.beginPath();
+  for (let i = 0; i < 256; i++) if (m[i]) {
+    const x = (i % 16) + 0.5, y = (i >> 4) + 0.5;
+    g.moveTo(x + 0.55, y); g.arc(x, y, 0.55, 0, TAU);
+  }
+  g.fill();
+}
+
+function componentSize(m: Uint8Array) { let n = 0; for (const v of m) n += v; return n; }
+
+/** Filled pixels 4-adjacent to the exterior (the outer ring of a circle, etc.). */
+function outerRing(m: Uint8Array): { ring: Uint8Array; inner: Uint8Array } {
+  const ext = new Uint8Array(256), q: number[] = [];
+  const pushEmpty = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x > 15 || y > 15) return;
+    const j = y * 16 + x; if (m[j] || ext[j]) return; ext[j] = 1; q.push(j);
+  };
+  for (let i = 0; i < 16; i++) { pushEmpty(i, 0); pushEmpty(i, 15); pushEmpty(0, i); pushEmpty(15, i); }
+  while (q.length) {
+    const p = q.pop()!, x = p % 16, y = p >> 4;
+    pushEmpty(x + 1, y); pushEmpty(x - 1, y); pushEmpty(x, y + 1); pushEmpty(x, y - 1);
+  }
+  const ring = new Uint8Array(256), inner = new Uint8Array(256);
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    const i = y * 16 + x; if (!m[i]) continue;
+    let extN = false;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as [number, number][]) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx > 15 || ny > 15 || ext[ny * 16 + nx]) { extN = true; break; }
+    }
+    (extN ? ring : inner)[i] = 1;
+  }
+  return { ring, inner };
+}
+
+function fillMask(g: CanvasRenderingContext2D, m: Uint8Array) {
+  const loops = maskContours(m);
+  // solid silhouettes: cut stair jaggies into diagonals. Holed shapes (autopilot ship): a light
+  // Chaikin on the outer only — omitting stair vertices collapses the 1-px cockpit/wing slots.
+  pathLoops(g, loops, loops.length === 1 ? "stairs" : "chaikin");
+  g.fill("evenodd");
+}
+
+/** Trace a classic 16×16 mask into smooth filled paths (large shapes) and small circles (1–4 px exhaust/dots). */
+function drawTraced(g: CanvasRenderingContext2D, m: Uint8Array, minShape = 6) {
+  for (const c of maskComponents(m, true)) {
+    if (componentSize(c) < minShape) dotsOf(g, c);
+    else fillMask(g, c);
+  }
+}
+
+function drawMine(g: CanvasRenderingContext2D) {
+  // Classic itemMinePack: a 16×6 disc (rows 5–10, full width in the middle). Bounding ellipse.
+  g.beginPath(); g.ellipse(8, 8, 8, 3, 0, 0, TAU); g.fill();
+}
+
+function drawAutopilot(g: CanvasRenderingContext2D) {
+  const m = itemMask16(14)!;
+  const { ring, inner } = outerRing(m);
+  // Fitted to the classic pixel circle (touches x=0..16, y=0..16).
+  g.beginPath(); g.arc(8, 8, 7.15, 0, TAU); g.lineWidth = 1.25; g.stroke();
+  void ring;
+  fillMask(g, inner);
+}
+
+function drawShield(g: CanvasRenderingContext2D) {
+  // Classic emergency-shield XBM is a sparse octagonal outline + a hollow ship. Stroke the intended
+  // shapes (a heater shield and an outlined dart) so they stay sharp and smooth at 16–20 CSS px.
+  g.lineWidth = 1.15;
+  g.beginPath();
+  g.moveTo(8, 1.2);
+  g.bezierCurveTo(12.4, 1.35, 14.55, 4.1, 14.55, 7.6);
+  g.bezierCurveTo(14.55, 11.0, 12.2, 13.35, 8, 13.85);
+  g.bezierCurveTo(3.8, 13.35, 1.45, 11.0, 1.45, 7.6);
+  g.bezierCurveTo(1.45, 4.1, 3.6, 1.35, 8, 1.2);
+  g.closePath(); g.stroke();
+  g.beginPath();
+  g.moveTo(8, 3.05); g.lineTo(5.15, 10.7); g.lineTo(10.85, 10.7); g.closePath();
+  g.stroke();
+}
+
+
+function largest4(m: Uint8Array): Uint8Array {
+  let best = new Uint8Array(256), nBest = 0;
+  for (const c of maskComponents(m, false)) {
+    const n = componentSize(c); if (n > nBest) { best = new Uint8Array(c); nBest = n; }
+  }
+  return best;
+}
+function leftoverDots(g: CanvasRenderingContext2D, m: Uint8Array, used: Uint8Array) {
+  const rest = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) if (m[i] && !used[i]) rest[i] = 1;
+  dotsOf(g, rest);
+}
+function drawTractor(g: CanvasRenderingContext2D) {
+  const m = itemMask16(13)!;
+  // classic: a hollow box in the top-right, a solid ship lower-left, a dotted beam between
+  g.lineWidth = 1.15;
+  g.beginPath(); g.roundRect(9.2, 0.35, 6.45, 5.25, 0.4); g.stroke();
+  const ship = largest4(m);
+  fillMask(g, ship);
+  const used = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) if (ship[i]) used[i] = 1;
+  // don't also paint the box pixels as dots
+  for (let y = 0; y <= 6; y++) for (let x = 9; x < 16; x++) used[y * 16 + x] = 1;
+  leftoverDots(g, m, used);
+}
+function drawWideangle(g: CanvasRenderingContext2D) {
+  const m = itemMask16(1)!;
+  // ticks: every 4-connected piece except the lower ship-V
+  const comps = maskComponents(m, false);
+  const v = comps.reduce((a, b) => componentSize(b) > componentSize(a) ? b : a);
+  for (const c of comps) if (c !== v) {
+    // exact pixel rectangles, slightly rounded so they don't look harsher than the V
+    let x0 = 16, y0 = 16, x1 = 0, y1 = 0;
+    for (let i = 0; i < 256; i++) if (c[i]) {
+      const x = i % 16, y = i >> 4; if (x < x0) x0 = x; if (y < y0) y0 = y; if (x + 1 > x1) x1 = x + 1; if (y + 1 > y1) y1 = y + 1;
+    }
+    g.beginPath(); g.roundRect(x0 + 0.1, y0 + 0.1, x1 - x0 - 0.2, y1 - y0 - 0.2, 0.35); g.fill();
+  }
+  // outlined ship-V, open at the stern — same pose as the XBM
+  g.lineWidth = 1.15;
+  g.beginPath(); g.moveTo(5.15, 15.6); g.lineTo(8, 9.15); g.lineTo(10.85, 15.6); g.stroke();
+}
+function drawLaser(g: CanvasRenderingContext2D) {
+  // 2-px beam with a 1-px gap, then the same outlined ship-V as wideangle, smaller
+  g.lineWidth = 1.7; g.lineCap = "butt";
+  g.beginPath(); g.moveTo(8, 0.3); g.lineTo(8, 9.85); g.stroke();
+  g.beginPath(); g.moveTo(8, 11.15); g.lineTo(8, 12.0); g.stroke();
+  g.lineWidth = 1.15; g.lineCap = "round";
+  g.beginPath(); g.moveTo(5.4, 15.6); g.lineTo(8, 11.35); g.lineTo(10.6, 15.6); g.stroke();
+}
+
+/** Draw a smoothed classic icon in 16×16 design space, or return false to use the 16×16 bitmap. */
 export function drawItemIcon(g: CanvasRenderingContext2D, i: number, color: string): boolean {
-  const draw = ICONS[i]; if (!draw) return false;
+  if (!SMOOTH_ITEMS.has(i)) return false;
   g.save();
   g.fillStyle = g.strokeStyle = color;
   g.lineCap = "round"; g.lineJoin = "round"; g.miterLimit = 2;
-  draw(g);
+  if (i === 8) drawMine(g);
+  else if (i === 14) drawAutopilot(g);
+  else if (i === 15) drawShield(g);
+  else if (i === 13) drawTractor(g);
+  else if (i === 1) drawWideangle(g);
+  else if (i === 11) drawLaser(g);
+  else {
+    const m = itemMask16(i);
+    if (!m) { g.restore(); return false; }
+    drawTraced(g, m);
+  }
   g.restore();
   return true;
 }
 
-const ICONS: Array<(g: CanvasRenderingContext2D) => void> = [
-  // 0 Fuel: jerrycan with a handle and an E cutout
-  g => {
-    // handle first (a clear arch above the can), then the body with an E cutout
-    g.lineWidth = 1.35;
-    g.beginPath(); g.moveTo(8.3, 4.4); g.bezierCurveTo(8.3, 0.45, 14.55, 0.45, 14.55, 4.4); g.stroke();
-    g.beginPath();
-    rr(g, 1.2, 4.15, 13.3, 11.15, 1.45);
-    g.moveTo(5.2, 6.7); g.lineTo(5.2, 13.5); g.lineTo(11.7, 13.5); g.lineTo(11.7, 11.7);
-    g.lineTo(7.15, 11.7); g.lineTo(7.15, 10.85); g.lineTo(11.25, 10.85); g.lineTo(11.25, 9.15);
-    g.lineTo(7.15, 9.15); g.lineTo(7.15, 8.3); g.lineTo(11.7, 8.3); g.lineTo(11.7, 6.7); g.closePath();
-    g.fill("evenodd");
-  },
-  // 1 Wideangle: ship pointing up, plus side and forward shot ticks
-  g => {
-    strokeShip(g, 8, 11.1, 4.6, 3.3, -Math.PI / 2, 1.15);
-    g.lineWidth = 1.25;
-    g.beginPath(); g.moveTo(8, 0.6); g.lineTo(8, 2.6); g.moveTo(2.4, 1.2); g.lineTo(2.4, 3.5); g.moveTo(13.6, 1.2); g.lineTo(13.6, 3.5); g.stroke();
-    g.beginPath(); g.moveTo(4.2, 5.3); g.lineTo(4.2, 7.2); g.moveTo(11.8, 5.3); g.lineTo(11.8, 7.2); g.stroke();
-  },
-  // 2 Rearshot: rear of a ship and a dashed shot behind it
-  g => {
-    g.lineWidth = 1.2;
-    g.beginPath(); g.moveTo(2.6, 0.6); g.lineTo(2.6, 3.2); g.lineTo(1.6, 5.15); g.lineTo(14.4, 5.15); g.lineTo(13.4, 3.2); g.lineTo(13.4, 0.6); g.stroke();
-    g.beginPath(); g.setLineDash([1.7, 1.35]); g.moveTo(8, 6.3); g.lineTo(8, 15.3); g.stroke(); g.setLineDash([]);
-  },
-  // 3 Afterburner: same rear + a smooth exhaust flame
-  g => {
-    g.lineWidth = 1.2;
-    g.beginPath(); g.moveTo(2.6, 0.6); g.lineTo(2.6, 3.2); g.lineTo(1.6, 5.15); g.lineTo(14.4, 5.15); g.lineTo(13.4, 3.2); g.lineTo(13.4, 0.6); g.stroke();
-    g.beginPath();
-    g.moveTo(7.15, 5.4); g.bezierCurveTo(5.2, 8.6, 3.2, 11.2, 2.2, 14.8);
-    g.bezierCurveTo(5.6, 13.2, 7.0, 11.4, 7.6, 9.2);
-    g.bezierCurveTo(8.5, 11.6, 10.2, 13.6, 13.6, 15.0);
-    g.bezierCurveTo(11.4, 11.0, 10.2, 8.2, 8.85, 5.4); g.closePath(); g.fill();
-  },
-  // 4 Cloaking: a dashed (cloaked) ship silhouette
-  g => {
-    g.setLineDash([1.7, 1.25]); g.lineWidth = 1.2;
-    strokeShip(g, 8.2, 8.2, 6.4, 4.6, -0.55, 1.2);
-    g.setLineDash([]);
-  },
-  // 5 Sensor: magnifying glass
-  g => {
-    g.lineWidth = 1.35;
-    g.beginPath(); g.arc(5.15, 5.15, 4.05, 0, TAU); g.stroke();
-    g.beginPath(); g.moveTo(8.15, 8.15); g.lineTo(14.6, 14.6); g.lineWidth = 1.8; g.stroke();
-  },
-  // 6 Transporter: articulated diagonal beam
-  g => {
-    g.lineWidth = 1.45; g.lineCap = "round";
-    g.beginPath(); g.moveTo(14.3, 1.0); g.lineTo(10.2, 2.4); g.lineTo(8.6, 5.6); g.lineTo(5.5, 7.4); g.lineTo(4.2, 10.6); g.lineTo(1.4, 14.5); g.stroke();
-    g.lineWidth = 1.15;
-    g.beginPath(); g.moveTo(14.5, 0.7); g.lineTo(11.6, 0.7); g.moveTo(14.5, 0.7); g.lineTo(14.5, 3.5);
-    g.moveTo(1.2, 14.6); g.lineTo(6.8, 14.6); g.stroke();
-  },
-  // 7 Tank: two canisters with caps and a connecting base
-  g => {
-    g.beginPath();
-    rr(g, 2.2, 2.4, 5.0, 10.4, 1.6);
-    rr(g, 8.3, 2.4, 5.0, 10.4, 1.6);
-    rr(g, 1.3, 11.6, 13.4, 3.2, 1.1);
-    g.fill();
-    g.beginPath(); rr(g, 3.7, 0.7, 2.0, 2.4, 0.6); rr(g, 9.8, 0.7, 2.0, 2.4, 0.6); g.fill();
-  },
-  // 8 Mine: a smooth oval (the classic 16×6 disc, without the pixel staircase)
-  g => { g.beginPath(); g.ellipse(8, 8, 7.85, 3.05, 0, 0, TAU); g.fill(); },
-  // 9 Missile: nose, body, fins, exhaust
-  g => {
-    g.beginPath();
-    g.moveTo(8, 0.4); g.quadraticCurveTo(10.3, 3.2, 10.15, 6.2);
-    g.lineTo(10.15, 11.0); g.lineTo(13.6, 13.7); g.lineTo(10.15, 13.1);
-    g.lineTo(10.15, 14.3); g.lineTo(8, 15.6); g.lineTo(5.85, 14.3);
-    g.lineTo(5.85, 13.1); g.lineTo(2.4, 13.7); g.lineTo(5.85, 11.0);
-    g.lineTo(5.85, 6.2); g.quadraticCurveTo(5.7, 3.2, 8, 0.4); g.closePath(); g.fill();
-  },
-  // 10 ECM: concentric radar rings + centre
-  g => {
-    g.lineWidth = 1.2;
-    g.beginPath(); g.arc(8, 8, 7.05, 0, TAU); g.stroke();
-    g.beginPath(); g.arc(8, 8, 4.15, 0, TAU); g.stroke();
-    g.beginPath(); g.arc(8, 8, 1.25, 0, TAU); g.fill();
-  },
-  // 11 Laser: vertical beam with a gap, emitter below
-  g => {
-    g.lineWidth = 1.35;
-    g.beginPath(); g.moveTo(8, 0.4); g.lineTo(8, 9.2); g.stroke();
-    g.beginPath(); g.arc(8, 11.05, 0.7, 0, TAU); g.fill();
-    strokeShip(g, 8, 13.35, 2.5, 2.15, -Math.PI / 2, 1.1);
-  },
-  // 12 Emergency thrust: dart pointing NE with a dotted exhaust trail
-  g => {
-    fillShip(g, 11.1, 4.9, 4.7, 2.55, -0.62);
-    dots(g, [[8.2, 7.6, 0.7], [6.5, 8.9, 0.65], [4.7, 10.3, 0.6], [3.0, 11.7, 0.55], [1.6, 13.2, 0.5], [7.6, 9.8, 0.45], [5.4, 11.6, 0.45], [2.6, 9.6, 0.4]]);
-  },
-  // 13 Tractor beam: ship pulling a target
-  g => {
-    g.beginPath(); rr(g, 9.3, 0.5, 6.2, 5.3, 0.7); rr(g, 10.45, 1.55, 3.9, 3.2, 0.4); g.fill("evenodd");
-    fillShip(g, 5.1, 11.3, 5.2, 3.2, -0.7);
-    g.lineWidth = 1.15; g.setLineDash([1.5, 1.2]);
-    g.beginPath(); g.moveTo(7.6, 8.6); g.lineTo(10.8, 5.4); g.stroke(); g.setLineDash([]);
-  },
-  // 14 Autopilot: ship inside a circle
-  g => {
-    g.lineWidth = 1.25; g.beginPath(); g.arc(8, 8, 7.15, 0, TAU); g.stroke();
-    fillShip(g, 8, 8.35, 5.5, 3.55, -Math.PI / 2);
-  },
-  // 15 Emergency shield: kite shield with an outlined ship
-  g => {
-    g.beginPath();
-    g.moveTo(8, 1.0); g.bezierCurveTo(12.8, 1.3, 14.6, 4.2, 14.6, 7.6);
-    g.quadraticCurveTo(14.5, 12.4, 8, 15.15); g.quadraticCurveTo(1.5, 12.4, 1.4, 7.6);
-    g.bezierCurveTo(1.4, 4.2, 3.2, 1.3, 8, 1.0); g.closePath();
-    g.lineWidth = 1.2; g.stroke();
-    strokeShip(g, 8, 8.3, 4.2, 3.05, -Math.PI / 2, 1.1);
-  },
-  // 16 Deflector: downward force chevron with sparkles
-  g => {
-    g.beginPath();
-    g.moveTo(8, 14.5); g.lineTo(2.2, 7.4); g.lineTo(5.5, 7.4); g.lineTo(5.5, 3.2);
-    g.lineTo(10.5, 3.2); g.lineTo(10.5, 7.4); g.lineTo(13.8, 7.4); g.closePath(); g.fill();
-    const spark = (x: number, y: number, s: number) => {
-      g.beginPath(); g.moveTo(x, y - s); g.lineTo(x, y + s); g.moveTo(x - s, y); g.lineTo(x + s, y); g.stroke();
-    };
-    g.lineWidth = 1.05; spark(8, 0.85, 1.15); spark(2.3, 2.5, 1.0); spark(13.7, 2.5, 1.0); spark(2.0, 13.5, 1.0); spark(14.0, 13.5, 1.0);
-  },
-  // 17 Hyperjump: inward arrows with a vertical spark
-  g => {
-    const arrow = (tipX: number, dir: number) => {
-      g.beginPath();
-      g.moveTo(tipX, 8);
-      g.lineTo(tipX - dir * 5.6, 4.15); g.lineTo(tipX - dir * 5.6, 6.15);
-      g.lineTo(tipX - dir * 7.4, 6.15); g.lineTo(tipX - dir * 7.4, 9.85);
-      g.lineTo(tipX - dir * 5.6, 9.85); g.lineTo(tipX - dir * 5.6, 11.85);
-      g.closePath(); g.fill();
-    };
-    arrow(6.35, 1); arrow(9.65, -1);
-    g.lineWidth = 1.15;
-    g.beginPath(); g.moveTo(8, 0.5); g.lineTo(8, 4.6); g.moveTo(8, 11.4); g.lineTo(8, 15.3); g.stroke();
-    g.beginPath(); g.moveTo(8, 4.2); g.lineTo(10.3, 2.3); g.moveTo(8, 4.2); g.lineTo(5.7, 2.3);
-    g.moveTo(8, 11.8); g.lineTo(10.3, 13.7); g.moveTo(8, 11.8); g.lineTo(5.7, 13.7); g.stroke();
-  },
-  // 18 Phasing: a fading ship dissolving into a trail of dots
-  g => {
-    g.globalAlpha = 0.4; fillShip(g, 6.6, 3.6, 2.6, 1.7, 0.7); g.globalAlpha = 1;
-    const trail: [number, number, number][] = [];
-    for (let i = 0; i < 14; i++) {
-      const t = i / 13, x = 3.2 + t * 11.0, y = 1.2 + t * 13.2, r = 0.35 + t * 0.45;
-      trail.push([x, y, r]);
-      if (i % 3 === 1) trail.push([x - 1.15, y + 0.7, r * 0.7]);
-      if (i % 3 === 2) trail.push([x + 1.05, y - 0.55, r * 0.65]);
-    }
-    dots(g, trail);
-  },
-  // 19 Mirror: oval glass with a shine
-  g => {
-    g.lineWidth = 1.25; g.beginPath(); g.ellipse(8, 8, 5.2, 6.15, 0, 0, TAU); g.stroke();
-    g.lineWidth = 1.2;
-    g.beginPath(); g.ellipse(8, 8, 2.4, 3.0, -0.35, -2.3, -0.5); g.stroke();
-  },
-  // 20 Armor: smooth heater shield with a boss and a decorated base
-  g => {
-    g.beginPath();
-    g.moveTo(8, 1.1); g.bezierCurveTo(10.8, 1.4, 13.5, 4.0, 13.5, 8.0);
-    g.lineTo(13.3, 11.6);
-    for (const [x, y] of [[11.5, 13.55], [9.75, 14.35], [8, 14.65], [6.25, 14.35], [4.5, 13.55]] as [number, number][]) {
-      g.quadraticCurveTo(x + 0.9, 12.35, x, y);
-    }
-    g.lineTo(2.7, 11.6); g.lineTo(2.5, 8.0);
-    g.bezierCurveTo(2.5, 4.0, 5.2, 1.4, 8, 1.1); g.closePath(); g.fill();
-  },
-];
-
 const cache = new Map<string, HTMLCanvasElement>();
-/** a crisp vector sprite of item `i` in `color` ("#rrggbb"), `px` device pixels square (cached). Draw it at CSS size
- *  (px / devicePixelRatio) so one canvas pixel is one device pixel — no browser resampling. */
+/** Sprite of item `i` in `color` ("#rrggbb"), `px` device pixels square (cached). Bitmap icons are the authentic
+ *  16×16 XBM, nearest-neighbour (no smoothing). Mine / ship icons are HiDPI vector traces of those same XBMs.
+ *  Draw at CSS size (px / devicePixelRatio) on an integer device-pixel, with imageSmoothingEnabled = false. */
 export function itemSprite(i: number, color: string, px = 16): HTMLCanvasElement | null {
-  if (i < 0 || i >= ICONS.length) return null;
+  if (i < 0 || i >= NUM_ITEMS) return null;
   px = Math.max(8, Math.min(256, Math.round(px)));
-  const key = `v|${i}|${color}|${px}`; let c = cache.get(key); if (c) return c;
+  const key = `${SMOOTH_ITEMS.has(i) ? "s" : "b"}|${i}|${color}|${px}`;
+  let c = cache.get(key); if (c) return c;
   c = document.createElement("canvas"); c.width = c.height = px; const g = c.getContext("2d")!;
-  g.scale(px / 16, px / 16);
-  if (!drawItemIcon(g, i, color)) return null;
+  g.imageSmoothingEnabled = false;
+  if (SMOOTH_ITEMS.has(i)) {
+    g.scale(px / 16, px / 16);
+    if (!drawItemIcon(g, i, color)) return null;
+  } else {
+    const m = itemMask16(i); if (!m) return null;
+    const img = g.createImageData(px, px);
+    const r = parseInt(color.slice(1, 3), 16), gr = parseInt(color.slice(3, 5), 16), b = parseInt(color.slice(5, 7), 16);
+    for (let y = 0; y < px; y++) for (let x = 0; x < px; x++) {
+      const src = m[Math.min(15, Math.floor(y * 16 / px)) * 16 + Math.min(15, Math.floor(x * 16 / px))];
+      if (!src) continue;
+      const j = (y * px + x) * 4; img.data[j] = r; img.data[j + 1] = gr; img.data[j + 2] = b; img.data[j + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+  }
   if (cache.size > 400) cache.clear();
   cache.set(key, c); return c;
+}
+
+/** Blit item `i` at CSS top-left (`x`,`y`) and CSS size `size`, snapped to device pixels, unsmoothed. */
+export function blitItem(g: CanvasRenderingContext2D, i: number, color: string, x: number, y: number, size: number, dpr: number): boolean {
+  const sp = itemSprite(i, color, Math.max(1, Math.round(size * dpr))); if (!sp) return false;
+  const prev = g.imageSmoothingEnabled; g.imageSmoothingEnabled = false;
+  g.drawImage(sp, Math.round(x * dpr) / dpr, Math.round(y * dpr) / dpr, sp.width / dpr, sp.height / dpr);
+  g.imageSmoothingEnabled = prev; return true;
 }

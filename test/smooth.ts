@@ -1,7 +1,7 @@
 // Render clock (loops-driven playout, bounded extrapolation), turn prediction, robot tags, nav lights, item glyphs.
 import test from "node:test"; import assert from "node:assert/strict";
 import { PlayoutClock, TurnPredictor, softcap, lerpDir, EXTRAP_MAX } from "../client/src/clock";
-import { scale2x, itemMask16, itemMask64, itemCoverage, drawItemIcon, NUM_ITEMS } from "../client/src/items";
+import { scale2x, itemMask16, itemMask64, itemCoverage, drawItemIcon, cutStairs, maskContours, maskComponents, SMOOTH_ITEMS, NUM_ITEMS } from "../client/src/items";
 import { wrapDelta } from "../client/src/util";
 
 /** deterministic jittery arrivals: server ticks every `ms`, one-way delay base + jitter (seeded) */
@@ -183,7 +183,10 @@ test("item glyphs: Scale2x keeps every block, smooths diagonals; HiDPI coverage 
   }
 });
 
-test("item icons: every classic item has a vector drawer; mine is an ellipse; ships are paths", () => {
+test("item icons: mine and ship silhouettes are smoothed vectors; the rest stay classic bitmaps", () => {
+  // only the icons that have a mine oval or a ship are traced; Fuel, Transporter, etc. stay 16×16 XBM
+  for (const i of [8, 12, 13, 14, 15, 1, 11]) assert.ok(SMOOTH_ITEMS.has(i), `item ${i} is smoothed`);
+  for (const i of [0, 2, 3, 4, 5, 6, 7, 9, 10, 16, 17, 18, 19, 20]) assert.ok(!SMOOTH_ITEMS.has(i), `item ${i} stays the classic bitmap`);
   const ops: string[] = [];
   const rec = (name: string) => (..._a: unknown[]) => { ops.push(name); };
   const g = {
@@ -206,15 +209,26 @@ test("item icons: every classic item has a vector drawer; mine is an ellipse; sh
   } as unknown as CanvasRenderingContext2D;
   for (let i = 0; i < NUM_ITEMS; i++) {
     ops.length = 0;
-    assert.equal(drawItemIcon(g, i, "#ff3a27"), true, `item ${i} has a vector icon`);
-    assert.ok(ops.includes("fill") || ops.includes("stroke"), `item ${i} paints`);
+    assert.equal(drawItemIcon(g, i, "#ff3a27"), SMOOTH_ITEMS.has(i), `drawItemIcon(${i})`);
+    if (SMOOTH_ITEMS.has(i)) assert.ok(ops.includes("fill") || ops.includes("stroke"), `item ${i} paints`);
   }
   ops.length = 0; drawItemIcon(g, 8, "#fff");
-  assert.ok(ops.includes("ellipse"), "mine is a smooth oval");
+  assert.ok(ops.includes("ellipse"), "mine is a smooth oval of the classic 16×6 proportions");
   for (const i of [12, 14, 15]) {
     ops.length = 0; drawItemIcon(g, i, "#fff");
-    assert.ok(ops.includes("moveTo") && ops.includes("lineTo") && ops.includes("closePath"), `item ${i} draws a ship path`);
+    assert.ok(ops.includes("moveTo") && ops.includes("lineTo"), `item ${i} draws a ship path`);
   }
+  // a closed rectangle's long sides stay; a closed 1-pixel staircase loses its jaggies
+  const rect: [number, number][] = [[0, 0], [4, 0], [4, 2], [0, 2]];
+  assert.deepEqual(cutStairs(rect), rect);
+  const stair: [number, number][] = [[0, 0], [1, 0], [1, 1], [2, 1], [2, 2], [0, 2]];
+  const cut = cutStairs(stair);
+  assert.ok(cut.length < stair.length, "unit stairs are removed");
+  assert.ok(cut.some(p => p[0] === 0 && p[1] === 0) && cut.some(p => p[0] === 0 && p[1] === 2));
+  const ship = itemMask16(12)!;
+  const big = maskComponents(ship, true).sort((a, b) => b.reduce((s, v) => s + v, 0) - a.reduce((s, v) => s + v, 0))[0];
+  assert.ok(big.reduce((s, v) => s + v, 0) >= 20, "emergency thrust ship is one 8-connected piece");
+  assert.ok(maskContours(big).some(l => cutStairs(l).length >= 3));
   assert.equal(drawItemIcon(g, 99, "#fff"), false);
 });
 

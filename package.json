@@ -1,6 +1,6 @@
 {
   "name": "xpilot-native-web",
-  "version": "0.5.8",
+  "version": "0.5.9",
   "private": true,
   "type": "module",
   "description": "Native browser XPilot client (TypeScript + Canvas2D) and WebSocket-to-UDP gateway speaking the real Classic 4.5.5 protocol",
