@@ -49,8 +49,9 @@ export const STARTER: [string, string][] = [["Shift", "thrust"], ["A S", "turn"]
 const esc = (t: string) => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" } as Record<string, string>)[c]);
 /** "A / ←" → <kbd>A</kbd><i>/</i><kbd>←</kbd>; "Shift −" → two keycaps (a chord); "T · O" → keycaps with a dot between. */
 export function keycaps(keys: string): string {
-  return keys.split(/(\s+[\/·]\s+)/).map(part => {
-    const sep = part.trim(); if (sep === "/" || sep === "·") return `<i class="ksep">${sep === "/" ? "or" : "·"}</i>`;
+  // capturing split: odd parts are " / " or " · " separators; a lone "/" (laser) is a keycap, not "or"
+  return keys.split(/(\s+[\/·]\s+)/).map((part, i) => {
+    if (i % 2 === 1) return `<i class="ksep">${part.trim() === "/" ? "or" : "·"}</i>`;
     return part.split(/\s+/).filter(Boolean).map(k => `<kbd>${esc(k)}</kbd>`).join("");
   }).join("");
 }

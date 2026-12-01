@@ -16,7 +16,7 @@ import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/ut
 import { PKT } from "../client/src/net/proto";
 import { TileCache } from "../client/src/tiles";
 import { ballTethers } from "../client/src/render";
-import { BINDINGS, HELP, helpHTML, tuneKey } from "../client/src/input";
+import { BINDINGS, HELP, helpHTML, keycaps, tuneKey } from "../client/src/input";
 import { KEY } from "../client/src/net/proto";
 import "./infinity";
 
@@ -695,6 +695,10 @@ test("HELP lists both power directions and helpHTML is a sectioned two-column ov
   assert.match(html, /<kbd>Shift<\/kbd><kbd>=<\/kbd>/);
   assert.match(html, /<kbd>Ctrl<\/kbd><kbd>=<\/kbd>/);
   assert.equal((html.match(/<section>/g) || []).length, 4);
+  assert.match(keycaps("/"), /<kbd>\/<\/kbd>/);
+  assert.doesNotMatch(keycaps("/"), />or</);
+  assert.match(keycaps("0 / 9 / 8"), /ksep">or<\/i>/);
+  assert.match(helpHTML(), /<kbd>\/<\/kbd>/);
 });
 
 import "./smooth";
