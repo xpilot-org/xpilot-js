@@ -130,6 +130,8 @@ function decorate(art: ChunkArt, b: Biome, px: number, py: number, qx: number, q
   const at = (s: number, d: number): [number, number] => { s = Math.max(2.5, Math.min(len - 2.5, s)); d = Math.min(D, d);
     const x = px + tx * s + nx * d, y = py + ty * s + ny * d; if (!WARP) return [x, y]; const w = WARP(x, y); return [x + w[0], y + w[1]]; };
   const F = art.fill[b], S = art.stroke[b], G = art.glow[b], F2 = art.fill2[b], S2 = art.stroke2[b];
+  // jungle growth sprouts OUT of the wall: "height" h maps from ~1 px inside the crust to up to ~6 px out into open space
+  const up = (s: number, h: number): [number, number] => at(s, 1.2 - h * 1.15);
   const dot = (P: Path2D, c: [number, number], r: number) => { P.moveTo(c[0] + r, c[1]); P.arc(c[0], c[1], r, 0, 7); };
   const poly = (P: Path2D, pts: [number, number][], close = true) => { P.moveTo(...pts[0]); for (let i = 1; i < pts.length; i++) P.lineTo(...pts[i]); if (close) P.closePath(); };
   const mood = R();                       // per-segment character: sparse (bare rock) … dense (overgrown)
@@ -142,11 +144,11 @@ function decorate(art: ChunkArt, b: Biome, px: number, py: number, qx: number, q
   }
   if (b === 4) {   // plush moss mat hugging the whole crust: an undulating band (dark) with lighter cushion tops
     const n = Math.max(2, Math.round(len / 4)); const top: [number, number][] = [];
-    for (let k = 0; k <= n; k++) top.push(at(len * k / n, 1.1 + 1.6 * R() * (k % 2 ? 1 : 0.6)));
-    F.moveTo(...at(0, 0.15)); F.lineTo(...top[0]);
-    for (let k = 1; k <= n; k++) { const a0 = top[k - 1], a1 = top[k]; F.quadraticCurveTo(a0[0] + (a1[0] - a0[0]) * 0.5 + nx * 0.9, a0[1] + (a1[1] - a0[1]) * 0.5 + ny * 0.9, a1[0], a1[1]); }
-    F.lineTo(...at(len, 0.15)); F.closePath();
-    for (let k = 0; k < n; k++) if (R() < 0.7) { const c = at(len * (k + 0.5) / n + (R() - 0.5) * 2, 1.2 + R() * 1.2), rr = 0.7 + R() * 0.8;
+    for (let k = 0; k <= n; k++) top.push(up(len * k / n, 1.1 + 1.6 * R() * (k % 2 ? 1 : 0.6)));
+    F.moveTo(...up(0, 0.15)); F.lineTo(...top[0]);
+    for (let k = 1; k <= n; k++) { const a0 = top[k - 1], a1 = top[k]; F.quadraticCurveTo(a0[0] + (a1[0] - a0[0]) * 0.5 - nx * 0.9, a0[1] + (a1[1] - a0[1]) * 0.5 - ny * 0.9, a1[0], a1[1]); }
+    F.lineTo(...up(len, 0.15)); F.closePath();
+    for (let k = 0; k < n; k++) if (R() < 0.7) { const c = up(len * (k + 0.5) / n + (R() - 0.5) * 2, 1.2 + R() * 1.2), rr = 0.7 + R() * 0.8;
       F2.moveTo(c[0] + rr * 1.5, c[1]); F2.ellipse(c[0], c[1], rr * 1.5, rr, Math.atan2(ty, tx), 0, 7); }
   }
   let s = 1.5 + R() * 6 * gapK;
@@ -182,21 +184,21 @@ function decorate(art: ChunkArt, b: Biome, px: number, py: number, qx: number, q
         const n = 5 + Math.floor(R() * 7), w = 3 + R() * 5, tall = 3 + R() * 3.5, lean = (R() - 0.5) * 1.6;
         for (let k = 0; k < n; k++) { const f = n > 1 ? k / (n - 1) - 0.5 : 0, o = s + f * w + (R() - 0.5) * 0.8;
           const hh = tall * (0.5 + 0.5 * (1 - Math.abs(f) * 1.4) + R() * 0.25), bend = lean * hh * 0.45 + f * 2.2;
-          const b0 = at(o, 0.6), m1 = at(o + bend * 0.35, hh * 0.55), tip = at(o + bend, hh), mid = at(o + bend * 0.62, hh * 0.68);
-          S.moveTo(...b0); S.quadraticCurveTo(...m1, ...tip); S2.moveTo(...mid); S2.quadraticCurveTo(...at(o + bend * 0.82, hh * 0.86), ...tip); }
-        if (R() < 0.25) dot(G, at(s + (R() - 0.5) * w, tall * 0.9), 0.55);   // a seed head / spore catching the light
+          const b0 = up(o, 0.6), m1 = up(o + bend * 0.35, hh * 0.55), tip = up(o + bend, hh), mid = up(o + bend * 0.62, hh * 0.68);
+          S.moveTo(...b0); S.quadraticCurveTo(...m1, ...tip); S2.moveTo(...mid); S2.quadraticCurveTo(...up(o + bend * 0.82, hh * 0.86), ...tip); }
+        if (R() < 0.25) dot(G, up(s + (R() - 0.5) * w, tall * 0.9), 0.55);   // a seed head / spore catching the light
       } else if (r < 0.75) {            // hanging vine tuft: 2–3 thin strands with small paired leaves
         const n = 2 + Math.floor(R() * 2);
         for (let k = 0; k < n; k++) { const o = s + (k - (n - 1) / 2) * 1.8, L2 = 3.5 + R() * 3, sw = (R() - 0.5) * 3;
-          S.moveTo(...at(o, 0.6)); S.bezierCurveTo(...at(o + sw, L2 * 0.4), ...at(o - sw, L2 * 0.75), ...at(o + sw * 0.5, L2));
-          for (let q = 1; q <= 2; q++) { const t = q / 3, c = at(o + sw * 0.3 * (q % 2 ? 1 : -1), L2 * t), lr = 0.55 + R() * 0.25;
+          S.moveTo(...up(o, 0.6)); S.bezierCurveTo(...up(o + sw, L2 * 0.4), ...up(o - sw, L2 * 0.75), ...up(o + sw * 0.5, L2));
+          for (let q = 1; q <= 2; q++) { const t = q / 3, c = up(o + sw * 0.3 * (q % 2 ? 1 : -1), L2 * t), lr = 0.55 + R() * 0.25;
             F2.moveTo(c[0] + lr, c[1]); F2.ellipse(c[0], c[1], lr, lr * 0.55, R() * 3, 0, 7); } }
       } else if (r < 0.88) {            // small fern: spine with tapering paired fronds, lit tips
-        const hh = 4 + R() * 2.5, lean = (R() - 0.5) * 3; S.moveTo(...at(s, 0.6)); S.quadraticCurveTo(...at(s + lean * 0.3, hh * 0.6), ...at(s + lean, hh));
+        const hh = 4 + R() * 2.5, lean = (R() - 0.5) * 3; S.moveTo(...up(s, 0.6)); S.quadraticCurveTo(...up(s + lean * 0.3, hh * 0.6), ...up(s + lean, hh));
         for (let k = 1; k <= 4; k++) { const t = k / 5, px2 = s + lean * t * t, py2 = hh * t, fl = 2 * (1 - t) + 0.5;
-          (k > 2 ? S2 : S).moveTo(...at(px2, py2)); (k > 2 ? S2 : S).lineTo(...at(px2 - fl, py2 + 0.9)); (k > 2 ? S2 : S).moveTo(...at(px2, py2)); (k > 2 ? S2 : S).lineTo(...at(px2 + fl, py2 + 0.9)); }
+          (k > 2 ? S2 : S).moveTo(...up(px2, py2)); (k > 2 ? S2 : S).lineTo(...up(px2 - fl, py2 + 0.9)); (k > 2 ? S2 : S).moveTo(...up(px2, py2)); (k > 2 ? S2 : S).lineTo(...up(px2 + fl, py2 + 0.9)); }
       } else {                          // spores / tiny blossoms nestled in the moss
-        for (let k = 0; k < 2 + R() * 3; k++) dot(G, at(s + (R() - 0.5) * 5, 1 + R() * 3.5), 0.45 + R() * 0.45);
+        for (let k = 0; k < 2 + R() * 3; k++) dot(G, up(s + (R() - 0.5) * 5, 1 + R() * 3.5), 0.45 + R() * 0.45);
       }
     } else if (b === 5) { // amethyst: crystal spire clusters (a tall central spire on set pieces), single shards between
       const n = big ? 3 + Math.floor(R() * 3) : 1 + Math.floor(R() * 2);
