@@ -18,7 +18,7 @@ export class Fx {
   neon = false; scenery = false;
   lights: Light[] = [];
   private glow: HTMLCanvasElement | null = null; private glowG: CanvasRenderingContext2D | null = null;
-  private seed = -1; private stars: HTMLCanvasElement[] = [];
+  private seed = -1; private stars: HTMLCanvasElement[] = []; private dustPat: CanvasPattern | null = null;
   private pats: (CanvasPattern | null)[] = []; private nebPat: CanvasPattern | null = null; private wallPat: CanvasPattern | null = null;
 
   light(x: number, y: number, r: number, rgb: string, a: number) { if (this.neon && this.lights.length < 120) this.lights.push([x, y, r, rgb, a]); }
@@ -37,6 +37,11 @@ export class Fx {
       }
       return c;
     });
+    // space dust in the ship's own plane (world-locked 1:1): crisp sparse specks that make speed and drift readable
+    { const S = 512, d = mk(S, S), q = d.getContext("2d")!;
+      for (let i = 0; i < 64; i++) { const x = R() * S, y = R() * S, big = R() < 0.18, r = big ? 1.1 + R() * 0.5 : 0.6 + R() * 0.4, a = big ? 0.75 : 0.42 + R() * 0.3;
+        for (const [ox, oy] of [[0, 0], [S, 0], [-S, 0], [0, S], [0, -S]]) { q.fillStyle = R() < 0.25 ? `rgba(170,215,255,${a})` : `rgba(230,238,255,${a})`; q.beginPath(); q.arc(x + ox, y + oy, r, 0, 7); q.fill(); } }
+      this.dustPat = g.createPattern(d, "repeat"); }
     // nebula: a handful of very soft colour clouds on a 1024 tile (drawn at low alpha, barely-there wisps)
     const N = 1024, c = mk(N, N), s = c.getContext("2d")!, hues = [[60, 120, 255], [150, 70, 220], [30, 200, 210], [220, 80, 140]];
     const base = Math.floor(R() * hues.length);
@@ -58,7 +63,7 @@ export class Fx {
   // parallax runs on an UNWRAPPED camera: each frame adds the shortest-wrap step, so crossing a map seam (camX 5949 → 1)
   // is seamless (camX·parallax mod tile would otherwise jump, the tile never divides the map width × parallax)
   private ux = 0; private uy = 0; private lastX = NaN; private lastY = NaN;
-  background(g: CanvasRenderingContext2D, dpr: number, name: string, camX0: number, camY0: number, W: number, H: number, MW = 0, MH = 0) {
+  background(g: CanvasRenderingContext2D, dpr: number, name: string, camX0: number, camY0: number, W: number, H: number, MW = 0, MH = 0, k = 1) {
     if (!this.scenery) return;
     this.build(g, name);
     let dx = camX0 - this.lastX, dy = camY0 - this.lastY;
@@ -73,7 +78,14 @@ export class Fx {
       g.fillRect(-ox - tile, -oy - tile, W + 2 * tile, H + 2 * tile);
     };
     draw(this.nebPat, 0.05, 1024, 0.55);
-    draw(this.pats[0], 0.08, 512, 1); draw(this.pats[1], 0.18, 512, 1); draw(this.pats[2], 0.32, 512, 1);
+    // distant stars: only the far, faint layers still drift slowly (depth); the near field is the world-locked dust below
+    draw(this.pats[0], 0.06, 512, 0.8); draw(this.pats[1], 0.12, 512, 0.55);
+    if (this.dustPat) {   // 1:1 with the world (same plane as the ships); the tile is stretched so a whole number spans a wrap map
+      const tx = MW ? MW / Math.max(1, Math.round(MW / 512)) : 512, ty = MH ? MH / Math.max(1, Math.round(MH / 512)) : 512;
+      // world (wx, wy) → screen (W/2 + (wx − cam)·k, H/2 − (wy − cam)·k); pattern pixel (u, v) = world (u·tx/512, −v·ty/512)
+      this.dustPat.setTransform(new DOMMatrix([dpr * k * tx / 512, 0, 0, dpr * k * ty / 512, dpr * (W / 2 - camX0 * k), dpr * (H / 2 + camY0 * k)]));
+      g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.fillStyle = this.dustPat; g.fillRect(0, 0, W * dpr, H * dpr);
+    }
     g.globalAlpha = 1; g.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
   /** pattern for wall interiors, anchored to the world (pass the screen position of world (0,0) and the scale) */

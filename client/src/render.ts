@@ -320,7 +320,7 @@ export class Renderer {
     const wdy = (d: number) => wrap ? d - MH * Math.round(d / MH) : d;
     const X = (wx: number) => cx + wdx(wx - camX) * k, Y = (wy: number) => cy - wdy(wy - camY) * k;
 
-    this.fx.background(g, this.dpr, m.setup.name, camX, camY, W, H, wrap ? MW : 0, wrap ? MH : 0);
+    this.fx.background(g, this.dpr, m.setup.name, camX, camY, W, H, wrap ? MW : 0, wrap ? MH : 0, k);
     const lw = Math.max(1, Math.min(2.2, 1.25 * k));
     if (m instanceof PolyMap) this.drawPolyMap(client, m, cx, cy, camX, camY, k, now);
     else {
