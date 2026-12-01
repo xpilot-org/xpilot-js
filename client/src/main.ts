@@ -47,7 +47,7 @@ function pickFrames(now: number): [Frame | null, Frame | null, number] {
   }
   return [hist[1] || hist[0], hist[1] ? hist[0] : null, 0];   // render time before our oldest pair: hold the oldest
 }
-const hud: Hud = { fps: 0, serverFps: 0, ping: 0, kbps: 0, server: "", thrusting: false, messages: [], talk: null, hint: null };
+const hud: Hud = { fps: 0, serverFps: 0, ping: 0, kbps: 0, server: "", thrusting: false, messages: [], talk: null, hint: null }; (window as any).__xpHud = hud;   // tests
 let joinedAt = 0, hintShown = false;
 const held = new Set<string>();
 const stats = { rafFrames: 0, errors: 0, serverFrames: 0 };

@@ -27,7 +27,7 @@ const FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
 
 export interface Hud {
   fps: number; serverFps: number; ping: number; kbps: number; server: string; thrusting: boolean;
-  messages: { text: string; t: number }[]; talk: string | null; hint: string | null;
+  messages: { text: string; t: number; outAt?: number }[]; talk: string | null; hint: string | null;
 }
 
 type Pt = [number, number];
@@ -36,6 +36,9 @@ const DEFAULT_PTS: Pt[] = [[15, 0], [-9, 8], [-9, -8]];
 // item.h order (classic 4.5 and NG/TNG): names as shown in pickup toasts
 const ITEM_NAMES = ["Fuel", "Wideangle", "Rearshot", "Afterburner", "Cloaking", "Sensor", "Transporter", "Tank", "Mine", "Missile", "ECM",
   "Laser", "Emergency thrust", "Tractor beam", "Autopilot", "Emergency shield", "Deflector", "Hyperjump", "Phasing", "Mirror", "Armor"];
+
+/** a message from a player (public "… [Name]", team/private "… [Name]:[Name]"), not a server line ("[*Server notice*]") */
+const isChat = (t: string) => /\[[^\]*][^\]]*\](:\[[^\]]*\])?$/.test(t);
 
 export class Renderer {
   ctx: CanvasRenderingContext2D;
@@ -693,7 +696,15 @@ export class Renderer {
     if (hud.hint) { g.font = `13px ${FONT}`; const tw = g.measureText(hud.hint).width; this.panel(W / 2 - tw / 2 - 12, 104, tw + 24, 26); g.fillStyle = "rgba(214,236,255,0.85)"; g.fillText(hud.hint, W / 2, 118); }
     // messages (bottom-left)
     g.textAlign = "left"; g.textBaseline = "alphabetic"; g.font = `12px ${FONT}`;
-    const nowMs = performance.now(); const msgs = hud.messages.filter(mm => nowMs - mm.t < 30000).slice(-7);
+    const nowMs = performance.now(); const live = hud.messages.filter(mm => nowMs - mm.t < 30000), msgs = live.slice(-7);
+    // player chat ("… [Name]" or "… [Name]:[Name]", not "[*Server notice*]") that has left the feed (scrolled out by
+    // activity spam, or aged out) stays in a sticky queue just above it for another 10 s
+    const shown = new Set(msgs);
+    const sticky = hud.messages.filter(mm => {
+      if (!isChat(mm.text) || shown.has(mm)) return false;
+      if (mm.outAt === undefined) mm.outAt = nowMs;
+      return nowMs - mm.outAt < 10000;
+    }).slice(-4);
     // keep clear of the centred fuel panel: clip to the space left of it, or stack above it on narrow screens
     const panelL = W, roomLeft = panelL - 16 - 14, narrow = roomLeft < 360;
     const maxW = narrow ? W - 32 : roomLeft, lift = narrow && f?.self ? 62 : 0;
@@ -702,9 +713,20 @@ export class Renderer {
     msgs.forEach((mm, i) => {
       const age = (nowMs - mm.t) / 30000, y = H - 20 - lift - (msgs.length - 1 - i) * 17 - (hud.talk !== null ? 26 : 0);
       g.fillStyle = `rgba(214,236,255,${Math.max(0.15, 1 - age * age)})`;
-      const isTalk = /\[[^\]]+\]$/.test(mm.text); if (isTalk) g.fillStyle = `rgba(124,255,107,${Math.max(0.2, 1 - age * age)})`;
+      if (isChat(mm.text)) g.fillStyle = `rgba(124,255,107,${Math.max(0.2, 1 - age * age)})`;
+      else if (/\[\*[^\]]*\*\]$/.test(mm.text)) g.fillStyle = `rgba(150,200,255,${Math.max(0.15, 1 - age * age)})`;   // server notices
       g.fillText(clip(mm.text), 16, y);
     });
+    if (sticky.length) {
+      const top = H - 20 - lift - (msgs.length - 1) * 17 - (hud.talk !== null ? 26 : 0) - 17 - 10;
+      sticky.forEach((mm, i) => {
+        const y = top - (sticky.length - 1 - i) * 19, left = 10000 - (nowMs - mm.outAt!), a = Math.min(1, left / 1500);
+        const t = clip(mm.text), tw = g.measureText(t).width;
+        g.globalAlpha = a; g.fillStyle = "rgba(10,40,20,0.72)"; g.strokeStyle = "rgba(124,255,107,0.35)"; g.lineWidth = 1;
+        g.beginPath(); g.roundRect(10.5, y - 13.5, tw + 14, 18, 5); g.fill(); g.stroke();
+        g.fillStyle = "#9dff8c"; g.fillText(t, 17, y); g.globalAlpha = 1;
+      });
+    }
     if (hud.talk !== null) { this.panel(12, H - 38, Math.min(620, W - 24), 26); g.fillStyle = COLORS.accent; g.fillText("say › " + hud.talk + (Math.floor(nowMs / 500) % 2 ? "▏" : ""), 22, H - 20); }
   }
 }
