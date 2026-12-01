@@ -1,8 +1,8 @@
-# XPilot native web — architecture & roadmap
+# XPilot Web — architecture
 
-Goal: a playable, full-screen, high-framerate XPilot in the browser. It should speak the real protocols to the real
-servers (no VNC or emulator), and later get a modern server. Status: **Phase 1 is implemented and verified live
-against `game1.xpilot.org:15345`.**
+A playable, full-screen, high-framerate XPilot in the browser that speaks the real protocols to the real
+servers (no VNC or emulator). **Live** as the default *Join* at [play.xpilot.org/join](https://play.xpilot.org/join):
+Classic 4.5.x, NG 4.7 / TNG 5.x and XPilot Infinity, over WebTransport, direct WebSocket, or the play.xpilot.org UDP relay.
 
 ```
  browser (TS, Canvas2D, 60–240 Hz rAF)
@@ -95,7 +95,7 @@ WebSocket message per record (`client/src/net/infinity.ts`, transport label **We
 | `test/node-live.ts` | headless Node UDP client against a live server |
 | `test/e2e.mjs` | headless Chrome 1280×800 via CDP: autojoin, fly, fire, shield, screenshots → `verify/` |
 
-## Phase 1: classic 4.5.x client + WS→UDP gateway (done)
+## Client, renderer and gateway
 
 ### Protocol coverage (`ClassicClient`)
 - **Join:** contact (`MAGIC 0x4501F4ED` + `CONTACT_pack`) → `ENTER_QUEUE_pack` (queue position) → `ENTER_GAME` reply with
@@ -130,11 +130,12 @@ WebSocket message per record (`client/src/net/infinity.ts`, transport label **We
 - Wrap-aware projection: every object is drawn at its nearest wrapped instance.
 
 ### Chrome & controls
-Dark/cyan top bar that auto-hides after 2.5 s of no mouse movement, "← xpilot.org" link, join modal ("Multiplayer space
-action since 1991") with the meta server list. Only 4.0–4.5 servers can be joined; NG servers show as "(NG — soon)". `?` opens help,
+Dark/cyan top bar that auto-hides after 2.5 s of no mouse movement, "← xpilot.org" link, and the live lobby at
+[play.xpilot.org](https://play.xpilot.org) (this client is served at `/join`). `?` opens help,
 `⛶`/F11 goes full-screen with `navigator.keyboard.lock()` so Tab, Esc and friends reach the game. Classic keys are A/S turn,
 Shift thrust, Enter fire, Space shield, F refuel, Tab mine, Ctrl connector, PgUp/PgDn/↓ lock, M talk, and the rest of
-the classic set; arrow keys work as aliases. URL parameters are `?server=&port=&name=&autojoin=1&gw=`.
+the classic set; arrow keys work as aliases. Join query parameters are documented in the [xpilot-play README](https://github.com/xpilot-org/xpilot-play#examples)
+(`host`, `port`, `direct`, `edge`, `hash`, `proto`, `scheme`, and also `server`, `name`/`nick`, `gw`).
 
 ### Gateway security model (never an open relay)
 - **Destination allowlist:** the host must resolve to a server in the live meta list or `STATIC_HOSTS`. Both the resolved IP
@@ -177,33 +178,29 @@ wrap-aware (nearest instance), the radar wall layer is a prebuilt canvas, HUD pa
 target/lock indicator, kill feed and respawn countdown. *Lessons:* an unreliable transport is essential, client-side smoothing makes
 low server rates feel fluid, and an offscreen radar cache is cheap.
 
-**Borrowed in Phase 1:** the prebuilt radar canvas, translucent panels, the auto-fading top bar, the netstat/FPS panel, the lock/target
-indicator, the cosmetic thrust flame, wrap-aware nearest-instance projection, and camera/ship extrapolation between server frames.
-**Planned:** kill feed and respawn countdown (Phase 2 HUD), true prediction and reconciliation and interpolation buffers (Phase 3/4,
-when we own the protocol), and a WebTransport or WebRTC-style unreliable channel (Phase 2).
+**Already in the client:** the prebuilt radar canvas, translucent panels, the auto-fading top bar, the netstat/FPS panel, the lock/target
+indicator, the cosmetic thrust flame, wrap-aware nearest-instance projection, camera/ship interpolation and heading prediction, WebTransport
+with a WebSocket fallback, and Direct Connect. NG 4.7 / TNG 5.x (polygon maps, protocol 0x4F15) and XPilot Infinity (`xpilot-infinity-v1`)
+are live; BloodsPilot is playable from the play.xpilot.org lobby via the unkernel Linux client, not yet in this TypeScript client.
 
-## Phase 2: NG/TNG + BloodsPilot, WebTransport, WebAudio
-- **Protocols:** XPilot NG 4.7.x (`MAGIC 0x4F00…` family), plus TNG/5.x and BloodsPilot. They differ in version magic, new
-  packets (polygon maps / `.xp2`, `PKT_SELF` fields, `PKT_POLYSTYLE`, `PKT_FASTSHOT` variants, team/score changes) and the
-  setup stream (polygon map instead of a block map). Plan: a `ProtocolProfile` table that selects pack formats per version, as
-  `netclient.c` does with `version >= 0x4xxx` branches, plus a polygon renderer path (edge styles, textures off).
-- **Transport:** a WebTransport datagram listener in the gateway with the same framing and allowlist. The client prefers WT and falls back to WS.
+## Roadmap
+
 - **Audio:** WebAudio with sample buffers keyed by the `PKT_AUDIO` sound ids (thrust loop, fire, explosion, …), plus spatial pan
   and volume falloff by distance.
 - **HUD:** kill feed, respawn countdown, team colours, a talk history panel and touch/gamepad input (Gamepad API → key bits).
-- Enable the NG entries in the server list.
+- BloodsPilot protocol support in this client (today it is covered by the lobby's Linux/WASM fallback).
 
-## Phase 3: JSON-RPC 2.0 control plane + versioned binary datagrams
+### Later: JSON-RPC 2.0 control plane + versioned binary datagrams
 - **Control plane** (HTTPS + WS, JSON-RPC 2.0): `meta.list`, `meta.subscribe` (live server list), `auth.login` (optional
   accounts / OAuth, signed nickname tokens), `lobby.join`/`lobby.ready`, `chat.send`/`chat.subscribe`, `stats.player`. It is
   shared by play.xpilot.org, the lobby and the Rust server, and is easy to script and observe.
 - **Data plane:** binary datagrams over WebTransport or UDP with a 1-byte version and 1-byte type header, 60 Hz state snapshots
   with delta compression against acked baselines, input packets carrying sequence numbers and the last N inputs (redundancy), and server
   acks for reconciliation. The gateway is unnecessary for servers that speak WT natively, and classic servers keep using
-  the Phase 1 bridge.
+  the existing WS→UDP gateway.
 
-## Phase 4: `xpilot-server-rs`
-- Rust, a single binary: classic UDP protocol (so existing C and NG clients still work) **and** WebTransport + the Phase 3
+### Later: `xpilot-server-rs`
+- Rust, a single binary: classic UDP protocol (so existing C and NG clients still work) **and** WebTransport + the later control-plane
   protocol on the same game state.
 - Map loader for `.xp` (block maps) and `.xp2` (polygon XML), and server options parsing compatible with `defaults.txt` and map
   options.
