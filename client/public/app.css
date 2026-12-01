@@ -68,3 +68,7 @@ a.allsrv { color:var(--cyan); text-decoration:none; white-space:nowrap; } a.alls
 .spin { width:26px; height:26px; margin:0 auto; border-radius:50%; border:2px solid rgba(34,211,238,.25); border-top-color:var(--cyan); animation:spin .9s linear infinite; }
 #join[data-mode=error] .spin { display:none; }
 @keyframes spin { to { transform:rotate(360deg); } }
+
+.zoom { display:inline-flex; align-items:center; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+.zoom button { border:0; border-radius:0; background:transparent; color:var(--dim); padding:3px 8px; font-size:12px; min-width:0; height:auto; cursor:pointer; }
+.zoom button:hover { color:var(--text); background:rgba(34,211,238,.08); } #zval { min-width:48px; font-variant-numeric:tabular-nums; }

@@ -4,7 +4,7 @@
 import { GameMap } from "./net/map";
 import { PolyMap, STYLE } from "./net/polymap";
 import type { ClassicClient, Frame, ShipObj, Self } from "./net/classic";
-import { SETUP, BLOCK_SZ as B, RES, DEBRIS_TYPES, MAX_STATION_FUEL } from "./net/proto";
+import { SETUP, BLOCK_SZ as B, RES, DEBRIS_TYPES, MAX_STATION_FUEL , MAX_VIEW_SIZE } from "./net/proto";
 
 export const COLORS = {
   bg: "#02040a", wall: "#4e7cff", wallFill: "rgba(78,124,255,0.12)", accent: "#22d3ee", text: "#d6ecff", dim: "#7088a6",
@@ -41,7 +41,7 @@ export class Renderer {
   private fuelAt = new Map<number, number>(); private cannonAt = new Map<number, number>();
   private targetAt = new Map<number, number>(); private baseAt = new Map<number, number>();
   cssW = 0; cssH = 0; dpr = 1; scale = 1; viewW = 1024; viewH = 768;
-  camX = 0; camY = 0;
+  camX = 0; camY = 0; shipX = 0; shipY = 0; private camInit = false;
   private lastSelf: Self | null = null;
   private flash = 0;
   wallStyle: WallStyle = "grid";
@@ -58,12 +58,35 @@ export class Renderer {
     this.cssW = w; this.cssH = h; this.dpr = dpr;
     this.canvas.width = Math.round(w * dpr); this.canvas.height = Math.round(h * dpr);
     this.canvas.style.width = w + "px"; this.canvas.style.height = h + "px";
-    const k = Math.max(1, w / 1024, h / 1024);       // classic view is at most 1024x1024 world pixels
-    this.scale = k; this.viewW = Math.ceil(w / k); this.viewH = Math.ceil(h / k);
+    this.baseK = Math.max(1, w / 1024, h / 1024);   // classic view is at most 1024x1024 world pixels
+    this.zoomTarget = this.clampZoom(this.zoomTarget); this.zoom = this.clampZoom(this.zoom);
+    this.applyZoom();
     return { viewW: this.viewW, viewH: this.viewH };
   }
 
+  // ---- zoom (wheel / pinch / 9 0 8 keys): eased toward zoomTarget, saved; the server view follows (≤ 1024 px) ----
+  private baseK = 1; zoom = 1; zoomTarget = 1; private lastDrawT = 0;
+  /** smallest zoom keeps the visible world within the server's maximum view; largest is 3× */
+  get zoomMin() { return Math.min(1, Math.max(this.cssW, this.cssH, 1) / (MAX_VIEW_SIZE * this.baseK)); }
+  get zoomMax() { return 3; }
+  clampZoom(z: number) { return Math.max(this.zoomMin, Math.min(this.zoomMax, Number.isFinite(z) ? z : 1)); }
+  setZoom(z: number) { this.zoomTarget = this.clampZoom(z); try { localStorage.setItem("xp.zoom", String(this.zoomTarget)); } catch {} }
+  private applyZoom() {
+    const k = this.baseK * this.zoom; this.scale = k;
+    // ask the server for a bit more than is visible: the camera look-ahead can show up to 16% beyond the ship-centred view
+    const pad = 1 + 2 * 0.16 * Math.min(this.cssW, this.cssH) / Math.max(this.cssW, this.cssH, 1);
+    this.viewW = Math.min(MAX_VIEW_SIZE, Math.ceil(this.cssW / k * pad)); this.viewH = Math.min(MAX_VIEW_SIZE, Math.ceil(this.cssH / k * pad));
+  }
+  private stepZoom(dt: number) {
+    if (this.zoom === this.zoomTarget) return;
+    // ease in log space (feels uniform in and out), ~90 ms time constant
+    const lz = Math.log(this.zoom), lt = Math.log(this.zoomTarget), nz = lt + (lz - lt) * Math.exp(-dt / 90);
+    this.zoom = Math.abs(nz - lt) < 0.002 ? this.zoomTarget : Math.exp(nz);
+    this.applyZoom();
+  }
+
   setMap(m: GameMap | PolyMap) {
+    this.camInit = false;
     if (m instanceof PolyMap) { this.setPolyMap(m); return; }
     this.map = m; this.fuelAt.clear(); this.cannonAt.clear(); this.targetAt.clear(); this.baseAt.clear();
     m.fuels.forEach((f, i) => this.fuelAt.set(f.pos, i)); m.cannons.forEach((c, i) => this.cannonAt.set(c.pos, i));
@@ -184,6 +207,8 @@ export class Renderer {
   }
 
   draw(client: ClassicClient | null, f: Frame | null, prev: Frame | null, now: number, hud: Hud) {
+    const dt = this.lastDrawT ? Math.max(0, Math.min(100, now - this.lastDrawT)) : 16; this.lastDrawT = now;
+    this.stepZoom(dt);
     const g = this.ctx, k = this.scale, W = this.cssW, H = this.cssH, m = this.map;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     g.fillStyle = COLORS.bg; g.fillRect(0, 0, W, H);
@@ -207,8 +232,20 @@ export class Renderer {
           if (Math.hypot(ex, ey) < 60) { this.camErrX = ex; this.camErrY = ey; } else this.camErrX = this.camErrY = 0; }
       }
       const decay = Math.exp(-(now - f.recvAt) / 45);
-      this.camX = tx + this.camErrX * decay; this.camY = ty + this.camErrY * decay;
-      this.lastCamX = this.camX; this.lastCamY = this.camY;
+      this.shipX = tx + this.camErrX * decay; this.shipY = ty + this.camErrY * decay;
+      this.lastCamX = this.shipX; this.lastCamY = this.shipY;
+      // Camera: eases toward the ship plus a gentle look-ahead (xpilot.io-style), every display frame, wrap-aware.
+      // The lead includes the easing lag (v·τ), so at a steady speed the ship sits LEAD_MS ahead of centre rather than
+      // trailing it; velocity steps at 14 Hz are absorbed by the easing instead of jerking the view.
+      const TAU = 95, LEAD_MS = 110, vms = 1 / frameMs;
+      const maxLead = Math.min(W, H) / k * 0.16;
+      const lx = Math.max(-maxLead, Math.min(maxLead, s.vx * vms * (TAU + LEAD_MS)));
+      const ly = Math.max(-maxLead, Math.min(maxLead, s.vy * vms * (TAU + LEAD_MS)));
+      const gx = this.shipX + lx, gy = this.shipY + ly;
+      const ex = wrapD(gx - this.camX, MW), ey = wrapD(gy - this.camY, MH);
+      if (!this.camInit || Math.hypot(ex, ey) > 600) { this.camX = gx; this.camY = gy; this.camInit = true; }   // spawn / teleport: cut
+      else { const t = 1 - Math.exp(-dt / TAU); this.camX += ex * t; this.camY += ey * t; }
+      if (wrap) { this.camX = ((this.camX % MW) + MW) % MW; this.camY = ((this.camY % MH) + MH) % MH; }
     }
     // id-less objects: velocity per tick from the nearest object of the same kind in the previous frame
     const nTicks = prev ? Math.max(1, f.loops - prev.loops) : 1;
@@ -337,7 +374,7 @@ export class Renderer {
     for (const sh of f.ships) {
       let x = sh.x, y = sh.y;
       const isSelf = sh.id === client.selfId;
-      if (isSelf && f.self) { x = camX; y = camY; }
+      if (isSelf && f.self) { x = this.shipX; y = this.shipY; }
       else { const p = prevShips.get(sh.id); if (p && prev) { const dx = wdx(sh.x - p.x), dy = wdy(sh.y - p.y), n = Math.max(1, f.loops - prev.loops);
         if (Math.abs(dx) < 200 && Math.abs(dy) < 200) { x += (dx / n) * a; y += (dy / n) * a; } } }
       this.drawShip(client, sh, X(x), Y(y), isSelf, isSelf && hud.thrusting, now);
@@ -473,7 +510,7 @@ export class Renderer {
       const MW = m.setup.width, MH = m.setup.height, sx = ((this.camX % MW) + MW) % MW, sy = ((this.camY % MH) + MH) % MH;
       g.fillStyle = COLORS.accent; g.fillRect(rx + (sx / MW) * rw - 2, ry + rh - (sy / MH) * rh - 2, 4, 4);
       // view rectangle
-      g.strokeStyle = "rgba(34,211,238,0.35)"; g.strokeRect(rx + ((sx - this.viewW / 2) / MW) * rw, ry + rh - ((sy + this.viewH / 2) / MH) * rh, (this.viewW / MW) * rw, (this.viewH / MH) * rh);
+      g.strokeStyle = "rgba(34,211,238,0.35)"; const vw = W / this.scale, vh = H / this.scale; g.strokeRect(rx + ((sx - vw / 2) / MW) * rw, ry + rh - ((sy + vh / 2) / MH) * rh, (vw / MW) * rw, (vh / MH) * rh);
       ry += rh + 10;
     }
     // scoreboard

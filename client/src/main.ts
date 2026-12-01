@@ -9,6 +9,7 @@ const qs = new URLSearchParams(location.search);
 const canvas = $<HTMLCanvasElement>("c");
 const R = new Renderer(canvas);
 { const w = qs.get("walls"); if (w === "outline" || w === "filled" || w === "grid") R.wallStyle = w; }   // default: classic boxed grid
+try { const z = parseFloat(localStorage.getItem("xp.zoom") || "1"); R.zoom = R.zoomTarget = z > 0 ? z : 1; } catch {}
 let view = R.resize();
 
 let client: ClassicClient | null = null, transport: GatewayTransport | null = null;
@@ -129,6 +130,8 @@ addEventListener("keydown", e => {
   if (e.code === "Slash" && e.shiftKey) { $("helpbox").classList.toggle("hidden"); return; }
   if (e.key === "+" || e.code === "NumpadAdd") { e.preventDefault(); tune(e.shiftKey && e.code === "NumpadAdd" ? 0 : 4, e.shiftKey && e.code === "NumpadAdd" ? 5 : 0); return; }
   if (e.code === "Minus" || e.code === "NumpadSubtract") { e.preventDefault(); e.shiftKey ? tune(0, -5) : tune(-4, 0); return; }
+  if (!e.ctrlKey && !e.metaKey && (e.code === "Digit9" || e.code === "Digit0" || e.code === "Digit8")) {
+    e.preventDefault(); if (e.code === "Digit8") { R.setZoom(1); showZoom(); } else zoomBy(e.code === "Digit0" ? 1.2 : 1 / 1.2); return; }
   const b = BINDINGS[e.code]; if (!b || e.metaKey) return;
   e.preventDefault(); if (e.repeat) return;
   held.add(e.code); for (const k of b) client.setKey(k, true);
@@ -160,6 +163,22 @@ let barTimer = 0;
 addEventListener("mousemove", () => { $("bar").classList.remove("auto"); clearTimeout(barTimer);
   barTimer = setTimeout(() => { if (client?.phase === "playing") $("bar").classList.add("auto"); }, 2500) as unknown as number; });
 addEventListener("resize", () => { view = R.resize(); client?.setView(view.viewW, view.viewH); });
+// ---------------------------------------------------------------- zoom: wheel / trackpad pinch (ctrl+wheel), 9 out · 0 in · 8 reset
+const zoomBy = (f: number) => { R.setZoom(R.zoomTarget * f); showZoom(); };
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  const d = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+  zoomBy(Math.exp(-d * (e.ctrlKey ? 0.01 : 0.0015)));     // pinch gestures arrive as ctrl+wheel with small deltas
+}, { passive: false });
+canvas.addEventListener("dblclick", () => { R.setZoom(1); showZoom(); });
+$("zin").onclick = () => zoomBy(1.25); $("zout").onclick = () => zoomBy(0.8); $("zval").onclick = () => { R.setZoom(1); showZoom(); };
+function showZoom() { $("zval").textContent = Math.round(R.zoomTarget * 100) + "%"; }
+showZoom();
+let viewSentAt = 0;   // the server view follows the zoom, at most ~6×/s while it changes
+function syncView(now: number) {
+  if (!client || (R.viewW === client.viewW && R.viewH === client.viewH) || now - viewSentAt < 160) return;
+  viewSentAt = now; client.setView(R.viewW, R.viewH);
+}
 
 // ---------------------------------------------------------------- main loop
 let fpsT = performance.now(), fpsN = 0, lastBytes = 0, lastFrames = 0, drawMs = 0;
@@ -181,6 +200,7 @@ function loop(now: number) {
   $("keyhint").classList.toggle("hidden", !playing);
   $("keyhint").classList.toggle("quiet", playing && now - joinedAt > 14000);
   const t0 = performance.now(); R.draw(client, client ? frame : null, prev, now, hud);
+  syncView(now);
   drawMs = drawMs * 0.95 + (performance.now() - t0) * 0.05; dbg.drawMs = drawMs;
 }
 requestAnimationFrame(loop);
