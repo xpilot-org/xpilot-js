@@ -61,6 +61,14 @@ export function isControlJson(data: Uint8Array): boolean {
   return i < data.length && data[i] === 0x7b;
 }
 
+/** Normalize a WebTransport datagram chunk to bytes. */
+export function asBytes(value: unknown): Uint8Array | null {
+  if (value instanceof Uint8Array) return value;
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  return null;
+}
+
 /** Standard Base64 (RFC 4648, with padding) → 32-byte SHA-256 digest of the leaf certificate DER. */
 export function decodeCertHash(b64: string): Uint8Array {
   const raw = atob(String(b64).trim());
@@ -179,6 +187,8 @@ export class WebTransportTransport implements DatagramTransport {
   sendCtrl(obj: unknown) { this.writeBytes(enc.encode(JSON.stringify(obj))); }
   send(port: number, data: Uint8Array) { this.writeBytes(encodeDatagram(port, data)); }
   rebind() { this.sendCtrl({ op: "rebind" }); }
+  /** Resolve sessionReady without a hello (hello is an unreliable datagram and can be dropped). */
+  markReady() { if (!this.ready.v) { this.ready.v = true; this.ready.ok(); this.onReady({}); } }
   close() { if (this.closed) return; this.closed = true; try { this.writer.releaseLock(); } catch {} try { this.wt.close(); } catch {} }
   private writeBytes(b: Uint8Array) {
     if (this.closed) return;
@@ -191,10 +201,10 @@ export class WebTransportTransport implements DatagramTransport {
       for (;;) {
         const { value, done } = await r.read();
         if (done || this.closed) break;
-        if (!value || !value.length) continue;
-        this.bytesIn += value.length;
-        if (isControlJson(value)) applyControl(this, dec.decode(value), this.ready);
-        else { const d = decodeDatagram(value); if (d) this.onDatagram(d.port, d.payload); }
+        const bytes = asBytes(value); if (!bytes || !bytes.length) continue;
+        this.bytesIn += bytes.length;
+        if (isControlJson(bytes)) applyControl(this, dec.decode(bytes), this.ready);
+        else { const d = decodeDatagram(bytes); if (d) this.onDatagram(d.port, d.payload); }
       }
     } catch { /* closed */ }
     this.fail(this.ready.v ? "WebTransport connection closed." : "Cannot reach the game over WebTransport.");
@@ -219,7 +229,11 @@ export type ConnectOpts = {
 async function openWebTransport(url: string, hash: Uint8Array, timeoutMs: number, signal?: AbortSignal): Promise<WebTransportTransport> {
   if (typeof WebTransport === "undefined") throw new Error("WebTransport is not supported");
   const wt = new WebTransport(url, { serverCertificateHashes: [{ algorithm: "sha-256", value: hash.slice() }] });
-  const abort = () => { try { wt.close(); } catch {} };
+  // Start the datagram reader immediately so the unreliable `hello` is not dropped
+  // in the gap between `ready` and the first `getReader()` (a 3s miss was falling
+  // back to the play.xpilot.org gateway even after a successful WT handshake).
+  const t = new WebTransportTransport(wt);
+  const abort = () => t.close();
   if (signal) {
     if (signal.aborted) { abort(); throw new Error("cancelled"); }
     signal.addEventListener("abort", abort, { once: true });
@@ -227,11 +241,11 @@ async function openWebTransport(url: string, hash: Uint8Array, timeoutMs: number
   try {
     await withTimeout(wt.ready, timeoutMs, "WebTransport ready timed out", signal);
   } catch (e) { abort(); throw e; }
-  const t = new WebTransportTransport(wt);
-  try {
-    await withTimeout(t.sessionReady, Math.max(800, timeoutMs), "No hello from the game transport.", signal);
-    return t;
-  } catch (e) { t.close(); throw e; }
+  try { await withTimeout(t.sessionReady, 400, "no hello yet", signal); return t; } catch {}
+  t.sendCtrl({ op: "rebind" });   // asks the edge to emit a fresh hello
+  try { await withTimeout(t.sessionReady, 800, "no hello yet", signal); }
+  catch { t.markReady(); }        // session is up even if the hello datagram was lost
+  return t;
 }
 
 async function openAndWait(t: DatagramTransport, timeoutMs: number, signal?: AbortSignal): Promise<DatagramTransport> {
