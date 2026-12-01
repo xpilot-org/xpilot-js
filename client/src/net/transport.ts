@@ -1,13 +1,18 @@
 // Game datagram transports: direct WebTransport (serverCertificateHashes), direct WSS, or the play.xpilot.org gateway.
 // Specs: xpilot-meta HTTPS-API.md (meta failover + transports) and xpilot-edge TRANSPORT-PROTOCOL.md (framing + fallback).
+// XPilot Infinity servers with a WebSocket listener are joined natively over xpilot-infinity-v1 (./infinity.ts).
+import {
+  defaultInfinityScheme, infinityFromTransports, infinityUrl, InfinityError, INFINITY_WS_PORT, openInfinitySession,
+  type GameRequest, type WebSocketCtor,
+} from "./infinity";
 
 export const METAS = ["https://meta.xpilot.org", "https://meta2.xpilot.org"] as const;
 export const WT_TIMEOUT_MS = 3000;
 export const META_TIMEOUT_MS = 2000;
 
-export type TransportKind = "wt" | "wss" | "relay";
-export type TransportLabel = "WebTransport" | "WebSocket" | "UDP-Relay";
-export const TRANSPORT_LABEL: Record<TransportKind, TransportLabel> = { wt: "WebTransport", wss: "WebSocket", relay: "UDP-Relay" };
+export type TransportKind = "wt" | "wss" | "iws" | "relay";
+export type TransportLabel = "WebTransport" | "WebSocket" | "WebSocket (Infinity)" | "UDP-Relay";
+export const TRANSPORT_LABEL: Record<TransportKind, TransportLabel> = { wt: "WebTransport", wss: "WebSocket", iws: "WebSocket (Infinity)", relay: "UDP-Relay" };
 
 export interface DatagramTransport {
   readonly kind: TransportKind;
@@ -30,6 +35,10 @@ export type ServerTransports = {
   certHashSha256?: string;
   websocket?: string;
   tls?: string;   // from /info; only "operator-pem" enables automatic direct WSS
+  /** XPilot Infinity WebSocket endpoint (ws[s]://host:15347/xpilot). A `websocket` URL ending in /xpilot, or `protocol:
+   *  "xpilot-infinity-v1"`, means the same thing: such a `websocket` is never treated as an xpilot-edge. */
+  infinity?: string;
+  protocol?: string;
 };
 
 export type MetaServer = {
@@ -119,6 +128,7 @@ export function withPortQuery(base: string, port: number): string {
 export type TransportPath =
   | { kind: "wt"; url: string; hash: Uint8Array }
   | { kind: "wss"; url: string }
+  | { kind: "iws"; url: string }
   | { kind: "relay" };
 
 /** Pick the preferred path. Direct WSS is used automatically only when the sidecar advertises a trusted certificate. */
@@ -129,15 +139,19 @@ export function choosePath(opts: {
   force?: TransportKind;
 }): TransportPath {
   const t = opts.transports;
+  const iws = infinityFromTransports(t);
+  const edgeWs = !!t?.websocket && t.websocket !== iws;   // an Infinity /xpilot URL is not an xpilot-edge
   const wt = !!(opts.webTransportSupported && t?.webtransport && t.certHashSha256);
-  const wss = !!(t?.websocket && t.tls === "operator-pem");
+  const wss = !!(edgeWs && t!.tls === "operator-pem");
   const mkWt = (): TransportPath => ({ kind: "wt", url: withPortQuery(t!.webtransport!, opts.contactPort), hash: decodeCertHash(t!.certHashSha256!) });
   const mkWss = (): TransportPath => ({ kind: "wss", url: withPortQuery(t!.websocket!, opts.contactPort) });
   if (opts.force === "relay") return { kind: "relay" };
   if (opts.force === "wt" && wt) return mkWt();
-  if (opts.force === "wss" && t?.websocket) return mkWss();   // forced: allow testing even without operator-pem
+  if (opts.force === "wss" && edgeWs) return mkWss();   // forced: allow testing even without operator-pem
+  if (opts.force === "iws" && iws) return { kind: "iws", url: iws };
   if (wt) return mkWt();
   if (wss) return mkWss();
+  if (iws) return { kind: "iws", url: iws };
   return { kind: "relay" };
 }
 
@@ -320,7 +334,21 @@ export type ConnectOpts = {
   /** Edge location for a direct connection (default: `host`, port 4433). */
   edge?: EdgeTarget;
   fetchInfo?: typeof fetchEdgeInfo;
+  /** Admission request for XPilot Infinity WebSocket servers. Without it no xpilot-infinity-v1 path is ever tried. */
+  infinity?: GameRequest;
+  /** The target is an XPilot Infinity WebSocket listener (/join?…&proto=infinity, or a pasted ws[s]://…/xpilot URL). */
+  proto?: "infinity";
+  /** Exact Infinity endpoint (default ws[s]://host:port/xpilot, wss from an https page). */
+  infinityUrl?: string;
+  openInfinity?: (url: string, q: GameRequest, timeoutMs: number, signal?: AbortSignal) => Promise<DatagramTransport>;
+  WebSocketImpl?: WebSocketCtor;
 };
+
+/** Open + admit an xpilot-infinity-v1 session (see ./infinity.ts). */
+function openIws(opts: ConnectOpts, url: string, timeoutMs: number): Promise<DatagramTransport> {
+  if (opts.openInfinity) return opts.openInfinity(url, opts.infinity!, timeoutMs, opts.signal);
+  return openInfinitySession(url, opts.infinity!, { timeoutMs: Math.max(timeoutMs, 4000), signal: opts.signal, port: opts.port, WebSocketImpl: opts.WebSocketImpl });
+}
 
 async function openWebTransport(url: string, hash: Uint8Array, timeoutMs: number, signal?: AbortSignal): Promise<WebTransportTransport> {
   if (typeof WebTransport === "undefined") throw new Error("WebTransport is not supported");
@@ -355,6 +383,17 @@ export async function connectTransport(opts: ConnectOpts): Promise<DatagramTrans
   const supported = opts.wtSupported ?? typeof WebTransport !== "undefined";
   const relay = () => openAndWait(opts.openRelay(opts.relayUrl, "relay"), timeoutMs * 2, opts.signal);
 
+  // An explicit XPilot Infinity WebSocket target: that endpoint only (it is the player's own choice; never the gateway).
+  if (opts.proto === "infinity" || opts.infinityUrl) {
+    if (!opts.infinity) throw new DirectConnectError("XPilot Infinity WebSocket servers need an admission request.");
+    const url = opts.infinityUrl || infinityUrl(opts.host, opts.port, defaultInfinityScheme(opts.host));
+    try { return await openIws(opts, url, timeoutMs); }
+    catch (e) {
+      if (opts.signal?.aborted) throw new Error("cancelled");
+      throw new DirectConnectError(`Could not join the XPilot Infinity server at ${url}: ${e instanceof Error ? e.message : e}. ${iwsHelp()}`);
+    }
+  }
+
   const lookup = opts.lookup || lookupTransports;
   let transports: ServerTransports | null, state: Listing["state"] = "unknown";
   if (opts.listing) { const l = await opts.listing(opts.host, opts.port, opts.signal); transports = l.transports; state = l.state; }
@@ -365,10 +404,14 @@ export async function connectTransport(opts: ConnectOpts): Promise<DatagramTrans
   if (opts.force === "relay") return relay();
   const tryPath = async (p: TransportPath, allowRefresh: boolean): Promise<DatagramTransport | null> => {
     if (p.kind === "relay") return null;
+    if (p.kind === "iws" && !opts.infinity) return null;
     try {
       if (p.kind === "wt") return await (opts.openWt || openWebTransport)(p.url, p.hash, timeoutMs, opts.signal);
+      if (p.kind === "iws") return await openIws(opts, p.url, timeoutMs);
       return await openAndWait(opts.openRelay(p.url, "wss"), timeoutMs, opts.signal);
-    } catch {
+    } catch (e) {
+      if (opts.signal?.aborted) throw new Error("cancelled");
+      if (e instanceof InfinityError && e.refused) throw new DirectConnectError(sentenceOf(e.message));   // the game itself said no: the relay would hear the same
       if (p.kind === "wt" && allowRefresh) {
         const fresh = await lookup(opts.host, opts.port, opts.signal);
         if (fresh?.certHashSha256 && fresh.certHashSha256 !== transports?.certHashSha256) {
@@ -389,6 +432,8 @@ export async function connectTransport(opts: ConnectOpts): Promise<DatagramTrans
       const wss = choosePath({ transports, webTransportSupported: false, contactPort: opts.port });
       if (wss.kind === "wss") { const t2 = await tryPath(wss, false); if (t2) return t2; }
     }
+    const iws = infinityFromTransports(transports);
+    if (first.kind !== "iws" && iws) { const t3 = await tryPath({ kind: "iws", url: iws }, false); if (t3) return t3; }
   }
   return relay();
 }
@@ -398,12 +443,28 @@ async function connectDirect(opts: ConnectOpts, supported: boolean, timeoutMs: n
   const where = authority(opts.host, opts.port);
   const edge = opts.edge || { host: opts.host, port: EDGE_PORT };
   const base = authority(edge.host, edge.port);
-  const why = "Direct browser connect needs the server's xpilot-edge (WebTransport or WebSocket); play.xpilot.org only relays servers on the public meta list, so an unlisted server can't be reached through it.";
+  const why = "Direct browser connect needs the server's xpilot-edge (WebTransport or WebSocket) or an XPilot Infinity WebSocket listener; play.xpilot.org only relays servers on the public meta list, so an unlisted server can't be reached through it.";
   const fail = (m: string) => new DirectConnectError(`Could not connect to ${where} directly: ${m} ${why}`);
   if (opts.force === "relay") throw fail("the UDP relay is not available for servers that are not on the meta list.");
 
   let hash = edge.hash, trusted = false;
   const reasons: string[] = [];
+  // No edge? It may be an XPilot Infinity server with a WebSocket listener (default 15347, path /xpilot). A port of 15347 is
+  // tried as Infinity first; anything else after the edge, on 15347 when the UDP default 15345 was given.
+  const iwsPort = opts.port === GAME_PORT_UDP ? INFINITY_WS_PORT : opts.port;
+  const iwsUrl = opts.infinity && opts.force !== "wt" && opts.force !== "wss" && !opts.edge ? infinityUrl(opts.host, iwsPort, defaultInfinityScheme(opts.host)) : null;
+  let iwsTried = false;
+  const tryInfinity = async (): Promise<DatagramTransport | null> => {
+    iwsTried = true;
+    try { return await openIws(opts, iwsUrl!, timeoutMs); }
+    catch (e) {
+      if (opts.signal?.aborted) throw new Error("cancelled");
+      if (e instanceof InfinityError && e.refused) throw new DirectConnectError(sentenceOf(e.message));
+      reasons.push(`no XPilot Infinity WebSocket at ${iwsUrl} (${e instanceof Error ? e.message : e})`);
+      return null;
+    }
+  };
+  if (iwsUrl && opts.port === INFINITY_WS_PORT) { const t = await tryInfinity(); if (t) return t; }
   try {
     const info = await (opts.fetchInfo || fetchEdgeInfo)(edge, opts.signal);
     trusted = true;   // the browser fetched it over HTTPS with a publicly trusted certificate, so direct WSS will verify too
@@ -432,5 +493,17 @@ async function connectDirect(opts: ConnectOpts, supported: boolean, timeoutMs: n
       reasons.push(`${p.kind === "wt" ? "WebTransport" : "WebSocket"} to ${base} failed`);
     }
   }
+  if (iwsUrl && !iwsTried) {
+    const t = await tryInfinity();
+    if (t) return t;
+  }
   throw fail(reasons.length ? `${reasons.join("; ")}.` : `nothing to try at ${base}.`);
 }
+
+const GAME_PORT_UDP = 15345;
+const sentenceOf = (m: string) => { m = m.trim(); m = m ? m[0].toUpperCase() + m.slice(1) : m; return /[.!?]$/.test(m) ? m : m + "."; };
+/** What an Infinity operator has to do for play.xpilot.org to reach the server. */
+const pageOrigin = () => (typeof location !== "undefined" && location?.origin && location.origin !== "null" ? location.origin : "https://play.xpilot.org");
+export const iwsHelp = (origin = pageOrigin()) =>
+  `The server must be XPilot Infinity with a WebSocket listener that allows this page (-webOrigin ${origin}; without it only its own page may connect)` +
+  (origin.startsWith("https:") ? ", reached over wss:// through a TLS frontend (see its doc/BROWSER.md)." : ".");

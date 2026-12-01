@@ -47,6 +47,28 @@ that opens `/join?host=H&port=P&direct=1` (`P` defaults to 15345; a pasted `http
   The play.xpilot.org gateway is **never** used for such a target (it only relays meta-listed, probe-verified servers, so it
   cannot be turned into an open UDP proxy); if no edge answers, the join fails with an explanation.
 
+### XPilot Infinity WebSocket (`xpilot-infinity-v1`)
+
+[XPilot Infinity](https://github.com/kekyo/xpilot-infinity) servers started with `-listen …,websocket:15347` are joined
+natively, without an edge or the gateway: `ws[s]://host:15347/xpilot`, subprotocol `xpilot-infinity-v1`, one binary
+WebSocket message per record (`client/src/net/infinity.ts`, transport label **WebSocket (Infinity)**).
+
+- **Admission** (`SESSION_PROTOCOL_VERSION 2`): the first record is `OPEN` = `[F4 ED][02][01][purpose]…`; GAME (1) carries
+  `[u16 0x4F1B][u16 0x4507][user\0][nick\0][display\0][host\0][u16 team|0xFFFF]` and the server answers `GAME_REPLY`
+  `[F4 ED][02][02][status][u16 selected version][reason\0]`. CONTROL (2, one-shot `pack.h` command) and RESUME (3, four u32
+  token words) are encoded too. A taken nick is retried with a digit, like the UDP join.
+- **Gameplay**: after the reply the socket carries the ordinary game stream (records = what UDP datagrams to the login port
+  carry). There is no contact/queue/`PKT_VERIFY`: `ClassicClient.startSession()` waits for the first reliable data,
+  `PKT_MAGIC %u` + `PKT_SESSION_TOKEN (64) %u%u%u%u`, then receives the map as usual. 0x4F1B behaves as NG 0x4F15 (polygon
+  maps), 0x4507 as classic 4.5 (block maps). Text frames close the socket, so no control JSON is ever sent.
+- **Resume**: if the socket drops, a new one sends `RESUME` with the token within 30 s (`GAME_RECONNECT_GRACE_SECONDS`).
+- **How it is reached**: `/join?host=H&port=15347&direct=1&proto=infinity[&scheme=ws|wss]`, a pasted `ws[s]://H:P/xpilot`,
+  a meta `transports` entry `infinity` (or a `websocket` URL ending in `/xpilot`, or `protocol: "xpilot-infinity-v1"`) after
+  the edge paths and before the relay, and, for an unlisted Direct connect, `ws[s]://H:15347/xpilot` after the edge probe
+  (first, when the port given is 15347).
+- **Browser caveats**: an `https://` page may only open `wss://` (or `ws://` to loopback), so a public server needs a TLS
+  frontend (Infinity `doc/BROWSER.md`, "HTTPS and WSS"); and xpilots-infinity accepts only one browser Origin, by default
+  its own `http://Host`, so it must run with `-webOrigin https://play.xpilot.org` for play.xpilot.org players.
 
 ## Layout
 
@@ -57,6 +79,7 @@ that opens `/join?host=H&port=P&direct=1` (`P` defaults to 15345; a pasted `http
 | `client/src/net/map.ts` | `Uncompress_map` port (checked byte-for-byte against the C code) and `GameMap`: fuel/cannon/target/base/check tables in `Map_init` order, wall outline edges like `Map_blue` |
 | `client/src/net/classic.ts` | `ClassicClient`: the full 4.x client protocol engine, transport-agnostic (`send(port, bytes)` / `input(port, bytes)`) |
 | `client/src/net/transport.ts` | Meta failover, `choosePath`, `[u16be port][payload]` framing, `WebTransportTransport`, `connectTransport()` (WT → trusted WSS → gateway) |
+| `client/src/net/infinity.ts` | XPilot Infinity `xpilot-infinity-v1`: session record codec (OPEN/GAME/CONTROL/RESUME + replies), `InfinityWebSocketTransport` (admission, record backlog, resume), URL / mixed-content helpers |
 | `client/src/net/ws.ts` | `GatewayTransport`: WebSocket framing for direct WSS and the legacy play.xpilot.org gateway, `rebind()` |
 | `client/src/render.ts` | Canvas2D renderer and HUD (walls, objects, radar, pilots, inventory, callouts, chat + talk composer) |
 | `client/src/fx.ts` | Neon (bloom at 1/4 size + light pools stamped from pre-rendered gradient sprites) and Scenery background (star sky and parallax nebula baked at device resolution, drawn as unscaled whole-pixel pattern blits; world-locked dust specks) |

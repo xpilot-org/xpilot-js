@@ -15,6 +15,7 @@ import { parseHostPort, parseCertHash, parseJoinTarget } from "../client/src/net
 import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/util";
 import { PKT } from "../client/src/net/proto";
 import { TileCache } from "../client/src/tiles";
+import "./infinity";
 
 test("buf round-trip", () => {
   const w = new Writer(); w.c(7); w.h(-2); w.l(0x4501f4ed); w.s("pilot");

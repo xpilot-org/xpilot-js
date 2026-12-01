@@ -1,5 +1,6 @@
 // Parsing of what a player typed or pasted as a server address, and of the /join query that carries it.
 import { EDGE_PORT, type EdgeTarget } from "./transport";
+import { INFINITY_PATH, INFINITY_WS_PORT, infinityUrl } from "./infinity";
 
 export const GAME_PORT = 15345;
 export type HostPort = { host: string; port?: number; scheme?: string };
@@ -51,12 +52,28 @@ function decodeHash(s: string): Uint8Array | null {
   } catch { return null; }
 }
 
-export type JoinTarget = { host: string; port: number; direct: boolean; edge?: EdgeTarget };
+export type JoinTarget = {
+  host: string; port: number; direct: boolean; edge?: EdgeTarget;
+  /** XPilot Infinity WebSocket listener (xpilot-infinity-v1 on /xpilot); `infinityUrl` when the scheme was given. */
+  proto?: "infinity"; infinityUrl?: string;
+};
 
-/** /join?host=H[&port=P][&direct=1][&edge=H:P][&hash=…]  (also ?server=host[:port]). Null when there is no usable host. */
+/** A pasted ws:// / wss:// URL whose path is /xpilot: an XPilot Infinity WebSocket endpoint. */
+const infinityPaste = (raw: string) => /^\s*wss?:\/\//i.test(raw) && new RegExp(`^\\s*wss?://[^/?#]+${INFINITY_PATH}/?(?:[?#]|\\s*$)`, "i").test(raw);
+
+/** /join?host=H[&port=P][&direct=1][&edge=H:P][&hash=…][&proto=infinity[&scheme=ws|wss]]  (also ?server=host[:port], or
+ *  host=ws[s]://H:P/xpilot). Null when there is no usable host. */
 export function parseJoinTarget(qs: URLSearchParams): JoinTarget | null {
-  const hp = parseHostPort(qs.get("server") || qs.get("host") || "");
+  const raw = qs.get("server") || qs.get("host") || "";
+  const hp = parseHostPort(raw);
   if (!hp || hp.host.length > 253) return null;
+  const pasted = infinityPaste(raw), pq = (qs.get("proto") || "").toLowerCase();
+  if (pasted || pq === "infinity" || pq === "xpilot-infinity-v1") {
+    const port = hp.port ?? port16(qs.get("port") ?? undefined) ?? INFINITY_WS_PORT;
+    const sq = (qs.get("scheme") || "").toLowerCase();
+    const scheme = pasted && (hp.scheme === "ws" || hp.scheme === "wss") ? hp.scheme : sq === "ws" || sq === "wss" ? sq : undefined;
+    return { host: hp.host, port, direct: true, proto: "infinity", ...(scheme ? { infinityUrl: infinityUrl(hp.host, port, scheme as "ws" | "wss") } : {}) };
+  }
   const port = hp.port ?? port16(qs.get("port") ?? undefined) ?? GAME_PORT;
   const dq = (qs.get("direct") || "").toLowerCase(), direct = qs.has("direct") && dq !== "0" && dq !== "false";
   const e = qs.get("edge") ? parseHostPort(qs.get("edge")!) : null, hash = qs.get("hash") ? parseCertHash(qs.get("hash")!) : null;

@@ -3,6 +3,7 @@ import { ClassicClient, Frame } from "./net/classic";
 import { GatewayTransport } from "./net/ws";
 import { authority, connectTransport, lookupListing, type DatagramTransport, type TransportKind } from "./net/transport";
 import { parseJoinTarget, type JoinTarget } from "./net/target";
+import type { InfinityWebSocketTransport } from "./net/infinity";
 import { Renderer, Hud } from "./render";
 import { BINDINGS, HELP, STARTER, keycaps } from "./input";
 import { getPref, setPref, callsign } from "./prefs";
@@ -63,7 +64,9 @@ window.addEventListener("error", () => { dbg.errors = ++stats.errors; });
 // No server picker here: play.xpilot.org's list is the only one. It links to
 //   /join?host=…&port=…   (also accepted: ?server=host[:port]; ?name=/ ?nick= honored if present, then stripped)
 //   /join?host=…&port=…&direct=1[&edge=host:port][&hash=…]   Direct connect: a host that may not be on the meta list. If it is
-//   listed, its published transports are used as usual; if not, only its own xpilot-edge is tried (WebTransport / WSS), never the gateway.
+//   listed, its published transports are used as usual; if not, only its own xpilot-edge is tried (WebTransport / WSS), never the gateway,
+//   then an XPilot Infinity WebSocket listener (wss://host:15347/xpilot).
+//   /join?host=…&port=15347&direct=1&proto=infinity[&scheme=ws|wss]  or  ?host=wss://H:P/xpilot   XPilot Infinity over xpilot-infinity-v1.
 // and anything else (no server, Leave, disconnect) goes back to "/" when served under /join (or legacy /native/).
 const underLobby = /^\/(join|native)(\/|$)/.test(location.pathname);
 const gwBase = qs.get("gw") || `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${underLobby ? "/native-ws" : "/udp"}`;
@@ -114,7 +117,7 @@ function setStatus(s: string, stop = false, error = false) {
   statusEl.scrollTop = statusEl.scrollHeight;   // only actually scrolls once the log is full
 }
 function clearLog() { statusEl.textContent = ""; }
-const forceTransport = (["wt", "wss", "relay"] as const).find(k => k === (qs.get("transport") || "").toLowerCase()) as TransportKind | undefined;
+const forceTransport = (["wt", "wss", "iws", "relay"] as const).find(k => k === (qs.get("transport") || "").toLowerCase()) as TransportKind | undefined;
 let joinAbort: AbortController | null = null;
 async function join() {
   if (!target) return toLobby();
@@ -130,6 +133,7 @@ async function join() {
       host: target.host, port: target.port, relayUrl, force: forceTransport, signal: ac.signal,
       listing: lookupListing, direct: target.direct, edge: target.edge,
       openRelay: (url, kind) => new GatewayTransport(url, kind),
+      infinity: { user: "web", nick, display: "web:0", host: "xpilot.org" }, proto: target.proto, infinityUrl: target.infinityUrl,
     });
   } catch (e) {
     if (joinAbort !== ac) return;
@@ -138,12 +142,12 @@ async function join() {
   }
   if (joinAbort !== ac) { t.close(); return; }
   transport = t;
-  dbg.transport = t.label; dbg.transportUrl = t.kind === "relay" ? relayUrl : t.kind;
+  const iws = t.kind === "iws" ? t as InfinityWebSocketTransport : null;
+  dbg.transport = t.label; dbg.transportUrl = t.kind === "relay" ? relayUrl : iws ? iws.url : t.kind;
   t.onClose = r => { if (transport === t) ended(r); };
   const c = client = new ClassicClient((p, d) => t.send(p, d), { nick, contactPort: target.port, view: { w: view.viewW, h: view.viewH } });
   c.rebind = () => t.rebind();
   c.setTuning(tuning);
-  t.onDatagram = (p, d) => c.input(p, d);
   c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); canvas.focus({ preventScroll: true }); } };
   c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; };
   c.onFrame = f => { prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f); };
@@ -152,7 +156,13 @@ async function join() {
   c.onPlayers = () => { dbg.players = c.players.size; dbg.selfId = c.selfId; dbg.selfName = c.players.get(c.selfId)?.name || ""; dbg.nick = c.nick; dbg.selfFlagged = c.selfFlagged; };
   c.onPickup = (item, n) => { if (performance.now() - joinedAt > 1500) R.pickup(item, n); };
   c.onClose = r => { if (client === c) { hud.messages.push({ text: `*** ${sentence(r, true)}`, t: performance.now() }); ended(r); } };
-  c.start();
+  if (iws?.admitted) {   // XPilot Infinity: admitted by the transport already; no contact/verify, and the session can resume
+    c.onSessionToken = tok => iws.setResumeToken(tok);
+    iws.onResumed = () => c.resumed();
+    iws.onNotice = m => { hud.messages.push({ text: `*** ${m}`, t: performance.now() }); if (c.phase !== "playing") setStatus(m); };
+    c.startSession(iws.admitted.version, iws.admitted.nick);
+  } else c.start();
+  t.onDatagram = (p, d) => c.input(p, d);   // after start: an Infinity transport hands over records that arrived since admission
 }
 /** The game ended or never started. After playing: back to the server list. Before: say why, offer Retry / Back. */
 function ended(reason: string) {

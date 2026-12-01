@@ -52,7 +52,11 @@ const emptyFrame = (loops: number): Frame => ({ loops, recvAt: now(), self: null
   asteroids: [], wormholes: [], damaged: 0, destruct: 0, shutdown: null, thrustTime: null, shieldTime: null, phasingTime: null,
   roundDelay: null, timeLeft: -1, eyes: -1, modifiers: "" });
 
-type Phase = "contact" | "queue" | "verify" | "setup" | "play" | "playing" | "closed";
+type Phase = "contact" | "queue" | "verify" | "confirm" | "setup" | "play" | "playing" | "closed";
+/** PKT_SESSION_TOKEN (XPilot Infinity session_token.h): 4 × u32 after PKT_MAGIC in a reconnect-capable session confirmation. */
+const PKT_SESSION_TOKEN = 64;
+/** Session protocol versions that send PKT_SESSION_TOKEN (Game_transport_protocol_supports_reconnect). */
+const TOKEN_VERSIONS = new Set([0x4f17, 0x4503, 0x4f1a, 0x4506, 0x4f1b, 0x4507]);
 
 /** PKT_SELF_ITEMS body after the type byte: a u32 bitmask of the item types you own, then one count byte per set bit
  *  (Receive_self_items). Types without a bit are 0: the packet always carries the whole inventory. */
@@ -118,6 +122,24 @@ export class ClassicClient {
     this.setView(this.opts.view.w, this.opts.view.h, false);
   }
 
+  /** XPilot Infinity fixed-endpoint session (xpilot-infinity-v1): the transport already did the admission (GAME_REPLY
+   *  selected `version`), so there is no contact, queue or PKT_VERIFY. The server's first reliable data is PKT_MAGIC
+   *  (+ PKT_SESSION_TOKEN); the rest of the stream is the ordinary game protocol, on the contact port as far as we care. */
+  startSession(version: number, nick = this.nick, label = "XPilot Infinity") {
+    this.version = this.clientVersion = this.serverVersion = version;
+    this.nick = nick; this.loginPort = this.opts.contactPort; this.phase = "confirm"; this.session = true; this.tries = 0; this.lastTry = now();
+    this.status(`${label} ${this.isPoly ? "NG" : "classic"} session (protocol ${version.toString(16)}) as ${nick}; waiting for the server…`);
+    this.timer = setInterval(() => this.tick(), 250);
+  }
+  /** Resumption token from the session confirmation (hand it to the transport so it can reattach after a drop). */
+  sessionToken: [number, number, number, number] | null = null;
+  onSessionToken: (t: [number, number, number, number]) => void = () => {};
+  /** The transport reattached the session on a new socket: like netclient.c, drop partial frames and resend the keyboard. */
+  resumed() {
+    this.frame = null;
+    if (this.phase === "playing") { this.keyChange++; this.sendKeyboard(); } else this.flush();
+  }
+
   start() {
     this.phase = "contact"; this.tries = 0;
     this.status(`Contacting server…`);
@@ -172,6 +194,8 @@ export class ClassicClient {
         }
         if (++this.tries > 6) return this.finish("Server did not verify us."); this.lastTry = t; this.sendVerify();
       }
+    } else if (this.phase === "confirm") {
+      if (t - this.lastTry > 10000) return this.finish("Server did not confirm the session.");
     } else if (this.phase === "play") {
       if (t - this.lastTry > 1500) { if (++this.tries > 10) return this.finish("Server did not start play."); this.lastTry = t; this.sendPlay(); }
     } else if (this.phase === "playing") {
@@ -229,6 +253,14 @@ export class ClassicClient {
     }
   }
 
+  /** Map received: ask to play. On a fixed-endpoint session the map's last ACK and the PLAY would share one record, and the
+   *  server (still draining reliable data) discards SHAPE/PLAY there, so PLAY goes out from the next tick instead. */
+  private beginPlay() {
+    this.phase = "play"; this.tries = 0; this.status("Starting play…");
+    if (this.session) { this.lastTry = now() - 1300; return; }
+    this.lastTry = now(); this.sendPlay();
+  }
+  private session = false;
   private sendVerify() { this.w.c(PKT.VERIFY).s(this.opts.real).s(this.nick).s(this.opts.display); this.flush(); }
   private sendPlay() {
     const w = this.w;
@@ -450,6 +482,17 @@ export class ClassicClient {
   private setupHdr: Setup | null = null;
 
   private reliable(r: Reader): boolean {
+    if (this.phase === "confirm") {   // fixed-endpoint session: PKT_MAGIC %u [PKT_SESSION_TOKEN %u%u%u%u] (Net_verify, gameplay_session branch)
+      if (r.u8() !== PKT.MAGIC) throw new Error("expected magic");
+      r.u32();
+      if (TOKEN_VERSIONS.has(this.version)) {
+        if (r.u8() !== PKT_SESSION_TOKEN) throw new Error("expected session token");
+        const tok: [number, number, number, number] = [r.u32(), r.u32(), r.u32(), r.u32()];
+        this.sessionToken = tok; this.onSessionToken(tok);
+      }
+      this.phase = "setup"; this.status("Receiving map…");
+      return true;
+    }
     if (this.phase === "verify") {
       if (r.u8() !== PKT.REPLY) throw new Error("expected verify reply");
       const replyTo = r.u8(), result = r.u8();
@@ -482,16 +525,14 @@ export class ClassicClient {
       const raw = r.bytes(s.mapDataLen);
       if (this.isPoly) {
         this.setup = s; this.map = new PolyMap(s, raw.slice()); this.onMap(this.map);
-        this.phase = "play"; this.tries = 0; this.lastTry = now(); this.status("Starting play…");
-        this.sendPlay();
+        this.beginPlay();
         return true;
       }
       if (s.mapOrder !== 1 && s.mapOrder !== 3) throw new Error("unknown map order " + s.mapOrder);
       // order 3 is uncompressed; pad a short blob with space so every block index is defined
       const data = s.mapOrder === 3 ? (() => { const d = new Uint8Array(s.x * s.y); d.set(raw); return d; })() : uncompressMap(raw, s.mapDataLen, s.x * s.y);
       this.setup = s; this.map = new GameMap(s, data); this.onMap(this.map);
-      this.phase = "play"; this.tries = 0; this.lastTry = now(); this.status("Starting play…");
-      this.sendPlay();
+      this.beginPlay();
       return true;
     }
     const type = r.p < r.end ? r.b[r.p] : -1;
