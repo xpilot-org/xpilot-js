@@ -16,7 +16,7 @@ ws.onmessage = e => { const m = JSON.parse(e.data); if (pend.has(m.id)) { pend.g
   if (m.method === "Network.responseReceived") sizes[m.params.requestId] = m.params.response.url;
   if (m.method === "Network.loadingFinished") { bytes += m.params.encodedDataLength; const u = sizes[m.params.requestId]; if (u && !u.includes("servers.json")) console.log("  loaded", u.replace(/^https?:\/\/[^/]+/, ""), m.params.encodedDataLength, "B"); }
   if (m.method === "Runtime.consoleAPICalled") console.log("  page:", m.params.args.map(a => a.value ?? a.description).join(" ").slice(0, 300));
-  if (m.method === "Runtime.exceptionThrown") { EXC.push(m.params.exceptionDetails); console.log("  EXC:", JSON.stringify(m.params.exceptionDetails).slice(0, 400)); } };
+  if (m.method === "Runtime.exceptionThrown") { EXC.push(m.params.exceptionDetails); console.log("  EXC:", JSON.stringify(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails).slice(0, 600)); } };
 const send = (method, params = {}) => new Promise(r => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
 const ev = async e => (await send("Runtime.evaluate", { expression: e, awaitPromise: true, returnByValue: true })).result.result?.value;
 const shot = async n => { const r = await send("Page.captureScreenshot", { format: "png" }); writeFileSync(`${OUT}/${n}.png`, Buffer.from(r.result.data, "base64")); console.log("  shot", `${OUT}/${n}.png`); };
