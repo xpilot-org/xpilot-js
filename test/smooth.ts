@@ -120,6 +120,44 @@ test("turn prediction: the nose turns at once, matches the server once it catche
   const d2 = tp.step(6000, 0, (end.auth + 64) % RES, lag); assert.ok(Math.abs(wrapDelta(d2 - (end.auth + 64), RES)) < 1e-6);
 });
 
+test("turn prediction: no backward snap after releasing A/S at 80–120 ms RTT (TNG-like physics)", () => {
+  // game1-like: 50 Hz, timeStep 0.25 (gameSpeed/FPS), turnspeed 40, turnresistance 0.22. The authoritative heading
+  // the client sees is the server's heading delayed by keyRtt + playout (the same lagMs we pass the predictor).
+  const RES = 128, tickMs = 20, timeStep = 0.25, turnspeed = 40, resist = 0.22;
+  const press = (rtt: number, delay: number) => {
+    const lagMs = rtt + delay, tp = new TurnPredictor(RES);
+    let sdir = 0, svel = 0, nextTick = 0;
+    const turnAt = (t: number) => (t >= 1000 && t < 1600) || (t >= 2800 && t < 3400) ? 1 : 0;
+    const out: { t: number; d: number; auth: number }[] = [];
+    for (let t = 0; t < 5000; t += 1000 / 120) {
+      while (nextTick <= t) {
+        const keys = turnAt(nextTick - lagMs);
+        svel += keys * turnspeed * timeStep; if (resist) svel *= resist;
+        sdir += svel; while (sdir < 0) sdir += RES; while (sdir >= RES) sdir -= RES;
+        if (!resist) svel = 0;
+        nextTick += tickMs;
+      }
+      out.push({ t, d: tp.step(t, turnAt(t), sdir, lagMs), auth: sdir });
+    }
+    const at = (t: number) => out.find(o => o.t >= t)!;
+    // second turn (rate already learned): the nose must move at once, then never go backward after release
+    assert.ok(wrapDelta(at(2830).d - at(2800).d, RES) > 1.5, `rtt ${rtt}: immediate turn`);
+    let u = at(3390).d, peak = u, back = 0;
+    for (const e of out.filter(o => o.t >= 3400 && o.t <= 4800)) {
+      const du = wrapDelta(e.d - u, RES); u = e.d;
+      if (du > 0) peak += du;
+      if (du < -0.15) back = Math.min(back, du);
+    }
+    assert.ok(back === 0, `rtt ${rtt}: no backward snap after release (worst ${back.toFixed(3)} units)`);
+    const end = at(4800);
+    const ahead = wrapDelta(end.d - end.auth, RES);
+    assert.ok(ahead >= -0.5 && ahead < 3, `rtt ${rtt}: ended on or slightly ahead of the server (${ahead.toFixed(2)}), not behind or wildly over`);
+    return { rate: tp.rate, back, ahead };
+  };
+  const a = press(80, 30), b = press(120, 30);
+  assert.ok(a.rate > 0.1 && a.rate < 0.18 && b.rate > 0.1 && b.rate < 0.18, `learned rates ${a.rate}, ${b.rate}`);
+});
+
 test("marking lights default to the leftmost / rightmost hull points (Parse_shape_str)", async () => {
   const { shipLights } = await import("../client/src/render");
   const l = shipLights([[15, 0], [-9, 8], [-9, -8]]);
