@@ -40,14 +40,15 @@ export class Fx {
     // space dust in the ship's own plane (world-locked 1:1): crisp sparse specks that make speed and drift readable
     { const S = 512, d = mk(S, S), q = d.getContext("2d")!;
       for (let i = 0; i < 64; i++) { const x = R() * S, y = R() * S, big = R() < 0.18, r = big ? 1.1 + R() * 0.5 : 0.6 + R() * 0.4, a = big ? 0.75 : 0.42 + R() * 0.3;
-        for (const [ox, oy] of [[0, 0], [S, 0], [-S, 0], [0, S], [0, -S]]) { q.fillStyle = R() < 0.25 ? `rgba(170,215,255,${a})` : `rgba(230,238,255,${a})`; q.beginPath(); q.arc(x + ox, y + oy, r, 0, 7); q.fill(); } }
+        q.fillStyle = R() < 0.25 ? `rgba(170,215,255,${a})` : `rgba(230,238,255,${a})`;
+        for (let ox = -S; ox <= S; ox += S) for (let oy = -S; oy <= S; oy += S) { q.beginPath(); q.arc(x + ox, y + oy, r, 0, 7); q.fill(); } }
       this.dustPat = g.createPattern(d, "repeat"); }
     // nebula: a handful of very soft colour clouds on a 1024 tile (drawn at low alpha, barely-there wisps)
     const N = 1024, c = mk(N, N), s = c.getContext("2d")!, hues = [[60, 120, 255], [150, 70, 220], [30, 200, 210], [220, 80, 140]];
     const base = Math.floor(R() * hues.length);
     for (let i = 0; i < 9; i++) {
       const [r, gg, b] = hues[(base + (i % 2 ? 1 : 0) + (i > 6 ? 2 : 0)) % hues.length], x = R() * N, y = R() * N, rad = 140 + R() * 260;
-      for (const [dx, dy] of [[0, 0], [N, 0], [-N, 0], [0, N], [0, -N]]) {   // wrap so the tile seams vanish
+      for (let dx = -N; dx <= N; dx += N) for (let dy = -N; dy <= N; dy += N) {   // all 9 toroidal copies (corners too): no tile seams
         const gr = s.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, rad);
         gr.addColorStop(0, `rgba(${r},${gg},${b},0.07)`); gr.addColorStop(0.5, `rgba(${r},${gg},${b},0.025)`); gr.addColorStop(1, `rgba(${r},${gg},${b},0)`);
         s.fillStyle = gr; s.fillRect(0, 0, N, N);

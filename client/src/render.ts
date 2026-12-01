@@ -662,13 +662,17 @@ export class Renderer {
       g.font = `600 12px ${FONT}`; g.fillStyle = COLORS.accent; g.textAlign = "right"; g.textBaseline = "alphabetic";
       let name = m.setup.name || "XPilot"; while (name.length > 4 && g.measureText(name).width > rw) name = name.slice(0, -2).trimEnd() + "…";
       g.fillText(name, rx + rw, ry + 11); g.textAlign = "left"; ry += 18;
-      g.drawImage(this.radar, rx, ry, rw, rh); g.strokeStyle = COLORS.panelLine; g.lineWidth = 1; g.strokeRect(rx + 0.5, ry + 0.5, rw, rh);
+      // same rounded pane as the HUD panels: contents clipped to the rounded rect, border drawn on top
+      const rr = () => { g.beginPath(); g.roundRect(rx + 0.5, ry + 0.5, rw, rh, 6); };
+      g.save(); rr(); g.fillStyle = COLORS.panel; g.fill(); g.clip();
+      g.drawImage(this.radar, rx, ry, rw, rh);
       if (f) for (const d of f.radar) { const friend = d.size & 0x80, z = Math.max(2, (d.size & 7) + 1);
         g.fillStyle = friend ? "#6b8cff" : "#ffffff"; g.fillRect(rx + d.x * rw - z / 2, ry + rh - d.y * rh - z / 2, z, z); }
       const MW = m.setup.width, MH = m.setup.height, sx = ((this.camX % MW) + MW) % MW, sy = ((this.camY % MH) + MH) % MH;
       g.fillStyle = COLORS.accent; g.fillRect(rx + (sx / MW) * rw - 2, ry + rh - (sy / MH) * rh - 2, 4, 4);
       // view rectangle
       g.strokeStyle = "rgba(34,211,238,0.45)"; const vw = W / this.scale, vh = H / this.scale; g.strokeRect(rx + ((sx - vw / 2) / MW) * rw, ry + rh - ((sy + vh / 2) / MH) * rh, (vw / MW) * rw, (vh / MH) * rh);
+      g.restore(); rr(); g.strokeStyle = COLORS.panelLine; g.lineWidth = 1; g.stroke();
       ry += rh + 10;
     }
     // scoreboard
