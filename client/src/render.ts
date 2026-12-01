@@ -4,7 +4,7 @@
 import { GameMap } from "./net/map";
 import { PolyMap, STYLE } from "./net/polymap";
 import { Fx } from "./fx";
-import { Terrain, BIOMES, BIOME_P } from "./terrain";
+import { Terrain, BIOMES, BIOME_P, wallWobble } from "./terrain";
 import { itemSprite } from "./items";
 import type { ClassicClient, Frame, ShipObj, Self } from "./net/classic";
 import { SETUP, BLOCK_SZ as B, RES, DEBRIS_TYPES, MAX_STATION_FUEL , MAX_VIEW_SIZE } from "./net/proto";
@@ -341,15 +341,11 @@ export class Renderer {
     // Scenery: walls a little less perfect. Every wall vertex is nudged by a smooth, map-periodic noise field (±2 px in
     // world units, a function of world position only, so neighbouring blocks still meet exactly and fill + outline agree),
     // edges are subdivided so the wobble shows, and convex outline corners are rounded off (r ≈ 5 px).
-    const org = sceneryFill, MWw = m.X * B, MHw = m.Y * B, LS = B / 2, NX = m.X * 2, NY = m.Y * 2, AMP = 2;
-    const hsh = (ix: number, iy: number, o: number) => { ix = ((ix % NX) + NX) % NX; iy = ((iy % NY) + NY) % NY;
-      let h = Math.imul(ix * 374761393 + iy * 668265263 + o * 2246822519, 1274126177); h ^= h >>> 13; h = Math.imul(h, 1103515245); return ((h >>> 8) & 0xffff) / 32767.5 - 1; };
-    const nz = (x: number, y: number, o: number) => { const fx = x / LS, fy = y / LS, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
-      const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty), a = hsh(x0, y0, o), b = hsh(x0 + 1, y0, o), c = hsh(x0, y0 + 1, o), d = hsh(x0 + 1, y0 + 1, o);
-      return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy; };
-    // world point (unwrapped wx, wy; noise sampled map-periodically) → screen
-    const SP = (wx: number, wy: number): [number, number] => { const px = ((wx % MWw) + MWw) % MWw, py = ((wy % MHw) + MHw) % MHw;
-      return [cx + (wx + AMP * nz(px, py, 1) - camX) * k, cy - (wy + AMP * nz(px, py, 2) - camY) * k]; };
+    const org = sceneryFill;
+    if (org && (!this.wobble || this.wobbleKey !== m)) { this.wobble = wallWobble(m.X, m.Y); this.wobbleKey = m; }
+    const WB = this.wobble!;
+    // world point (unwrapped wx, wy; the wobble is map-periodic) → screen
+    const SP = (wx: number, wy: number): [number, number] => { const d = WB(wx, wy); return [cx + (wx + d[0] - camX) * k, cy - (wy + d[1] - camY) * k]; };
     const SUB = 3, R5 = 5;
     // one closed block polygon (world points, CCW in y-up), each edge flagged as outline or not; corners flagged convex get rounded
     const orgPoly = (P: Path2D, pts: [number, number][], out: boolean[], round: boolean[]) => {
@@ -670,7 +666,7 @@ export class Renderer {
     g.font = `12px ${FONT}`; let t = c.text; const room = maxW - pw - 7;
     if (g.measureText(t).width > room) { while (t.length && g.measureText(t + "…").width > room) t = t.slice(0, -1); t += "…"; }
     const total = pw + 7 + g.measureText(t).width; if (measureOnly) return total;
-    g.fillStyle = c.to ? "#ffd166" : "#7cff6b"; g.beginPath(); g.roundRect(x, y - 12, pw, 16, 8); g.fill();
+    g.fillStyle = c.to ? "#ffd166" : "#7cff6b"; g.beginPath(); g.roundRect(x, y - 12, pw, 16, 3.5); g.fill();
     g.font = `700 11px ${FONT}`; g.fillStyle = "#04140a"; g.textAlign = "left"; g.fillText(name, x + 6, y);
     g.font = `12px ${FONT}`; g.fillStyle = "#9dff8c"; g.fillText(t, x + pw + 7, y);
     return total;
@@ -690,7 +686,7 @@ export class Renderer {
 
   /** item pickups float up off the ship ("+1 Afterburner"), ~2.4 s; same item while still showing adds up */
   toasts: { item: number; n: number; t: number; slot: number }[] = [];
-  shipSX = NaN; shipSY = NaN;
+  shipSX = NaN; shipSY = NaN; private wobble: ((x: number, y: number) => [number, number]) | null = null; private wobbleKey: unknown = null;
   pickup(item: number, n: number) {
     const now = performance.now(), t = this.toasts.find(o => o.item === item && now - o.t < 900);
     if (t) { t.n += n; return; }
@@ -725,11 +721,9 @@ export class Renderer {
     if (m && this.radar) {
       const rw = this.radar.width / 2, rh = this.radar.height / 2, rx = W - rw - 12;
       // one rounded pane like the others: MAP NAME header inside the top, the radar below it (clipped to the corners)
-      const ry0 = ry, rr = () => { g.beginPath(); g.roundRect(rx + 0.5, ry0 + 0.5, rw, rh + 24, 6); };
+      // the radar fills its rounded pane; MAP NAME is overlaid top-left (drawn after the radar, below)
+      const ry0 = ry, rr = () => { g.beginPath(); g.roundRect(rx + 0.5, ry0 + 0.5, rw, rh, 6); };
       g.save(); rr(); g.fillStyle = COLORS.panel; g.fill(); g.clip();
-      g.font = `600 11px ${FONT}`; g.fillStyle = COLORS.accent; g.textAlign = "left"; g.textBaseline = "alphabetic";
-      let name = (m.setup.name || "XPilot").toUpperCase(); while (name.length > 4 && g.measureText(name).width > rw - 20) name = name.slice(0, -2).trimEnd() + "…";
-      g.fillText(name, rx + 10, ry + 16); ry += 24;
       g.drawImage(this.radar, rx, ry, rw, rh);
       if (f) for (const d of f.radar) { const friend = d.size & 0x80, z = Math.max(2, (d.size & 7) + 1);
         g.fillStyle = friend ? "#6b8cff" : "#ffffff"; g.fillRect(rx + d.x * rw - z / 2, ry + rh - d.y * rh - z / 2, z, z); }
@@ -737,6 +731,12 @@ export class Renderer {
       g.fillStyle = COLORS.accent; g.fillRect(rx + (sx / MW) * rw - 2, ry + rh - (sy / MH) * rh - 2, 4, 4);
       // view rectangle
       g.strokeStyle = "rgba(34,211,238,0.45)"; const vw = W / this.scale, vh = H / this.scale; g.strokeRect(rx + ((sx - vw / 2) / MW) * rw, ry + rh - ((sy + vh / 2) / MH) * rh, (vw / MW) * rw, (vh / MH) * rh);
+      { // overlaid map name: a soft dark fade behind it plus a text shadow keep it readable over bright radar walls
+        g.font = `600 11px ${FONT}`; g.textAlign = "left"; g.textBaseline = "alphabetic";
+        let name = (m.setup.name || "XPilot").toUpperCase(); while (name.length > 4 && g.measureText(name).width > rw - 20) name = name.slice(0, -2).trimEnd() + "…";
+        const fade = g.createLinearGradient(0, ry, 0, ry + 26); fade.addColorStop(0, "rgba(4,10,20,0.7)"); fade.addColorStop(1, "rgba(4,10,20,0)");
+        g.fillStyle = fade; g.fillRect(rx, ry, rw, 26);
+        g.shadowColor = "rgba(0,0,0,0.95)"; g.shadowBlur = 4; g.fillStyle = COLORS.accent; g.fillText(name, rx + 9, ry + 15); g.shadowBlur = 0; }
       g.restore(); rr(); g.strokeStyle = COLORS.panelLine; g.lineWidth = 1; g.stroke();
       ry += rh + 10;
     }
@@ -764,11 +764,11 @@ export class Renderer {
     // ship status (top-left, under the bar): fuel bar + SPD/PWR/TRN, then the items you carry in a left-aligned column
     const s = f?.self;
     if (s) {
-      const w = 264, x = 12, y0 = 52, y = y0 + 20;   // room for "FUEL 1170" + "SPD 12 · PWR 45 · TRN 40" at 11px
+      const w = 264, x = 12, y0 = 52, y = y0 + 12;   // name → bar gap matches bar → stats line   // room for "FUEL 1170" + "SPD 12 · PWR 45 · TRN 40" at 11px
       // PILOT NAME header inside the top of the status pane (like MAP NAME in the radar pane and PILOTS in the list)
       // (the server's name for us once known, else the nick we joined with: never blank while playing)
       const me = (client.players.get(client.selfId)?.name || client.nick || "").toUpperCase();
-      this.panel(x, y0, w, 64);
+      this.panel(x, y0, w, 56);
       g.font = `600 11px ${FONT}`; g.fillStyle = COLORS.accent; g.textAlign = "left"; g.textBaseline = "alphabetic"; g.fillText(me, x + 12, y0 + 16);
       const frac = s.fuelMax > 0 ? Math.max(0, Math.min(1, s.fuelSum / s.fuelMax)) : 0;
       g.fillStyle = "rgba(255,176,46,0.18)"; g.fillRect(x + 12, y + 12, w - 24, 8);

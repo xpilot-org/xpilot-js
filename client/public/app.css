@@ -48,13 +48,13 @@ kbd { display:inline-block; min-width:1.9em; padding:2px 7px 3px; margin:0 2px; 
 .khead { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; } .khead h2 { margin:0; }
 #keysclose { background:transparent; border:0; outline:none; color:var(--dim); border-radius:8px; padding:4px 6px; cursor:pointer; font-size:12px; display:inline-flex; align-items:center; gap:6px; }
 #keysclose:hover { background:rgba(34,211,238,.08); color:#fff; border:0; } #keysclose:focus-visible { box-shadow:0 0 0 2px rgba(34,211,238,.45); }
-#keyhint { position:fixed; right:12px; bottom:56px; z-index:3; padding:10px 12px 9px; border-radius:10px; background:rgba(4,10,20,.78);
+#keyhint { position:fixed; right:12px; bottom:14px; z-index:3; padding:10px 12px 32px; border-radius:10px; background:rgba(4,10,20,.78);
   border:1px solid var(--line); box-shadow:0 4px 18px rgba(0,0,0,.4); transition:opacity .6s; font-size:12px; color:var(--text); backdrop-filter:blur(3px); }
 #keyhint.hidden { display:none; } #keyhint.quiet { opacity:.38; } #keyhint:hover { opacity:1; }
 #keyhint ul { list-style:none; margin:0; padding:0; display:grid; grid-template-columns:auto auto; gap:6px 14px; }
 #keyhint li { display:flex; align-items:center; gap:6px; } #keyhint li span { color:var(--dim); }
 #keyhint li kbd { margin:0; } #keyhint li kbd + kbd { margin-left:2px; }
-@media (max-width:900px) { #keyhint { bottom:118px; } }
+@media (max-width:900px) { #keyhint { bottom:76px; } }
 @media (max-width:520px) { #keyhint { display:none !important; } }
 @media (max-width:640px) { .srv { grid-template-columns: 1fr 1fr; } .srv .v, .srv .m { display:none; } }
 .srv .jn { padding:4px 14px; border-radius:6px; border:1px solid var(--cyan); background:var(--cyan); color:#04121a; font-weight:600; cursor:pointer; }
@@ -91,7 +91,8 @@ a.allsrv { color:var(--cyan); text-decoration:none; white-space:nowrap; } a.alls
 .zoom button:hover { color:var(--text); background:rgba(34,211,238,.08); } #zval { min-width:48px; font-variant-numeric:tabular-nums; }
 .tog { background:transparent; border:1px solid var(--line); color:var(--dim); border-radius:8px; padding:3px 10px; font-size:12px; cursor:pointer; height:auto; }
 .tog:hover { color:var(--text); } .tog.on { color:#04121a; background:var(--cyan); border-color:var(--cyan); box-shadow:0 0 10px rgba(34,211,238,.45); }
-#hintq { position:fixed; right:14px; bottom:14px; z-index:3; width:34px; height:34px; border-radius:50%; padding:0; font:600 15px/1 var(--mono);
+/* small round "?" in the bottom-right corner: inside the starter card while it shows, alone in the screen corner after */
+#hintq { position:fixed; right:20px; bottom:20px; z-index:4; width:22px; height:22px; border-radius:50%; padding:0; font:600 12px/1 var(--mono);
   color:var(--cyan); background:rgba(4,10,20,.8); border:1px solid rgba(34,211,238,.45); cursor:pointer; box-shadow:0 2px 12px rgba(0,0,0,.45); }
 #hintq:hover, #hintq.open { background:rgba(34,211,238,.16); } #hintq.hidden { display:none; }
-@media (max-width:900px) { #hintq { bottom:76px; } }
+@media (max-width:900px) { #hintq { bottom:82px; } }

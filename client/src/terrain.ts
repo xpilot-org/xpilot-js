@@ -94,13 +94,26 @@ function biomeTile(seed: number, biome: Biome): HTMLCanvasElement {
 }
 
 // ---------------------------------------------------------------- surface features
-interface ChunkArt { fill: Path2D[]; stroke: Path2D[]; glow: Path2D[] }   // indexed by biome
+interface ChunkArt { fill: Path2D[]; stroke: Path2D[]; glow: Path2D[]; fill2: Path2D[]; stroke2: Path2D[] }   // indexed by biome; *2 = second tone
+/** Scenery wall wobble for block maps: a smooth displacement field (±amp world px), periodic over the map so wrap edges
+ *  match, a function of world position only (shared vertices move together). Used by the wall renderer AND the crust
+ *  decorations, so growth stays glued to the drawn edge. */
+export function wallWobble(X: number, Y: number, amp = 2): (wx: number, wy: number) => [number, number] {
+  const MW = X * B, MH = Y * B, LS = B / 2, NX = X * 2, NY = Y * 2;
+  const hsh = (ix: number, iy: number, o: number) => { ix = ((ix % NX) + NX) % NX; iy = ((iy % NY) + NY) % NY;
+    let h = Math.imul(ix * 374761393 + iy * 668265263 + o * 2246822519, 1274126177); h ^= h >>> 13; h = Math.imul(h, 1103515245); return ((h >>> 8) & 0xffff) / 32767.5 - 1; };
+  const nz = (x: number, y: number, o: number) => { const fx = x / LS, fy = y / LS, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+    const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty), a = hsh(x0, y0, o), b = hsh(x0 + 1, y0, o), c = hsh(x0, y0 + 1, o), d = hsh(x0 + 1, y0 + 1, o);
+    return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy; };
+  return (wx, wy) => { const px = ((wx % MW) + MW) % MW, py = ((wy % MH) + MH) % MH; return [amp * nz(px, py, 1), amp * nz(px, py, 2)]; };
+}
+let WARP: ((x: number, y: number) => [number, number]) | null = null;   // set while decorating a block map
 const FEAT = [   // per biome: fill, stroke, glow colours
   { fill: "rgba(70,82,104,0.85)", stroke: "rgba(150,170,210,0.45)", glow: "" },                          // basalt crags
   { fill: "rgba(150,72,40,0.85)", stroke: "rgba(255,160,100,0.5)", glow: "" },                            // sandstone ledges
   { fill: "rgba(40,30,36,0.9)", stroke: "rgba(255,120,40,0.55)", glow: "rgba(255,140,40,0.8)" },          // magma vents
   { fill: "rgba(120,190,235,0.35)", stroke: "rgba(200,240,255,0.7)", glow: "rgba(190,240,255,0.6)" },     // icicles / frost
-  { fill: "rgba(46,128,52,0.9)", stroke: "rgba(140,230,90,0.75)", glow: "rgba(190,255,140,0.75)" },        // jungle: moss cushions, grass, vines
+  { fill: "rgba(30,84,38,0.95)", stroke: "rgba(62,140,58,0.95)", glow: "rgba(200,255,150,0.8)", fill2: "rgba(104,178,72,0.85)", stroke2: "rgba(176,238,112,0.85)" },   // jungle: moss mat + highlights, blades + lit tips
   { fill: "rgba(110,60,160,0.75)", stroke: "rgba(215,170,255,0.7)", glow: "rgba(220,170,255,0.65)" },     // crystal clusters
   { fill: "rgba(120,96,52,0.9)", stroke: "rgba(230,195,120,0.55)", glow: "rgba(255,90,70,0.6)" },          // riveted brass
   { fill: "rgba(140,110,30,0.85)", stroke: "rgba(250,220,90,0.5)", glow: "rgba(255,230,90,0.55)" },       // sulfur crusts
@@ -114,8 +127,9 @@ export const MASK_RES = 3;   // biome mask pixels per block (bilinear-smoothed w
 function decorate(art: ChunkArt, b: Biome, px: number, py: number, qx: number, qy: number, nx: number, ny: number, seed: number) {
   const R = rng(seed), len = Math.hypot(qx - px, qy - py); if (len < 4) return;
   const tx = (qx - px) / len, ty = (qy - py) / len, D = 7;
-  const at = (s: number, d: number): [number, number] => { s = Math.max(0.8, Math.min(len - 0.8, s)); d = Math.min(D, d); return [px + tx * s + nx * d, py + ty * s + ny * d]; };
-  const F = art.fill[b], S = art.stroke[b], G = art.glow[b];
+  const at = (s: number, d: number): [number, number] => { s = Math.max(2.5, Math.min(len - 2.5, s)); d = Math.min(D, d);
+    const x = px + tx * s + nx * d, y = py + ty * s + ny * d; if (!WARP) return [x, y]; const w = WARP(x, y); return [x + w[0], y + w[1]]; };
+  const F = art.fill[b], S = art.stroke[b], G = art.glow[b], F2 = art.fill2[b], S2 = art.stroke2[b];
   const dot = (P: Path2D, c: [number, number], r: number) => { P.moveTo(c[0] + r, c[1]); P.arc(c[0], c[1], r, 0, 7); };
   const poly = (P: Path2D, pts: [number, number][], close = true) => { P.moveTo(...pts[0]); for (let i = 1; i < pts.length; i++) P.lineTo(...pts[i]); if (close) P.closePath(); };
   const mood = R();                       // per-segment character: sparse (bare rock) … dense (overgrown)
@@ -125,6 +139,15 @@ function decorate(art: ChunkArt, b: Biome, px: number, py: number, qx: number, q
   if (b === 6) {
     if (R() < 0.6) { const d = 4.2 + R() * 1.2, a0 = 1.5 + R() * 4, a1 = len - 1.5 - R() * 4; S.moveTo(...at(a0, d)); S.lineTo(...at(a1, d)); S.moveTo(...at(a0, d + 1.6)); S.lineTo(...at(a1, d + 1.6)); }
     else { S.moveTo(...at(0.8, 3)); S.lineTo(...at(len - 0.8, 3)); }
+  }
+  if (b === 4) {   // plush moss mat hugging the whole crust: an undulating band (dark) with lighter cushion tops
+    const n = Math.max(2, Math.round(len / 4)); const top: [number, number][] = [];
+    for (let k = 0; k <= n; k++) top.push(at(len * k / n, 1.1 + 1.6 * R() * (k % 2 ? 1 : 0.6)));
+    F.moveTo(...at(0, 0.15)); F.lineTo(...top[0]);
+    for (let k = 1; k <= n; k++) { const a0 = top[k - 1], a1 = top[k]; F.quadraticCurveTo(a0[0] + (a1[0] - a0[0]) * 0.5 + nx * 0.9, a0[1] + (a1[1] - a0[1]) * 0.5 + ny * 0.9, a1[0], a1[1]); }
+    F.lineTo(...at(len, 0.15)); F.closePath();
+    for (let k = 0; k < n; k++) if (R() < 0.7) { const c = at(len * (k + 0.5) / n + (R() - 0.5) * 2, 1.2 + R() * 1.2), rr = 0.7 + R() * 0.8;
+      F2.moveTo(c[0] + rr * 1.5, c[1]); F2.ellipse(c[0], c[1], rr * 1.5, rr, Math.atan2(ty, tx), 0, 7); }
   }
   let s = 1.5 + R() * 6 * gapK;
   while (s < len - 1.5) {
@@ -153,26 +176,27 @@ function decorate(art: ChunkArt, b: Biome, px: number, py: number, qx: number, q
         const a = at(o - w / 2, 0.3), tip = at(o + (R() - 0.5), h), e = at(o + w / 2, 0.3); poly(F, [a, tip, e]); S.moveTo(...a); S.lineTo(...tip); }
       if (R() < 0.2) dot(G, at(s + 3, 1 + R() * 3), 0.7);
       s += n * 1.5;
-    } else if (b === 4) { // jungle: moss cushions along the crust, grass tufts, hanging leafy vines, ferns, glowing spores
+    } else if (b === 4) { // jungle: a moss mat along the crust, with grass clumps, hanging vine tufts, ferns and spores
       const r = R();
-      if (big || r < 0.3) {             // a thick moss cushion hugging the surface, often with grass growing out of it
-        const w = 6 + R() * 9, h = 1.6 + R() * 1.8;
-        F.moveTo(...at(s - w / 2, 0.2)); F.bezierCurveTo(...at(s - w / 2, h), ...at(s - w / 4, h * 1.4), ...at(s, h * 1.2));
-        F.bezierCurveTo(...at(s + w / 4, h * 1.5), ...at(s + w / 2, h), ...at(s + w / 2, 0.2)); F.closePath();
-        for (let k = 0; k < 3 + R() * 3; k++) { const o = s + (R() - 0.5) * w * 0.8, hh = 2 + R() * 3; S.moveTo(...at(o, 0.4)); S.quadraticCurveTo(...at(o + (R() - 0.5) * 2, hh * 0.6), ...at(o + (R() - 0.5) * 3, hh)); }
-        if (R() < 0.3) dot(G, at(s + (R() - 0.5) * w * 0.6, h * 0.8), 0.7);
-      } else if (r < 0.55) {            // grass tuft: a fan of thin blades
-        const n = 4 + Math.floor(R() * 4);
-        for (let k = 0; k < n; k++) { const f = (k / (n - 1) - 0.5), hh = 2.5 + R() * 3.5; S.moveTo(...at(s + f * 2, 0.3)); S.quadraticCurveTo(...at(s + f * 3, hh * 0.6), ...at(s + f * 5 + (R() - 0.5), hh)); }
-      } else if (r < 0.78) {            // leafy vine curling inward, leaves along it
-        const L2 = 4.5 + R() * 2.5, sw = (R() - 0.5) * 6; S.moveTo(...at(s, 0.3)); S.bezierCurveTo(...at(s + sw, L2 * 0.35), ...at(s - sw, L2 * 0.7), ...at(s + sw * 0.4, L2));
-        for (let k = 1; k <= 3; k++) { const t = k / 4, c = at(s + sw * (t < 0.5 ? t : 1 - t) * 1.2 + (k % 2 ? 1.2 : -1.2), L2 * t); dot(F, c, 0.8 + R() * 0.4); }
-        if (R() < 0.35) dot(G, at(s + sw * 0.4, L2), 0.75);
-      } else if (r < 0.92) {            // small fern: a spine with paired fronds
-        const hh = 4 + R() * 2.5, lean = (R() - 0.5) * 3; S.moveTo(...at(s, 0.3)); S.lineTo(...at(s + lean, hh));
-        for (let k = 1; k <= 4; k++) { const t = k / 5, px2 = s + lean * t, py2 = hh * t, fl = 1.8 * (1 - t) + 0.6; S.moveTo(...at(px2, py2)); S.lineTo(...at(px2 - fl, py2 + 0.8)); S.moveTo(...at(px2, py2)); S.lineTo(...at(px2 + fl, py2 + 0.8)); }
-      } else {                          // bioluminescent spore cluster / tiny blossoms
-        for (let k = 0; k < 2 + R() * 3; k++) dot(G, at(s + (R() - 0.5) * 5, 1 + R() * 4), 0.55 + R() * 0.5);
+      if (r < 0.5) {                    // grass clump: 5–11 blades of mixed height and lean, dark base + sunlit upper third
+        const n = 5 + Math.floor(R() * 7), w = 3 + R() * 5, tall = 3 + R() * 3.5, lean = (R() - 0.5) * 1.6;
+        for (let k = 0; k < n; k++) { const f = n > 1 ? k / (n - 1) - 0.5 : 0, o = s + f * w + (R() - 0.5) * 0.8;
+          const hh = tall * (0.5 + 0.5 * (1 - Math.abs(f) * 1.4) + R() * 0.25), bend = lean * hh * 0.45 + f * 2.2;
+          const b0 = at(o, 0.6), m1 = at(o + bend * 0.35, hh * 0.55), tip = at(o + bend, hh), mid = at(o + bend * 0.62, hh * 0.68);
+          S.moveTo(...b0); S.quadraticCurveTo(...m1, ...tip); S2.moveTo(...mid); S2.quadraticCurveTo(...at(o + bend * 0.82, hh * 0.86), ...tip); }
+        if (R() < 0.25) dot(G, at(s + (R() - 0.5) * w, tall * 0.9), 0.55);   // a seed head / spore catching the light
+      } else if (r < 0.75) {            // hanging vine tuft: 2–3 thin strands with small paired leaves
+        const n = 2 + Math.floor(R() * 2);
+        for (let k = 0; k < n; k++) { const o = s + (k - (n - 1) / 2) * 1.8, L2 = 3.5 + R() * 3, sw = (R() - 0.5) * 3;
+          S.moveTo(...at(o, 0.6)); S.bezierCurveTo(...at(o + sw, L2 * 0.4), ...at(o - sw, L2 * 0.75), ...at(o + sw * 0.5, L2));
+          for (let q = 1; q <= 2; q++) { const t = q / 3, c = at(o + sw * 0.3 * (q % 2 ? 1 : -1), L2 * t), lr = 0.55 + R() * 0.25;
+            F2.moveTo(c[0] + lr, c[1]); F2.ellipse(c[0], c[1], lr, lr * 0.55, R() * 3, 0, 7); } }
+      } else if (r < 0.88) {            // small fern: spine with tapering paired fronds, lit tips
+        const hh = 4 + R() * 2.5, lean = (R() - 0.5) * 3; S.moveTo(...at(s, 0.6)); S.quadraticCurveTo(...at(s + lean * 0.3, hh * 0.6), ...at(s + lean, hh));
+        for (let k = 1; k <= 4; k++) { const t = k / 5, px2 = s + lean * t * t, py2 = hh * t, fl = 2 * (1 - t) + 0.5;
+          (k > 2 ? S2 : S).moveTo(...at(px2, py2)); (k > 2 ? S2 : S).lineTo(...at(px2 - fl, py2 + 0.9)); (k > 2 ? S2 : S).moveTo(...at(px2, py2)); (k > 2 ? S2 : S).lineTo(...at(px2 + fl, py2 + 0.9)); }
+      } else {                          // spores / tiny blossoms nestled in the moss
+        for (let k = 0; k < 2 + R() * 3; k++) dot(G, at(s + (R() - 0.5) * 5, 1 + R() * 3.5), 0.45 + R() * 0.45);
       }
     } else if (b === 5) { // amethyst: crystal spire clusters (a tall central spire on set pieces), single shards between
       const n = big ? 3 + Math.floor(R() * 3) : 1 + Math.floor(R() * 2);
@@ -221,7 +245,7 @@ export class Terrain {
   private art(x: number, y: number): ChunkArt {
     const cx = Math.min(this.NX - 1, Math.max(0, Math.floor(x / CH))), cy = Math.min(this.NY - 1, Math.max(0, Math.floor(y / CH))), k = cy * this.NX + cx;
     let a = this.chunks.get(k);
-    if (!a) { a = { fill: BIOMES.map(() => new Path2D()), stroke: BIOMES.map(() => new Path2D()), glow: BIOMES.map(() => new Path2D()) }; this.chunks.set(k, a); }
+    if (!a) { a = { fill: BIOMES.map(() => new Path2D()), stroke: BIOMES.map(() => new Path2D()), glow: BIOMES.map(() => new Path2D()), fill2: BIOMES.map(() => new Path2D()), stroke2: BIOMES.map(() => new Path2D()) }; this.chunks.set(k, a); }
     return a;
   }
   private buildBlocks(m: GameMap) {
@@ -305,6 +329,7 @@ export class Terrain {
     });
     this.blockBits = blockBits;
     this.blockBiome = biome;
+    WARP = wallWobble(X, Y);
     // crust segments: outline edges facing open space (edges bits: 1 up, 2 right, 4 down, 8 left) and slope diagonals
     for (let x = 0; x < X; x++) for (let y = 0; y < Y; y++) {
       const i = x * Y + y, b = biome[i]; if (b === 255) continue;
@@ -320,6 +345,7 @@ export class Terrain {
       else if (t === SETUP.REC_LD) decorate(A, b, x0, y1, x1, y0, -s, -s, sd + 4); // solid lower-left
       else if (t === SETUP.REC_RD) decorate(A, b, x0, y0, x1, y1, s, -s, sd + 4);  // solid lower-right
     }
+    WARP = null;
   }
   private buildPoly(m: PolyMap) {
     const pb = new Uint8Array(m.polys.length);
@@ -393,6 +419,9 @@ export class Terrain {
         if (!this.biomesUsed.has(b)) continue; const st = FEAT[b];
         g.fillStyle = st.fill; g.fill(a.fill[b]);
         g.strokeStyle = st.stroke; g.lineWidth = lw; g.lineCap = "round"; g.lineJoin = "round"; g.stroke(a.stroke[b]);
+        const s2 = st as { fill2?: string; stroke2?: string };
+        if (s2.fill2) { g.fillStyle = s2.fill2; g.fill(a.fill2[b]); }
+        if (s2.stroke2) { g.strokeStyle = s2.stroke2; g.lineWidth = lw * 0.8; g.stroke(a.stroke2[b]); }
         if (st.glow) { g.fillStyle = st.glow; g.fill(a.glow[b]); }
       }
     }
