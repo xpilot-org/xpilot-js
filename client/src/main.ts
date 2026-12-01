@@ -8,6 +8,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const qs = new URLSearchParams(location.search);
 const canvas = $<HTMLCanvasElement>("c");
 const R = new Renderer(canvas);
+{ const w = qs.get("walls"); if (w === "outline" || w === "filled" || w === "grid") R.wallStyle = w; }   // default: classic boxed grid
 let view = R.resize();
 
 let client: ClassicClient | null = null, transport: GatewayTransport | null = null;
@@ -28,6 +29,16 @@ nameEl.value = qs.get("name") || localStorage.getItem("xp.name") || "Pilot" + Ma
 const srvParam = (qs.get("server") || "").trim(), srvMatch = /^([A-Za-z0-9.-]+)(?::(\d{2,5}))?$/.exec(srvParam);
 let chosen = { host: srvMatch ? srvMatch[1].toLowerCase() : "game1.xpilot.org", port: +(srvMatch?.[2] || qs.get("port") || 15345) };
 
+// ship handling: ?turnspeed=&power= or last used (+/- keys change turn speed, Shift +/- power)
+const saved = (() => { try { return JSON.parse(localStorage.getItem("xp.tuning") || "{}"); } catch { return {}; } })();
+const tuning = { turnspeed: +(qs.get("turnspeed") || saved.turnspeed || 52), power: +(qs.get("power") || saved.power || 45) };
+function tune(dt: number, dp: number) {
+  tuning.turnspeed = Math.max(4, Math.min(64, tuning.turnspeed + dt)); tuning.power = Math.max(5, Math.min(55, tuning.power + dp));
+  localStorage.setItem("xp.tuning", JSON.stringify(tuning));
+  client?.setTuning(dt ? { turnspeed: tuning.turnspeed } : { power: tuning.power });
+  hud.messages.push({ text: dt ? `turn speed ${tuning.turnspeed}` : `power ${tuning.power}`, t: performance.now() });
+}
+
 function setStatus(s: string) { statusEl.textContent = s; dbg.status = s; }
 async function loadServers() {
   try {
@@ -37,16 +48,16 @@ async function loadServers() {
     listEl.innerHTML = "";
     for (const s of rows) {
       const ok = s.compatible !== false && /^4\.[0-5]/.test(s.version);
-      const row = document.createElement("button");
-      row.className = "srv" + (s.host === chosen.host && s.port === chosen.port ? " sel" : "") + (ok ? "" : " off");
-      row.innerHTML = `<b></b><span class="m"></span><span class="u"></span><span class="v"></span>`;
+      const row = document.createElement("div");
+      row.className = "srv" + (ok ? "" : " off");
+      row.innerHTML = `<b></b><span class="m"></span><span class="u"></span><span class="v"></span><button class="jn" type="button">Join</button>`;
       (row.children[0] as HTMLElement).textContent = s.map || "?";
       (row.children[1] as HTMLElement).textContent = `${s.host}:${s.port}${s.city ? " · " + s.city : ""}`;
       (row.children[2] as HTMLElement).textContent = `${s.users} ${s.users === 1 ? "pilot" : "pilots"}`;
       (row.children[3] as HTMLElement).textContent = ok ? s.version : `${s.version} (NG — soon)`;
-      row.disabled = !ok;
-      row.onclick = () => { chosen = { host: s.host, port: s.port }; listEl.querySelectorAll(".sel").forEach(e => e.classList.remove("sel")); row.classList.add("sel"); };
-      row.ondblclick = () => { chosen = { host: s.host, port: s.port }; join(); };
+      const jb = row.children[4] as HTMLButtonElement; jb.disabled = !ok;
+      jb.setAttribute("aria-label", `Join ${s.map || s.host} (${s.host}:${s.port})`);
+      if (ok) jb.onclick = () => { chosen = { host: s.join || s.host, port: s.port }; join(); };
       listEl.appendChild(row);
     }
     if (!rows.length) listEl.innerHTML = `<div class="empty">Meta server list unavailable — joining ${chosen.host}:${chosen.port}</div>`;
@@ -64,13 +75,15 @@ function join() {
   t.onReady = () => {
     const c = client = new ClassicClient((p, d) => t.send(p, d), { nick: name, contactPort: chosen.port, view: { w: view.viewW, h: view.viewH } });
     c.rebind = () => t.rebind();
+    c.setTuning(tuning);
     t.onDatagram = (p, d) => c.input(p, d);
     c.onStatus = s => { setStatus(s); dbg.phase = c.phase; if (c.phase === "playing") { showJoin(false); joinedAt = performance.now(); } };
     c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; };
-    c.onFrame = f => { prev = frame; frame = f; stats.serverFrames++; };
+    c.onFrame = f => { prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; };
     c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
     c.onPlayers = () => { dbg.players = c.players.size; };
-    c.onClose = r => { if (client === c) { setStatus(r); hud.messages.push({ text: `*** ${r}`, t: performance.now() }); showJoin(true); } };
+    c.onClose = r => { if (client === c) { setStatus(r); hud.messages.push({ text: `*** ${r}`, t: performance.now() });
+      if (backToLobby && joinedAt) setTimeout(() => { location.href = "/"; }, 2500); else showJoin(true); } };
     c.start();
   };
   showJoin(true);
@@ -80,11 +93,12 @@ function leave(show = true) {
   if (show) { setStatus("left the game"); showJoin(true); }
 }
 function showJoin(on: boolean) { $("join").classList.toggle("hidden", !on); if (on) $("bar").classList.remove("auto"); }
-$("joinbtn").onclick = join;
 nameEl.onkeydown = e => { if (e.key === "Enter") join(); e.stopPropagation(); };
-$("leave").onclick = () => leave();
+// Launched from play.xpilot.org (?server=…): Leave, or the server dropping us, goes straight back to the lobby (/).
+const backToLobby = !!srvMatch && location.pathname.startsWith("/native");
+$("leave").onclick = () => { if (backToLobby) { leave(false); location.href = "/"; } else leave(); };
 $("help").onclick = () => $("helpbox").classList.toggle("hidden");
-$("helpbox").onclick = () => $("helpbox").classList.add("hidden");
+$("helpbox").onclick = () => closeOverlays();
 $("keys").innerHTML = HELP.map(([k, v]) => `<tr><td><kbd>${k}</kbd></td><td>${v}</td></tr>`).join("");
 
 // ---------------------------------------------------------------- full screen
@@ -97,8 +111,17 @@ async function toggleFullscreen() {
 $("fs").onclick = toggleFullscreen;
 
 // ---------------------------------------------------------------- input
+/** Esc closes whatever overlay is open (help, the join dialog while in a game) and gives the keyboard back to the game. */
+function closeOverlays(): boolean {
+  let closed = false;
+  if (!$("helpbox").classList.contains("hidden")) { $("helpbox").classList.add("hidden"); closed = true; }
+  if (!$("join").classList.contains("hidden") && client?.phase === "playing") { showJoin(false); closed = true; }
+  if (closed) { (document.activeElement as HTMLElement | null)?.blur?.(); canvas.focus({ preventScroll: true }); }
+  return closed;
+}
 addEventListener("keydown", e => {
   if (e.code === "F11") { e.preventDefault(); toggleFullscreen(); return; }
+  if (e.key === "Escape" && hud.talk === null && closeOverlays()) { e.preventDefault(); e.stopPropagation(); return; }
   if (!client || client.phase !== "playing" || !$("join").classList.contains("hidden")) return;
   if (hud.talk !== null) {
     e.preventDefault();
@@ -110,6 +133,8 @@ addEventListener("keydown", e => {
   }
   if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); hud.talk = ""; return; }
   if (e.code === "Slash" && e.shiftKey) { $("helpbox").classList.toggle("hidden"); return; }
+  if (e.key === "+" || e.code === "NumpadAdd") { e.preventDefault(); tune(e.shiftKey && e.code === "NumpadAdd" ? 0 : 4, e.shiftKey && e.code === "NumpadAdd" ? 5 : 0); return; }
+  if (e.code === "Minus" || e.code === "NumpadSubtract") { e.preventDefault(); e.shiftKey ? tune(0, -5) : tune(-4, 0); return; }
   const b = BINDINGS[e.code]; if (!b || e.metaKey) return;
   e.preventDefault(); if (e.repeat) return;
   held.add(e.code); for (const k of b) client.setKey(k, true);

@@ -10,7 +10,15 @@ export const COLORS = {
   fuel: "#ffb02e", red: "#ff4d5e", white: "#ffffff", panel: "rgba(4,10,20,0.62)", panelLine: "rgba(34,211,238,0.22)",
 };
 const TEAM = ["#c7d2e0", "#22d3ee", "#ff5c7a", "#7cff6b", "#ffd23f", "#c084fc", "#ff9f43", "#6b8cff", "#f472b6", "#a3e635"];
-const SPARK = ["#ff6b3d", "#ffa53d", "#ffe066", "#ff3d6e", "#ffffff", "#ffd0a0", "#ff9a5c", "#ffcc00"];
+// client default sparkColors "5,6,7,3" from the classic 16-colour palette (colors.c), indexed by debris colour 0..3
+const SPARK = ["#992200", "#bb7700", "#ee9900", "#ff3a27"];
+// wreckage outlines (common/wreckshape.h): 12 points each, scaled by size/256 and rotated by rot/128 of a turn
+const WRECK: Pt[][] = [
+  [[-9, 6], [-2, 8], [5, 2], [9, 3], [10, 0], [5, -1], [3, 0], [-2, -9], [-5, -6], [-3, -2], [-7, -1], [-5, 2]],
+  [[-8, -9], [-9, -3], [-7, 3], [-1, 7], [8, 9], [9, 6], [2, 5], [-2, 2], [4, -1], [2, -5], [0, -2], [-5, -2]],
+  [[-9, -2], [-7, 2], [-2, -3], [2, -3], [0, 1], [1, 10], [4, 9], [4, 2], [7, -2], [7, -5], [2, -8], [-4, -7]],
+];
+export type WallStyle = "grid" | "outline" | "filled";
 const FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
 const ITEM_LETTERS = "FTBERCMSWAGNHDPOLXIJKY";   // rough mnemonic per item index (fuel, tank, ecm, …)
 
@@ -34,6 +42,8 @@ export class Renderer {
   camX = 0; camY = 0;
   private lastSelf: Self | null = null;
   private flash = 0;
+  wallStyle: WallStyle = "grid";
+  private camErrX = 0; private camErrY = 0; private camFrame: Frame | null = null; private lastCamX = NaN; private lastCamY = NaN;
 
   constructor(public canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true })!;
@@ -89,11 +99,40 @@ export class Renderer {
     g.fillStyle = COLORS.bg; g.fillRect(0, 0, W, H);
     if (!client) { this.idle(now); return; }
     if (!m || !f) { this.drawHud(client, f, hud); return; }
-    const fps = client.setup?.fps || 14, frameMs = 1000 / fps;
-    const a = Math.max(0, Math.min(1.25, (now - f.recvAt) / frameMs));
+    // Smooth motion between server ticks (14 Hz on game1): everything is extrapolated from the latest frame by its
+    // per-tick velocity (self: PKT_SELF vx/vy; ships: matched by id; id-less objects: nearest match in the previous
+    // frame), at most ~1 tick ahead. When a new frame lands, the camera's remaining error is blended out over ~80 ms
+    // instead of snapping.
+    const fps = client.setup?.fps || 14, frameMs = 1000 / Math.max(1, fps);
+    const a = Math.max(0, Math.min(1.15, (now - f.recvAt) / frameMs));
     const s = f.self || this.lastSelf; if (f.self) this.lastSelf = f.self;
-    if (s) { this.camX = s.x + s.vx * a; this.camY = s.y + s.vy * a; }
     const MW = m.setup.width, MH = m.setup.height, wrap = m.wrap;
+    const wrapD = (d: number, M: number) => wrap ? d - M * Math.round(d / M) : d;
+    if (s) {
+      const tx = s.x + s.vx * a, ty = s.y + s.vy * a;
+      if (this.camFrame !== f) {
+        this.camFrame = f;
+        if (Number.isFinite(this.lastCamX)) { const ex = wrapD(this.lastCamX - tx, MW), ey = wrapD(this.lastCamY - ty, MH);
+          if (Math.hypot(ex, ey) < 60) { this.camErrX = ex; this.camErrY = ey; } else this.camErrX = this.camErrY = 0; }
+      }
+      const decay = Math.exp(-(now - f.recvAt) / 45);
+      this.camX = tx + this.camErrX * decay; this.camY = ty + this.camErrY * decay;
+      this.lastCamX = this.camX; this.lastCamY = this.camY;
+    }
+    // id-less objects: velocity per tick from the nearest object of the same kind in the previous frame
+    const nTicks = prev ? Math.max(1, f.loops - prev.loops) : 1;
+    const vel = (x: number, y: number, prevPts: ArrayLike<number> | null, maxD: number): Pt => {
+      if (!prevPts) return [0, 0];
+      let best = maxD * maxD, bx = 0, by = 0, hit = false;
+      for (let j = 0; j < prevPts.length; j += 2) { const dx = wrapD(x - prevPts[j], MW), dy = wrapD(y - prevPts[j + 1], MH), d = dx * dx + dy * dy;
+        if (d < best) { best = d; bx = dx; by = dy; hit = true; } }
+      if (hit) return [bx / nTicks, by / nTicks];
+      // new this tick (a shot just fired, fresh exhaust): it left our ship, so it shares our velocity at least; without
+      // this it would sit still while our ship is extrapolated ahead, and shots would seem to start behind the nose
+      if (s && Math.abs(wrapD(x - s.x, MW)) < 120 && Math.abs(wrapD(y - s.y, MH)) < 120) return [s.vx, s.vy];
+      return [0, 0];
+    };
+    const flat = (objs: { x: number; y: number }[] | undefined) => { if (!objs || !objs.length) return null; const o = new Float64Array(objs.length * 2); objs.forEach((q, j) => { o[2 * j] = q.x; o[2 * j + 1] = q.y; }); return o; };
     const cx = W / 2, cy = H / 2, camX = this.camX, camY = this.camY;
     const wdx = (d: number) => wrap ? d - MW * Math.round(d / MW) : d;
     const wdy = (d: number) => wrap ? d - MH * Math.round(d / MH) : d;
@@ -102,7 +141,7 @@ export class Renderer {
     // ---- walls + map objects (only blocks on screen) ----
     const bx0 = Math.floor((camX - cx / k) / B) - 1, bx1 = Math.ceil((camX + cx / k) / B) + 1;
     const by0 = Math.floor((camY - cy / k) / B) - 1, by1 = Math.ceil((camY + cy / k) / B) + 1;
-    const lw = Math.max(1, Math.min(2.2, 1.25 * k));
+    const lw = Math.max(1, Math.min(2.2, 1.25 * k)), grid = this.wallStyle === "grid", filled = this.wallStyle === "filled";
     const fill = new Path2D(), line = new Path2D(), dots = new Path2D();
     const objs: [number, number, number, number, number][] = [];   // type, screen x (left), y (top), mx, my
     const L = (x1: number, y1: number, x2: number, y2: number) => { line.moveTo(x1, y1); line.lineTo(x2, y2); };
@@ -112,24 +151,27 @@ export class Renderer {
       if (mx < 0 || mx >= m.X || my < 0 || my >= m.Y) { if (!wrap) continue; mx = ((mx % m.X) + m.X) % m.X; my = ((my % m.Y) + m.Y) % m.Y; }
       const i = mx * m.Y + my, t = m.data[i]; if (!t) continue;
       const x0 = cx + (bx * B - camX) * k, y1 = cy - (by * B - camY) * k, x1 = x0 + s35, y0 = y1 - s35;   // y0 = top
-      const e = m.edges[i];
+      const e = grid ? m.grid[i] : m.edges[i];
       switch (t) {
         case SETUP.FILLED: case SETUP.FILLED_NO_DRAW: case SETUP.FUEL:
-          fill.rect(x0, y0, s35, s35);
+          if (filled) fill.rect(x0, y0, s35, s35);
           if (e & 8) L(x0, y0, x0, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); if (e & 4) L(x0, y1, x1, y1);
           if (t === SETUP.FUEL) objs.push([t, x0, y0, mx, my]);
           break;
-        case SETUP.REC_LU: fill.moveTo(x0, y1); fill.lineTo(x0, y0); fill.lineTo(x1, y0); fill.closePath(); L(x0, y1, x1, y0); if (e & 8) L(x0, y0, x0, y1); if (e & 1) L(x0, y0, x1, y0); break;
-        case SETUP.REC_RU: fill.moveTo(x0, y0); fill.lineTo(x1, y0); fill.lineTo(x1, y1); fill.closePath(); L(x0, y0, x1, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); break;
-        case SETUP.REC_LD: fill.moveTo(x0, y0); fill.lineTo(x0, y1); fill.lineTo(x1, y1); fill.closePath(); L(x0, y0, x1, y1); if (e & 8) L(x0, y0, x0, y1); if (e & 4) L(x0, y1, x1, y1); break;
-        case SETUP.REC_RD: fill.moveTo(x1, y0); fill.lineTo(x1, y1); fill.lineTo(x0, y1); fill.closePath(); L(x0, y1, x1, y0); if (e & 2) L(x1, y0, x1, y1); if (e & 4) L(x0, y1, x1, y1); break;
+        case SETUP.REC_LU: if (filled) { fill.moveTo(x0, y1); fill.lineTo(x0, y0); fill.lineTo(x1, y0); fill.closePath(); } L(x0, y1, x1, y0); if (e & 8) L(x0, y0, x0, y1); if (e & 1) L(x0, y0, x1, y0); break;
+        case SETUP.REC_RU: if (filled) { fill.moveTo(x0, y0); fill.lineTo(x1, y0); fill.lineTo(x1, y1); fill.closePath(); } L(x0, y0, x1, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); break;
+        case SETUP.REC_LD: if (filled) { fill.moveTo(x0, y0); fill.lineTo(x0, y1); fill.lineTo(x1, y1); fill.closePath(); } L(x0, y0, x1, y1); if (e & 8) L(x0, y0, x0, y1); if (e & 4) L(x0, y1, x1, y1); break;
+        case SETUP.REC_RD: if (filled) { fill.moveTo(x1, y0); fill.lineTo(x1, y1); fill.lineTo(x0, y1); fill.closePath(); } L(x0, y1, x1, y0); if (e & 2) L(x1, y0, x1, y1); if (e & 4) L(x0, y1, x1, y1); break;
         case SETUP.SPACE_DOT: dots.rect(x0 + s35 / 2 - 0.75, y0 + s35 / 2 - 0.75, 1.5, 1.5); break;
         default: objs.push([t, x0, y0, mx, my]);
       }
     }
-    g.fillStyle = COLORS.wallFill; g.fill(fill);
-    g.lineCap = "round"; g.lineJoin = "round"; g.lineWidth = lw; g.strokeStyle = COLORS.wall;
-    g.shadowColor = "rgba(78,124,255,0.55)"; g.shadowBlur = 6 * k; g.stroke(line); g.shadowBlur = 0;
+    if (filled) { g.fillStyle = COLORS.wallFill; g.fill(fill); }
+    // classic: crisp 1-device-pixel-ish blue lines on black (wallColor = colour 2, #4E7CFF); no fill, no glow
+    g.lineCap = "square"; g.lineJoin = "miter"; g.strokeStyle = COLORS.wall;
+    g.lineWidth = grid ? Math.max(1 / this.dpr, Math.min(1.6, k)) : lw;
+    if (!grid) { g.shadowColor = "rgba(78,124,255,0.55)"; g.shadowBlur = 6 * k; }
+    g.stroke(line); g.shadowBlur = 0;
     g.fillStyle = "rgba(160,180,255,0.35)"; g.fill(dots);
     for (const [t, x0, y0, mx, my] of objs) this.drawBlockObject(client, t, x0, y0, s35, mx * m.Y + my, now);
 
@@ -140,36 +182,56 @@ export class Renderer {
       const ox = fs.x - Math.floor(vw / 2), oy = fs.y - Math.floor(vh / 2);
       const xa = (vw + 255) >> 8, ya = (vh + 255) >> 8, areas = xa * ya;
       const at = (type: number, px: number, py: number): Pt => { const area = type % areas; return [ox + (area % xa) * 256 + px, oy + (Math.floor(area / xa) % ya) * 256 + py]; };
+      // PKT_DEBRIS: type = colour * areas + area; n (x,y) byte pairs relative to that 256x256 area of the server's view
+      // (origin = ship pos - view/2). Classic paints each as a sparkSize (2 px) square in spark_color[colour].
+      const prevPts = (list: { type: number; pts: Uint8Array }[] | undefined, pf: Frame | null) => {
+        if (!list || !pf) return null; const ps = pf.self; if (!ps) return null;
+        const pvw = ps.viewW || vw, pvh = ps.viewH || vh, pox = ps.x - Math.floor(pvw / 2), poy = ps.y - Math.floor(pvh / 2);
+        const pxa = (pvw + 255) >> 8, pya = (pvh + 255) >> 8, par = pxa * pya, out: number[] = [];
+        for (const d of list) { const t0 = d.type >= DEBRIS_TYPES ? d.type - DEBRIS_TYPES : d.type, area = t0 % par;
+          for (let j = 0; j < d.pts.length; j += 2) out.push(pox + (area % pxa) * 256 + d.pts[j], poy + (Math.floor(area / pxa) % pya) * 256 + d.pts[j + 1]); }
+        return out;
+      };
+      const pDeb = prevPts(prev?.debris, prev), pShot = prevPts(prev?.fastshots, prev);
+      const r = Math.max(1, 2 * k);
       for (const d of f.debris) {
-        g.fillStyle = SPARK[Math.floor(d.type / areas) % SPARK.length];
-        const r = Math.max(1.2, 1.4 * k);
-        for (let j = 0; j < d.pts.length; j += 2) { const [wx, wy] = at(d.type, d.pts[j], d.pts[j + 1]); g.fillRect(X(wx) - r / 2, Y(wy) - r / 2, r, r); }
+        g.fillStyle = SPARK[Math.min(SPARK.length - 1, Math.floor(d.type / areas))];
+        for (let j = 0; j < d.pts.length; j += 2) { const [wx, wy] = at(d.type, d.pts[j], d.pts[j + 1]); const [vx, vy] = vel(wx, wy, pDeb, 24);
+          g.fillRect(Math.round(X(wx + vx * a) - r / 2), Math.round(Y(wy + vy * a) - r / 2), r, r); }
       }
       for (const sh of f.fastshots) {
         const team = sh.type >= DEBRIS_TYPES, t = team ? sh.type - DEBRIS_TYPES : sh.type, col = Math.floor(t / areas);
         g.fillStyle = team ? TEAM[(col % 9) + 1] : col === 2 ? "#8fb0ff" : COLORS.white;
-        const r = Math.max(2, 2.4 * k);
-        for (let j = 0; j < sh.pts.length; j += 2) { const [wx, wy] = at(t, sh.pts[j], sh.pts[j + 1]); g.fillRect(X(wx) - r / 2, Y(wy) - r / 2, r, r); }
+        const rs = Math.max(2, 2.4 * k);
+        for (let j = 0; j < sh.pts.length; j += 2) { const [wx, wy] = at(t, sh.pts[j], sh.pts[j + 1]); const [vx, vy] = vel(wx, wy, pShot, 48);
+          g.fillRect(X(wx + vx * a) - rs / 2, Y(wy + vy * a) - rs / 2, rs, rs); }
       }
     }
 
     // ---- other dynamic objects ----
     g.lineWidth = lw;
-    for (const b of f.balls) { g.strokeStyle = "#ffd23f"; g.beginPath(); g.arc(X(b.x), Y(b.y), 10 * k, 0, 7); g.stroke(); }
+    const ex = <T extends { x: number; y: number }>(list: T[], pl: T[] | undefined, maxD: number) => {
+      const pp = flat(pl); return list.map(o => { const [vx, vy] = vel(o.x, o.y, pp, maxD); return { o, x: o.x + vx * a, y: o.y + vy * a }; }); };
+    for (const { x, y } of ex(f.balls, prev?.balls, 40)) { g.strokeStyle = "#ffd23f"; g.beginPath(); g.arc(X(x), Y(y), 10 * k, 0, 7); g.stroke(); }
     for (const c of f.connector) { g.strokeStyle = c[4] ? "#7cff6b" : "#ffd23f"; g.beginPath(); g.moveTo(X(c[0]), Y(c[1])); g.lineTo(X(c[2]), Y(c[3])); g.stroke(); }
     for (const r of f.refuel) { g.strokeStyle = COLORS.fuel; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(X(r[0]), Y(r[1])); g.lineTo(X(r[2]), Y(r[3])); g.stroke(); g.setLineDash([]); }
     for (const t of f.trans) { g.strokeStyle = "#c084fc"; g.beginPath(); g.moveTo(X(t[0]), Y(t[1])); g.lineTo(X(t[2]), Y(t[3])); g.stroke(); }
-    for (const mi of f.mines) { g.strokeStyle = mi.team ? "#22d3ee" : "#ff9f43"; g.beginPath(); g.arc(X(mi.x), Y(mi.y), 4 * k, 0, 7); g.stroke(); }
-    for (const it of f.items) { const x = X(it.x), y = Y(it.y), z = 8 * k; g.strokeStyle = "#7cff6b"; g.strokeRect(x - z, y - z, 2 * z, 2 * z);
+    for (const { o: mi, x, y } of ex(f.mines, prev?.mines, 30)) { g.strokeStyle = mi.team ? "#22d3ee" : "#ff9f43"; g.beginPath(); g.arc(X(x), Y(y), 4 * k, 0, 7); g.stroke(); }
+    for (const { o: it, x: ix, y: iy } of ex(f.items, prev?.items, 30)) { const x = X(ix), y = Y(iy), z = 8 * k; g.strokeStyle = "#7cff6b"; g.strokeRect(x - z, y - z, 2 * z, 2 * z);
       g.fillStyle = "#7cff6b"; g.font = `bold ${Math.round(10 * k)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(ITEM_LETTERS[it.type] || "?", x, y + 0.5); }
-    for (const ms of f.missiles) { const ang = ms.dir * 2 * Math.PI / RES; g.strokeStyle = "#ffe066"; g.beginPath(); g.moveTo(X(ms.x), Y(ms.y));
-      g.lineTo(X(ms.x - Math.cos(ang) * ms.len), Y(ms.y - Math.sin(ang) * ms.len)); g.stroke(); }
+    for (const { o: ms, x, y } of ex(f.missiles, prev?.missiles, 60)) { const ang = ms.dir * 2 * Math.PI / RES; g.strokeStyle = "#ffe066"; g.beginPath(); g.moveTo(X(x), Y(y));
+      g.lineTo(X(x - Math.cos(ang) * ms.len), Y(y - Math.sin(ang) * ms.len)); g.stroke(); }
     for (const la of f.lasers) { const ang = la.dir * 2 * Math.PI / RES; g.strokeStyle = COLORS.red; g.lineWidth = lw * 1.5; g.beginPath(); g.moveTo(X(la.x), Y(la.y));
       g.lineTo(X(la.x + Math.cos(ang) * la.len), Y(la.y + Math.sin(ang) * la.len)); g.stroke(); g.lineWidth = lw; }
     for (const e of f.ecm) { g.strokeStyle = "rgba(192,132,252,0.7)"; g.beginPath(); g.arc(X(e.x), Y(e.y), e.size * k, 0, 7); g.stroke(); }
     for (const w of f.wormholes) { g.strokeStyle = "#c084fc"; for (let r = 4; r <= 16; r += 6) { g.beginPath(); g.arc(X(w.x), Y(w.y), r * k, 0, 7); g.stroke(); } }
-    for (const w of f.wreckage) { const ang = w.rot * 2 * Math.PI / RES, z = (4 + w.size * 2) * k; g.strokeStyle = "#a0a8b8"; g.beginPath();
-      for (let j = 0; j < 4; j++) { const q = ang + j * 1.9; const px = X(w.x) + Math.cos(q) * z, py = Y(w.y) - Math.sin(q) * z * 0.6; j ? g.lineTo(px, py) : g.moveTo(px, py); } g.stroke(); }
+    // PKT_WRECKAGE (x, y, type, size, rot): a small closed 12-point outline (Gui_paint_wreck), red, white if deadly (0x80)
+    for (const { o: w, x, y } of ex(f.wreckage, prev?.wreckage, 30)) {
+      const shape = WRECK[(w.type & 0x7f) % WRECK.length], ang = (w.rot % RES) * 2 * Math.PI / RES, c = Math.cos(ang), sn = Math.sin(ang), z = w.size / 256;
+      g.strokeStyle = w.type & 0x80 ? COLORS.white : "#ff3a27"; g.lineWidth = Math.max(1, k); g.beginPath();
+      shape.forEach(([px, py], j) => { const rx = (px * c - py * sn) * z, ry = (px * sn + py * c) * z; j ? g.lineTo(X(x + rx), Y(y + ry)) : g.moveTo(X(x + rx), Y(y + ry)); });
+      g.closePath(); g.stroke(); }
+    g.lineWidth = lw;
     for (const as of f.asteroids) { const z = (10 + as.size * 8) * k, ang = as.rot * 2 * Math.PI / RES; g.strokeStyle = "#c7b299"; g.beginPath();
       for (let j = 0; j <= 9; j++) { const q = ang + j * 2 * Math.PI / 9, rr = z * (0.8 + 0.2 * Math.sin(j * 7.3)); const px = X(as.x) + Math.cos(q) * rr, py = Y(as.y) - Math.sin(q) * rr; j ? g.lineTo(px, py) : g.moveTo(px, py); } g.stroke(); }
     for (const p of f.paused) { const x = X(p.x), y = Y(p.y), z = 12 * k; g.strokeStyle = COLORS.dim; g.strokeRect(x - z, y - z, 2 * z, 2 * z);
@@ -262,11 +324,7 @@ export class Renderer {
     const ang = sh.dir * 2 * Math.PI / RES, c = Math.cos(ang), s = Math.sin(ang);
     const team = p && client.setup && client.setup.mode & 256 ? TEAM[p.team % 10] : null;
     const col = sh.phased ? "rgba(255,255,255,0.35)" : sh.cloak ? "rgba(255,255,255,0.25)" : isSelf ? "#ffffff" : team || "#e8eef6";
-    if (thrust) {   // cosmetic engine flame for our own ship (server sends the real exhaust sparks)
-      const fl = (7 + Math.random() * 7) * k, ex = x - c * 9 * k, ey = y + s * 9 * k;
-      g.fillStyle = "rgba(255,170,60,0.85)"; g.beginPath();
-      g.moveTo(ex - s * 4 * k, ey - c * 4 * k); g.lineTo(ex - c * fl, ey + s * fl); g.lineTo(ex + s * 4 * k, ey + c * 4 * k); g.closePath(); g.fill();
-    }
+    void thrust;   // no fake flame: the server sends the real exhaust sparks (PKT_DEBRIS), like the classic client
     g.beginPath();
     for (let i = 0; i < pts.length; i++) { const [px, py] = pts[i]; const wx = (px * c - py * s) * k, wy = (px * s + py * c) * k; i ? g.lineTo(x + wx, y - wy) : g.moveTo(x + wx, y - wy); }
     g.closePath(); g.strokeStyle = col; g.lineWidth = Math.max(1.2, 1.4 * k);
@@ -347,11 +405,16 @@ export class Renderer {
     // messages (bottom-left)
     g.textAlign = "left"; g.textBaseline = "alphabetic"; g.font = `12px ${FONT}`;
     const nowMs = performance.now(); const msgs = hud.messages.filter(mm => nowMs - mm.t < 30000).slice(-7);
+    // keep clear of the centred fuel panel: clip to the space left of it, or stack above it on narrow screens
+    const panelL = f?.self ? W / 2 - 180 : W, roomLeft = panelL - 16 - 14, narrow = roomLeft < 360;
+    const maxW = narrow ? W - 32 : roomLeft, lift = narrow && f?.self ? 62 : 0;
+    const clip = (t: string) => { if (g.measureText(t).width <= maxW) return t; let lo = 0, hi = t.length;
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (g.measureText(t.slice(0, mid) + "…").width <= maxW) lo = mid; else hi = mid - 1; } return t.slice(0, lo) + "…"; };
     msgs.forEach((mm, i) => {
-      const age = (nowMs - mm.t) / 30000, y = H - 20 - (msgs.length - 1 - i) * 17 - (hud.talk !== null ? 26 : 0);
+      const age = (nowMs - mm.t) / 30000, y = H - 20 - lift - (msgs.length - 1 - i) * 17 - (hud.talk !== null ? 26 : 0);
       g.fillStyle = `rgba(214,236,255,${Math.max(0.15, 1 - age * age)})`;
       const isTalk = /\[[^\]]+\]$/.test(mm.text); if (isTalk) g.fillStyle = `rgba(124,255,107,${Math.max(0.2, 1 - age * age)})`;
-      g.fillText(mm.text.slice(0, 110), 16, y);
+      g.fillText(clip(mm.text), 16, y);
     });
     if (hud.talk !== null) { this.panel(12, H - 38, Math.min(620, W - 24), 26); g.fillStyle = COLORS.accent; g.fillText("say › " + hud.talk + (Math.floor(nowMs / 500) % 2 ? "▏" : ""), 22, H - 20); }
   }

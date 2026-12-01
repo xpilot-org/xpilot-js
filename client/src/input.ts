@@ -21,5 +21,5 @@ export const HELP: [string, string][] = [
   ["F / Ctrl", "refuel · repair · connect ball"], ["Tab", "drop mine"], ["\\ ' ; /", "missile · torpedo · heat · laser"],
   ["PgDn / PgUp / ↓", "lock next / prev / closest"], ["D", "drop ball"], ["Del", "cloak"], ["[", "ECM"],
   ["T · O · Q · P", "transporter · deflector · hyperjump · phasing"], ["J · G", "emergency thrust · shield"],
-  ["H / Home", "change home base"], ["End", "self destruct"], ["Pause", "pause"], ["M", "talk"], ["F11 / ⛶", "full screen"],
+  ["H / Home", "change home base"], ["+ / −", "turn speed faster / slower"], ["Shift −", "less power"], ["Esc", "close this · swap settings in game"], ["End", "self destruct"], ["Pause", "pause"], ["M", "talk"], ["F11 / ⛶", "full screen"],
 ];

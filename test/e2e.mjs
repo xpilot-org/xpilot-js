@@ -20,7 +20,7 @@ ws.onmessage = e => { const m = JSON.parse(e.data); if (pend.has(m.id)) { pend.g
 const send = (method, params = {}) => new Promise(r => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
 const ev = async e => (await send("Runtime.evaluate", { expression: e, awaitPromise: true, returnByValue: true })).result.result?.value;
 const shot = async n => { const r = await send("Page.captureScreenshot", { format: "png" }); writeFileSync(`${OUT}/${n}.png`, Buffer.from(r.result.data, "base64")); console.log("  shot", `${OUT}/${n}.png`); };
-const KEYS = { Shift: ["ShiftLeft", 16], a: ["KeyA", 65], s: ["KeyS", 83], Enter: ["Enter", 13], " ": ["Space", 32], f: ["KeyF", 70] };
+const KEYS = { End: ["End", 35], Shift: ["ShiftLeft", 16], a: ["KeyA", 65], s: ["KeyS", 83], Enter: ["Enter", 13], " ": ["Space", 32], f: ["KeyF", 70] };
 const key = (type, k) => send("Input.dispatchKeyEvent", { type, key: k, code: KEYS[k][0], windowsVirtualKeyCode: KEYS[k][1], nativeVirtualKeyCode: KEYS[k][1] });
 await send("Page.enable"); await send("Network.enable"); await send("Runtime.enable");
 await send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: +(process.env.DPR || 1), mobile: false });
@@ -45,5 +45,13 @@ await shot("05-after");
 console.log("self before:", JSON.stringify(before)); console.log("self after: ", JSON.stringify(mid));
 const moved = before && mid ? Math.hypot(mid.x - before.x, mid.y - before.y) : -1;
 console.log(`RESULT fps=${x.fps.toFixed(1)} serverFps=${x.serverFps.toFixed(1)} ping=${x.ping.toFixed(0)}ms kbps=${x.kbps.toFixed(2)} frames=${x.frames} players=${x.players} moved=${moved.toFixed(0)}px headingΔ=${before && mid ? mid.heading - before.heading : "?"} fuelΔ=${before && mid ? mid.fuelSum - before.fuelSum : "?"} jsErrors=${EXC.length + x.errors} pageBytes=${bytes}`);
+if (process.env.EXPLODE) {   // self-destruct and capture the explosion (wreckage + debris)
+  await key("keyDown", "End"); await sleep(80); await key("keyUp", "End");
+  let shotN = 0; const tEnd = Date.now() + 12000;
+  while (Date.now() < tEnd && shotN < 6) {
+    const n = await ev("(() => { const f = window.__xpFrame; return f ? f.wreckage.length * 1000 + f.debris.reduce((a, d) => a + d.pts.length / 2, 0) : 0; })()");
+    if (n >= 1000) { await shot(`06-explosion-${++shotN}`); console.log("  explosion frame: wreckage*1000+sparks =", n); await sleep(250); } else await sleep(40);
+  }
+}
 await ev("document.getElementById('leave').click()"); await sleep(600);
 ch.kill(); process.exit(0);

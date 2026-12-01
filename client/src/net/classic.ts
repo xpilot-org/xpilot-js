@@ -193,12 +193,30 @@ export class ClassicClient {
     if (this.tries < 5) { w.c(PKT.SHAPE).S(DEFAULT_SHIP); if (this.version > 0x3200) w.S(""); }
     w.c(PKT.PLAY);
     // Client_power(): power/turnspeed/turnresistance (+alt bank) * 256, display, modifier banks
-    for (const [t, v] of [[PKT.POWER, 45], [PKT.POWER_S, 35], [PKT.TURNSPEED, 35], [PKT.TURNSPEED_S, 25],
-      [PKT.TURNRESISTANCE, 0.12], [PKT.TURNRESISTANCE_S, 0.12]] as const) w.c(t).h(Math.trunc(v * 256));
+    const T = this.tuning;
+    for (const [t, v] of [[PKT.POWER, T.power], [PKT.POWER_S, T.powerS], [PKT.TURNSPEED, T.turnspeed], [PKT.TURNSPEED_S, T.turnspeedS],
+      [PKT.TURNRESISTANCE, T.turnresistance], [PKT.TURNRESISTANCE_S, T.turnresistanceS]] as const) w.c(t).h(Math.trunc(v * 256));
     this.writeDisplay();
     for (let b = 0; b < 4; b++) w.c(PKT.MODIFIERBANK).c(b).s("");
     if (this.version >= 0x3250) w.c(PKT.REQUEST_AUDIO).c(0);
     if (this.version >= 0x3280) w.c(PKT.ASYNC_FPS).c(this.opts.fps || this.setup?.fps || 20);
+    this.flush();
+  }
+  /** Ship handling sent on PLAY and whenever it changes (Client_power / Send_power etc. in the C client). Classic
+   *  defaults are power 45 / turnSpeed 35; on a 14 fps 4.5.x server (turning is per server tick) 35 feels sluggish,
+   *  so the native client defaults to a snappier 52 (server range 4..64) and lets you change it (+/- keys). */
+  tuning = { power: 45, powerS: 35, turnspeed: 52, turnspeedS: 35, turnresistance: 0.12, turnresistanceS: 0.12 };
+  setTuning(t: Partial<ClassicClient["tuning"]>) {
+    const T = this.tuning; Object.assign(T, t);
+    T.power = Math.max(5, Math.min(55, T.power)); T.powerS = Math.max(5, Math.min(55, T.powerS));
+    T.turnspeed = Math.max(4, Math.min(64, T.turnspeed)); T.turnspeedS = Math.max(4, Math.min(64, T.turnspeedS));
+    if (this.phase !== "playing") return;
+    const w = this.w;
+    if (t.power !== undefined) w.c(PKT.POWER).h(Math.trunc(T.power * 256));
+    if (t.powerS !== undefined) w.c(PKT.POWER_S).h(Math.trunc(T.powerS * 256));
+    if (t.turnspeed !== undefined) w.c(PKT.TURNSPEED).h(Math.trunc(T.turnspeed * 256));
+    if (t.turnspeedS !== undefined) w.c(PKT.TURNSPEED_S).h(Math.trunc(T.turnspeedS * 256));
+    if (t.turnresistance !== undefined) w.c(PKT.TURNRESISTANCE).h(Math.trunc(T.turnresistance * 256));
     this.flush();
   }
   private writeDisplay() { this.w.c(PKT.DISPLAY).h(this.viewW).h(this.viewH).c(4).c(64); }

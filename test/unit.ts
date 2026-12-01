@@ -17,6 +17,9 @@ test("map RLE matches C Uncompress_map byte-for-byte (Tournament @ game1)", () =
   assert.equal(sha, fs.readFileSync("test/fixtures/tournament.c-uncompressed.sha256", "utf8").trim());
   const m = new GameMap(JSON.parse(fs.readFileSync("test/fixtures/tournament.setup.json", "utf8")), out.subarray(0, 6400));
   assert.equal(m.bases.length, 9);
+  // classic boxed/grid look: every wall block draws its right+up sides; outline mode draws a subset
+  let grid = 0, outline = 0; for (let i = 0; i < 6400; i++) { grid += m.grid[i] ? 1 : 0; outline += m.edges[i] ? 1 : 0; }
+  assert.ok(grid > outline, `grid ${grid} > outline ${outline}`);
 });
 
 test("gateway: never an open relay", async t => {

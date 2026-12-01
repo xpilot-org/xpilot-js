@@ -47,6 +47,7 @@ export function solidSides(t: number) {
 
 export class GameMap {
   data: Uint8Array;          // index = x * Y + y, y = 0 is the bottom row (world y grows upwards)
+  grid: Uint8Array;          // classic boxed/grid wall sides (default 4.5.5 look)
   edges: Uint8Array;         // wall sides to draw per block (outline only, like Map_blue)
   fuels: Fuel[] = []; cannons: Cannon[] = []; targets: Target[] = []; bases: Base[] = [];
   checks: { bx: number; by: number }[] = [];
@@ -63,7 +64,7 @@ export class GameMap {
       else if (t >= 30 && t <= 69) { this.bases.push({ pos: i, bx, by, dir: Math.floor((t - 30) / 10), team: t % 10, id: -1 }); raw[i] = t - (t % 10); }
       else if (t >= SETUP.CHECK && t < SETUP.CHECK + 26) { this.checks[t - SETUP.CHECK] = { bx, by }; raw[i] = SETUP.CHECK; }
     }
-    this.edges = new Uint8Array(X * Y);
+    this.edges = new Uint8Array(X * Y); this.grid = new Uint8Array(X * Y);
     const at = (x: number, y: number) => {
       if (x < 0 || x >= X || y < 0 || y >= Y) { if (!this.wrap) return 0; x = (x + X) % X; y = (y + Y) % Y; }
       return solidSides(raw[x * Y + y]);
@@ -76,6 +77,13 @@ export class GameMap {
       if ((s & D) && !(at(x, y - 1) & U)) e |= D;
       if ((s & U) && !(at(x, y + 1) & D)) e |= U;
       this.edges[x * Y + y] = e;
+      // Classic default look (outlineWorld=No, filledWorld=No in client.c Map_blue): every wall block is boxed, so the
+      // inside of walls shows the block grid. Right/up sides are always drawn; left/down only where the neighbour
+      // does not already draw the shared edge.
+      let gr = s & (R | U);
+      if ((s & L) && !(at(x - 1, y) & R)) gr |= L;
+      if ((s & D) && !(at(x, y - 1) & U)) gr |= D;
+      this.grid[x * Y + y] = gr;
     }
   }
   get X() { return this.setup.x; } get Y() { return this.setup.y; }
