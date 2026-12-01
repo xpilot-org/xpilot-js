@@ -7,6 +7,8 @@ export type HostPort = { host: string; port?: number; scheme?: string };
 const HOST = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/;
 const port16 = (s: string | undefined) => { const n = s && /^\d{1,5}$/.test(s) ? +s : NaN; return n >= 1 && n <= 65535 ? n : undefined; };
 
+const v6ok = (h: string) => (/^[0-9A-Fa-f:]+$/.test(h) || /^[0-9A-Fa-f:]+(\.\d{1,3}){3}$/.test(h)) && (h.match(/:/g) || []).length >= 2 && (h.match(/:/g) || []).length <= 7 && !/:::/.test(h) && (h.match(/::/g) || []).length <= 1;
+
 /** `host`, `host:port`, `[v6]`, `[v6]:port`, bare `v6`, or a pasted `scheme://[user@]host[:port][/path][?q][#f]`. Whitespace is dropped; null when it isn't an address. */
 export function parseHostPort(input: string): HostPort | null {
   let s = String(input ?? "").replace(/\s+/g, "");
@@ -18,10 +20,10 @@ export function parseHostPort(input: string): HostPort | null {
   let host: string, rest = "";
   if (s[0] === "[") {
     const m = /^\[([0-9A-Fa-f:.]+)\](?::(\d+))?$/.exec(s);
-    if (!m || !m[1].includes(":")) return null;
+    if (!m || !v6ok(m[1])) return null;
     host = m[1].toLowerCase(); rest = m[2] ?? "";
   } else if ((s.match(/:/g) || []).length > 1) {
-    if (!/^[0-9A-Fa-f:.]+$/.test(s)) return null;   // bare IPv6: no port possible
+    if (!v6ok(s)) return null;   // bare IPv6: no port possible
     host = s.toLowerCase();
   } else {
     const i = s.indexOf(":"), h = i < 0 ? s : s.slice(0, i); rest = i < 0 ? "" : s.slice(i + 1);

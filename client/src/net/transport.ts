@@ -413,7 +413,8 @@ async function connectDirect(opts: ConnectOpts, supported: boolean, timeoutMs: n
   } catch (e) {
     if (e instanceof DirectConnectError) throw e;
     if (opts.signal?.aborted) throw new Error("cancelled");
-    if (!hash) reasons.push(`no xpilot-edge answered at https://${base}/info (${e instanceof Error ? e.message : "failed"}; a self-signed edge needs its certificate hash as &hash=… in the URL)`);
+    const why2 = e instanceof Error && (e.name === "TimeoutError" || /timed? ?out/i.test(e.message)) ? "timed out" : e instanceof Error ? e.message : "failed";
+    if (!hash) reasons.push(`no xpilot-edge answered at https://${base}/info (${why2}; a self-signed edge needs its certificate hash as &hash=… in the URL)`);
   }
 
   const paths: TransportPath[] = [];
