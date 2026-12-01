@@ -8,6 +8,7 @@ import { Terrain, BIOMES, BIOME_P } from "./terrain";
 import { itemSprite } from "./items";
 import type { ClassicClient, Frame, ShipObj, Self } from "./net/classic";
 import { SETUP, BLOCK_SZ as B, RES, DEBRIS_TYPES, MAX_STATION_FUEL , MAX_VIEW_SIZE } from "./net/proto";
+import { setPref } from "./prefs";
 
 export const COLORS = {
   bg: "#02040a", wall: "#4e7cff", wallFill: "rgba(78,124,255,0.12)", accent: "#22d3ee", text: "#d6ecff", dim: "#7088a6",
@@ -83,7 +84,7 @@ export class Renderer {
   get zoomMin() { return Math.min(1, Math.max(this.cssW, this.cssH, 1) / (MAX_VIEW_SIZE * this.baseK)); }
   get zoomMax() { return 3; }
   clampZoom(z: number) { return Math.max(this.zoomMin, Math.min(this.zoomMax, Number.isFinite(z) ? z : 1)); }
-  setZoom(z: number) { this.zoomTarget = this.clampZoom(z); try { localStorage.setItem("xp.zoom", String(this.zoomTarget)); } catch {} }
+  setZoom(z: number) { this.zoomTarget = this.clampZoom(z); setPref("zoom", Math.abs(this.zoomTarget - 1) < 1e-3 ? undefined : +this.zoomTarget.toFixed(3)); }
   private applyZoom() {
     const k = Math.max(this.baseK * this.zoomMin, this.baseK * this.zoom * this.dynZoom); this.scale = k;
     // ask the server for a bit more than is visible: the camera look-ahead can show up to 16% beyond the ship-centred view
@@ -360,11 +361,20 @@ export class Renderer {
       if (T.layerOrder.length) {
         g.save(); g.clip(all); g.imageSmoothingEnabled = true;
         const wx0 = camX - cx / k, wx1 = camX + cx / k, wy0 = camY - cy / k, wy1 = camY + cy / k, CHW = 256;
-        for (let gx = Math.floor(wx0 / CHW); gx <= Math.floor(wx1 / CHW); gx++) for (let gy = Math.floor(wy0 / CHW); gy <= Math.floor(wy1 / CHW); gy++) {
-          if (!wrap && (gx < 0 || gy < 0 || gx * CHW >= m.X * B || gy * CHW >= m.Y * B)) continue;
-          const ch = T.blendChunk(m, gx, gy); if (!ch) continue;
-          // +0.5 px overlap hides hairline seams between chunks
-          g.drawImage(ch, cx + (gx * CHW - camX) * k - 0.25, cy - ((gy + 1) * CHW - camY) * k - 0.25, CHW * k + 0.5, CHW * k + 0.5);
+        // chunks are laid out per map copy (a map width/height need not be a multiple of 256): the last chunk of a row is
+        // cropped at the map edge so the next copy's chunk 0 starts exactly at x = W (no misplaced or doubled strip)
+        const MWp = m.X * B, MHp = m.Y * B;
+        const qx0 = wrap ? Math.floor(wx0 / MWp) : 0, qx1 = wrap ? Math.floor(wx1 / MWp) : 0, qy0 = wrap ? Math.floor(wy0 / MHp) : 0, qy1 = wrap ? Math.floor(wy1 / MHp) : 0;
+        for (let qx = qx0; qx <= qx1; qx++) for (let qy = qy0; qy <= qy1; qy++) {
+          const ox = qx * MWp, oy = qy * MHp;
+          const gx0 = Math.max(0, Math.floor((wx0 - ox) / CHW)), gx1 = Math.min(Math.ceil(MWp / CHW) - 1, Math.floor((wx1 - ox) / CHW));
+          const gy0 = Math.max(0, Math.floor((wy0 - oy) / CHW)), gy1 = Math.min(Math.ceil(MHp / CHW) - 1, Math.floor((wy1 - oy) / CHW));
+          for (let gx = gx0; gx <= gx1; gx++) for (let gy = gy0; gy <= gy1; gy++) {
+            const ch = T.blendChunk(m, gx, gy); if (!ch) continue;
+            const sw = Math.min(CHW, MWp - gx * CHW), sh = Math.min(CHW, MHp - gy * CHW);   // canvas row 0 = top of chunk (world y0 + CHW)
+            // +0.5 px overlap hides hairline seams between chunks
+            g.drawImage(ch, 0, CHW - sh, sw, sh, cx + (ox + gx * CHW - camX) * k - 0.25, cy - (oy + gy * CHW + sh - camY) * k - 0.25, sw * k + 0.5, sh * k + 0.5);
+          }
         }
         g.restore();
       }
@@ -665,7 +675,7 @@ export class Renderer {
     // ship status (top-left, under the bar): fuel bar + SPD/PWR/TRN, then the items you carry in a left-aligned column
     const s = f?.self;
     if (s) {
-      const w = 236, x = 12, y = 70;
+      const w = 264, x = 12, y = 70;   // room for "FUEL 1170" + "SPD 12 · PWR 45 · TRN 40" at 11px
       // our pilot name as a small header over the status box (mirrors the map name over the radar)
       const me = client.players.get(client.selfId)?.name || "";
       if (me) { g.font = `600 12px ${FONT}`; g.fillStyle = COLORS.accent; g.textAlign = "left"; g.textBaseline = "alphabetic"; g.fillText(me, x, 63); }

@@ -94,47 +94,73 @@ const FEAT = [   // per biome: fill, stroke, glow colours
 const CH = 256;
 export const MASK_RES = 3;   // biome mask pixels per block (bilinear-smoothed when drawn)
 
-/** Decorate one crust segment p→q (world px, y up); n = inward unit normal. Depth stays ≤ 7 px inside the wall. */
+/** Decorate one crust segment p→q (world px, y up); n = inward unit normal. Purely visual: everything sits inside the wall
+ *  (depth ≤ 7 px) and inside the segment, so the collision outline stays crisp. Spacing, cluster size and silhouettes vary
+ *  per segment (seeded), mixing large set pieces with small filler so walls read as hand-made rather than evenly toothed. */
 function decorate(art: ChunkArt, b: Biome, px: number, py: number, qx: number, qy: number, nx: number, ny: number, seed: number) {
   const R = rng(seed), len = Math.hypot(qx - px, qy - py); if (len < 4) return;
-  const tx = (qx - px) / len, ty = (qy - py) / len;
-  const at = (s: number, dpt: number): [number, number] => [px + tx * s + nx * dpt, py + ty * s + ny * dpt];
+  const tx = (qx - px) / len, ty = (qy - py) / len, D = 7;
+  const at = (s: number, d: number): [number, number] => { s = Math.max(0.8, Math.min(len - 0.8, s)); d = Math.min(D, d); return [px + tx * s + nx * d, py + ty * s + ny * d]; };
   const F = art.fill[b], S = art.stroke[b], G = art.glow[b];
-  const count = Math.max(1, Math.round(len / 14));
-  for (let i = 0; i < count; i++) {
-    const s = (i + 0.2 + R() * 0.6) * len / count;
-    if (b === 0) {        // basalt: crags / rubble lumps on the crust
-      const w = 4 + R() * 6, h = 2 + R() * 4; const a = at(s - w / 2, 0.5), m = at(s - w * 0.1, h), m2 = at(s + w * 0.25, h * 0.6), e = at(s + w / 2, 0.5);
-      F.moveTo(...a); F.lineTo(...m); F.lineTo(...m2); F.lineTo(...e); F.closePath(); S.moveTo(...a); S.lineTo(...m); S.lineTo(...m2);
-    } else if (b === 1) { // sandstone: stepped ledges parallel to the crust
-      const w = 7 + R() * 9, d1 = 1.2 + R() * 2.5, d2 = d1 + 1.5 + R() * 1.5;
-      F.moveTo(...at(s - w / 2, d1)); F.lineTo(...at(s + w / 2, d1)); F.lineTo(...at(s + w / 2 - 1.5, d2)); F.lineTo(...at(s - w / 2 + 1.5, d2)); F.closePath();
-      S.moveTo(...at(s - w / 2, d1)); S.lineTo(...at(s + w / 2, d1));
-    } else if (b === 2) { // magma: glowing vents and short lava cracks running inward
-      if (R() < 0.45) { const c = at(s, 2.5 + R() * 2); G.moveTo(c[0] + 1.6, c[1]); G.arc(c[0], c[1], 1.6, 0, 7); }
-      if (R() < 0.5) { S.moveTo(...at(s, 0.5)); S.lineTo(...at(s + (R() - 0.5) * 4, 3 + R() * 2)); S.lineTo(...at(s + (R() - 0.5) * 6, 5.5 + R() * 1.5)); }
-    } else if (b === 3) { // ice: icicles hanging inward + frost glints
-      const w = 1.6 + R() * 2.2, h = 3.5 + R() * 3.5; const a = at(s - w / 2, 0.4), tip = at(s, h), e = at(s + w / 2, 0.4);
-      F.moveTo(...a); F.lineTo(...tip); F.lineTo(...e); F.closePath(); S.moveTo(...a); S.lineTo(...tip);
-      if (R() < 0.15) { const f = at(s + 3, 1.5); G.moveTo(f[0] + 0.8, f[1]); G.arc(f[0], f[1], 0.8, 0, 7); }
-    } else if (b === 4) { // moss: curling tendrils + bioluminescent spores
-      const c = at(s, 0.8); S.moveTo(...c); S.bezierCurveTo(...at(s + 3 + R() * 2, 2), ...at(s - 2 - R() * 2, 4), ...at(s + (R() - 0.5) * 4, 6 + R() * 1.5));
-      if (R() < 0.35) { const v = at(s + (R() - 0.5) * 6, 2 + R() * 4); G.moveTo(v[0] + 1, v[1]); G.arc(v[0], v[1], 1, 0, 7); }
-    } else if (b === 5) { // amethyst: clusters of 2–3 crystals growing inward
-      const n = 2 + Math.floor(R() * 2);
-      for (let q = 0; q < n; q++) { const o = (q - (n - 1) / 2) * 2.4, w = 1.6 + R() * 1.6, h = 3.5 + R() * 3.5, lean = o * 0.6 + (R() - 0.5) * 1.5;
-        const a = at(s + o - w / 2, 0.4), tip = at(s + o + lean, h), e = at(s + o + w / 2, 0.4);
-        F.moveTo(...a); F.lineTo(...tip); F.lineTo(...e); F.closePath(); S.moveTo(...a); S.lineTo(...tip); S.lineTo(...e);
-        if (R() < 0.15) { G.moveTo(tip[0] + 0.8, tip[1]); G.arc(tip[0], tip[1], 0.8, 0, 7); } }
-    } else if (b === 6) { // brass hull: rivets along a trim line, panel notches, rare warning light
-      if (i === 0) { S.moveTo(...at(0, 3)); S.lineTo(...at(len, 3)); }
-      const r = at(s, 5.2); F.moveTo(r[0] + 0.9, r[1]); F.arc(r[0], r[1], 0.9, 0, 7);
-      if (R() < 0.3) { S.moveTo(...at(s + 4, 0.5)); S.lineTo(...at(s + 4, 3)); }
-      if (R() < 0.06) { const l = at(s - 3, 1.8); G.moveTo(l[0] + 1, l[1]); G.arc(l[0], l[1], 1, 0, 7); }
-    } else {              // sulfur: crusty nodules + bright mineral specks
-      const c = at(s, 1.5 + R() * 2), rr = 1.2 + R() * 1.8; F.moveTo(c[0] + rr, c[1]); F.arc(c[0], c[1], rr, 0, 7);
-      if (R() < 0.3) { const v = at(s + 2.5, 1 + R() * 3); G.moveTo(v[0] + 0.7, v[1]); G.arc(v[0], v[1], 0.7, 0, 7); }
+  const dot = (P: Path2D, c: [number, number], r: number) => { P.moveTo(c[0] + r, c[1]); P.arc(c[0], c[1], r, 0, 7); };
+  const poly = (P: Path2D, pts: [number, number][], close = true) => { P.moveTo(...pts[0]); for (let i = 1; i < pts.length; i++) P.lineTo(...pts[i]); if (close) P.closePath(); };
+  const mood = R();                       // per-segment character: sparse (bare rock) … dense (overgrown)
+  const gapK = mood < 0.25 ? 1.9 : mood < 0.7 ? 1.1 : 0.7;
+  // segment-long details first (strata, seams, pipes)
+  if (b === 1 && R() < 0.7) { const d = 2.5 + R() * 2.5, a0 = R() * len * 0.3, a1 = len - R() * len * 0.3; S.moveTo(...at(a0, d)); S.lineTo(...at(a1, d)); }
+  if (b === 6) {
+    if (R() < 0.6) { const d = 4.2 + R() * 1.2, a0 = 1.5 + R() * 4, a1 = len - 1.5 - R() * 4; S.moveTo(...at(a0, d)); S.lineTo(...at(a1, d)); S.moveTo(...at(a0, d + 1.6)); S.lineTo(...at(a1, d + 1.6)); }
+    else { S.moveTo(...at(0.8, 3)); S.lineTo(...at(len - 0.8, 3)); }
+  }
+  let s = 1.5 + R() * 6 * gapK;
+  while (s < len - 1.5) {
+    const big = R() < 0.28;               // an occasional set piece among the filler
+    if (b === 0) {        // basalt: multi-faceted crags, stepped cliff ledges, scattered rubble
+      if (big) { const w = 7 + R() * 7, n = 4 + Math.floor(R() * 3), pts: [number, number][] = [at(s - w / 2, 0.3)];
+        for (let k = 1; k < n; k++) pts.push(at(s - w / 2 + (w * k) / n + (R() - 0.5) * 1.5, 2.5 + R() * 4.5));
+        pts.push(at(s + w / 2, 0.3)); poly(F, pts); poly(S, pts.slice(0, -1), false); s += w * 0.6;
+      } else if (R() < 0.4) { const w = 5 + R() * 5, d1 = 1.5 + R() * 1.5, d2 = d1 + 1.5 + R() * 2;
+        poly(F, [at(s - w / 2, 0.3), at(s - w / 2, d1), at(s, d1), at(s, d2), at(s + w / 2, d2), at(s + w / 2, 0.3)]); S.moveTo(...at(s - w / 2, d1)); S.lineTo(...at(s, d1)); S.lineTo(...at(s, d2)); S.lineTo(...at(s + w / 2, d2));
+      } else for (let k = 0; k < 2 + R() * 3; k++) { const c = s + (R() - 0.5) * 6, d = 1 + R() * 4, r = 0.6 + R() * 1.2; poly(F, [at(c - r, d), at(c, d + r * 1.3), at(c + r, d - r * 0.3)]); }
+    } else if (b === 1) { // sandstone: tiered mesas and eroded ledges
+      const tiers = big ? 3 : 1 + Math.floor(R() * 2); let w = 8 + R() * 10; const c = s;
+      for (let t = 0; t < tiers; t++) { const d0 = 0.3 + t * 2, d1 = d0 + 1.6 + R(); poly(F, [at(c - w / 2, d0), at(c - w / 2 + 1, d1), at(c + w / 2 - 1, d1), at(c + w / 2, d0)]); S.moveTo(...at(c - w / 2 + 1, d1)); S.lineTo(...at(c + w / 2 - 1, d1)); w *= 0.6; }
+      s += 4;
+    } else if (b === 2) { // magma: branching glowing fissures, volcanic vents with cones
+      if (big) { const c = at(s, 0.3); let x = s, d = 0.3; S.moveTo(...c); G.moveTo(...c);
+        for (let k = 0; k < 4; k++) { x += (R() - 0.5) * 4; d += 1.2 + R() * 0.8; const p = at(x, d); S.lineTo(...p); G.lineTo(...p);
+          if (R() < 0.4) { const br = at(x + (R() < 0.5 ? -3 : 3), d + 1.2); S.moveTo(...br); S.lineTo(...p); } }
+        dot(G, at(x, d), 0.9);
+      } else if (R() < 0.55) { const w = 4 + R() * 3, h = 2.5 + R() * 2; poly(F, [at(s - w / 2, 0.3), at(s - 0.8, h), at(s + 0.8, h), at(s + w / 2, 0.3)]); dot(G, at(s, h - 0.2), 1.1 + R() * 0.8);
+      } else { S.moveTo(...at(s, 0.4)); S.lineTo(...at(s + (R() - 0.5) * 3, 2 + R() * 3)); if (R() < 0.5) dot(G, at(s, 1.5), 0.7); }
+    } else if (b === 3) { // ice: clusters of icicles of mixed length, recessed ice shelves, frost glints
+      const n = big ? 4 + Math.floor(R() * 3) : 1 + Math.floor(R() * 3);
+      for (let k = 0; k < n; k++) { const o = s + (k - (n - 1) / 2) * (1.8 + R()), w = 1.2 + R() * 1.6, h = 2 + R() * (big ? 5 : 3.5);
+        const a = at(o - w / 2, 0.3), tip = at(o + (R() - 0.5), h), e = at(o + w / 2, 0.3); poly(F, [a, tip, e]); S.moveTo(...a); S.lineTo(...tip); }
+      if (R() < 0.2) dot(G, at(s + 3, 1 + R() * 3), 0.7);
+      s += n * 1.5;
+    } else if (b === 4) { // moss: curling tendrils, fungus bulbs on stalks, glowing spores
+      if (big || R() < 0.35) { const n = 1 + Math.floor(R() * 3);
+        for (let k = 0; k < n; k++) { const o = s + (k - (n - 1) / 2) * 2.5, h = 2.5 + R() * 3.5, top = at(o + (R() - 0.5) * 2, h);
+          S.moveTo(...at(o, 0.3)); S.quadraticCurveTo(...at(o + (R() - 0.5) * 3, h * 0.5), ...top); const r = 0.9 + R() * 0.9; dot(F, top, r); if (R() < 0.6) dot(G, top, r * 0.55); }
+      } else { const c = at(s, 0.6); S.moveTo(...c); S.bezierCurveTo(...at(s + 2.5 + R() * 2, 2), ...at(s - 2 - R() * 2, 4), ...at(s + (R() - 0.5) * 4, 5 + R() * 2));
+        if (R() < 0.35) dot(G, at(s + (R() - 0.5) * 5, 2 + R() * 4), 0.8); }
+    } else if (b === 5) { // amethyst: crystal spire clusters (a tall central spire on set pieces), single shards between
+      const n = big ? 3 + Math.floor(R() * 3) : 1 + Math.floor(R() * 2);
+      for (let q = 0; q < n; q++) { const o = (q - (n - 1) / 2) * 2.2, mid = big && q === (n >> 1), w = mid ? 2.6 : 1.3 + R() * 1.4, h = mid ? 6.5 : 2.5 + R() * 3.5, lean = o * 0.5 + (R() - 0.5) * 1.2;
+        const a = at(s + o - w / 2, 0.3), sh = at(s + o - w / 2 + lean * 0.5, h * 0.75), tip = at(s + o + lean, h), e = at(s + o + w / 2, 0.3);
+        poly(F, [a, sh, tip, e]); S.moveTo(...a); S.lineTo(...sh); S.lineTo(...tip); S.lineTo(...e); if (mid || R() < 0.12) dot(G, tip, mid ? 1.1 : 0.7); }
+      s += n * 1.6;
+    } else if (b === 6) { // brass hull: bulkhead seams with rivet pairs, recessed vents, rare micro-beacons
+      if (big) { S.moveTo(...at(s, 0.3)); S.lineTo(...at(s, 6.5)); dot(F, at(s - 1.4, 1.6), 0.6); dot(F, at(s + 1.4, 1.6), 0.6); dot(F, at(s - 1.4, 6), 0.6); dot(F, at(s + 1.4, 6), 0.6); }
+      else if (R() < 0.4) { for (let k = 0; k < 3; k++) { S.moveTo(...at(s - 2 + k * 2, 1)); S.lineTo(...at(s - 2 + k * 2, 2.6)); } }
+      else dot(F, at(s, 5.2), 0.8);
+      if (R() < 0.07) dot(G, at(s + 2.5, 1.6), 1);
+    } else {              // sulfur: tapered chimneys with glowing mouths, crusty nodules, mineral specks
+      if (big) { const w = 3 + R() * 2, h = 4 + R() * 3; poly(F, [at(s - w / 2, 0.3), at(s - w / 4, h), at(s + w / 4, h), at(s + w / 2, 0.3)]); S.moveTo(...at(s - w / 4, h)); S.lineTo(...at(s + w / 4, h)); dot(G, at(s, h - 0.6), 0.9);
+      } else { const n = 1 + Math.floor(R() * 3); for (let k = 0; k < n; k++) dot(F, at(s + (k - (n - 1) / 2) * 2.2, 1.3 + R() * 2.5), 0.9 + R() * 1.4); if (R() < 0.3) dot(G, at(s + 2.5, 1 + R() * 3), 0.6); }
     }
+    s += (big ? 9 : 4.5) * gapK * (0.5 + R() * 1.1) + (R() < 0.15 ? 6 * gapK : 0);   // uneven spacing, the odd bare stretch
   }
 }
 
@@ -194,10 +220,17 @@ export class Terrain {
     // stays on whole small islands); each sample point is warped by low-frequency noise so borders curve, and weights
     // are a soft-min over seed distances so neighbouring provinces cross-fade over ~3 blocks instead of a straight cut.
     const R = MASK_RES, MWd = X * R, MHd = Y * R, nb = BIOMES.length, Wt = new Float32Array(nb * MWd * MHd);
-    const seedB = (isl: number, gx: number, gy: number) => { const h = hash2(this.seed ^ (isl * 0x9e37), gx * 977 + gy * 131); let b = h % (nb - 1); if (b >= 6) b++; return b; };
-    const seedP = (gx: number, gy: number) => { const h = hash2(this.seed, gx * 7331 + gy * 3119); return [(gx + 0.2 + 0.6 * ((h & 1023) / 1023)) * 12, (gy + 0.2 + 0.6 * (((h >> 10) & 1023) / 1023)) * 12]; };
-    const vnoise = (x: number, y: number, o: number) => { const x0 = Math.floor(x), y0 = Math.floor(y), tx = x - x0, ty = y - y0, sx2 = tx * tx * (3 - 2 * tx), sy2 = ty * ty * (3 - 2 * ty);
-      const h = (a: number, b: number) => (hash2(this.seed + o, a * 1619 + b * 31337) & 0xffff) / 0xffff;
+    // Everything is toroidally periodic in (X, Y) on wrap maps: the seed grid has a whole number of cells across the map
+    // (cell ≈ 12 blocks) and indices wrap; the warp noise lattices likewise, so crossing x = 0 / y = 0 shows no seam.
+    const GX = Math.max(1, Math.round(X / 12)), GY = Math.max(1, Math.round(Y / 12)), CW = X / GX, CHh = Y / GY;
+    const md = (v: number, n: number) => ((v % n) + n) % n;
+    const seedB = (isl: number, gx: number, gy: number) => { const h = hash2(this.seed ^ (isl * 0x9e37), md(gx, GX) * 977 + md(gy, GY) * 131); let b = h % (nb - 1); if (b >= 6) b++; return b; };
+    const seedP = (gx: number, gy: number) => { const h = hash2(this.seed, md(gx, GX) * 7331 + md(gy, GY) * 3119); return [(gx + 0.2 + 0.6 * ((h & 1023) / 1023)) * CW, (gy + 0.2 + 0.6 * (((h >> 10) & 1023) / 1023)) * CHh]; };
+    // value noise with lattice spacing ≈ s blocks, periodic over the map (a whole number of lattice cells across X and Y)
+    const vnoise = (x: number, y: number, s: number, o: number) => { const nx = Math.max(1, Math.round(X / s)), ny = Math.max(1, Math.round(Y / s));
+      x = x * nx / X; y = y * ny / Y;
+      const x0 = Math.floor(x), y0 = Math.floor(y), tx = x - x0, ty = y - y0, sx2 = tx * tx * (3 - 2 * tx), sy2 = ty * ty * (3 - 2 * ty);
+      const h = (a: number, b: number) => (hash2(this.seed + o, md(a, nx) * 1619 + md(b, ny) * 31337) & 0xffff) / 0xffff;
       const t = h(x0, y0) + (h(x0 + 1, y0) - h(x0, y0)) * sx2, u = h(x0, y0 + 1) + (h(x0 + 1, y0 + 1) - h(x0, y0 + 1)) * sx2; return t + (u - t) * sy2; };
     const tmp = new Float32Array(nb);
     const islandNear = (x: number, y: number) => {   // own island, or a neighbour's for the empty blocks right next to a wall
@@ -212,9 +245,9 @@ export class Terrain {
         const o = (y * R + sy) * MWd + (x * R + sx);
         if (!this.continents.has(isl)) { Wt[biome[j] * MWd * MHd + o] = 1; blockBits[x * Y + y] |= 1 << biome[j]; continue; }
         const px = x + (sx + 0.5) / R, py = y + (sy + 0.5) / R;
-        const wx = px + 5 * (vnoise(px / 9, py / 9, 1) - 0.5) + 2 * (vnoise(px / 3.5, py / 3.5, 3) - 0.5);
-        const wy = py + 5 * (vnoise(px / 9, py / 9, 2) - 0.5) + 2 * (vnoise(px / 3.5, py / 3.5, 4) - 0.5);
-        const gx = Math.floor(wx / 12), gy = Math.floor(wy / 12); let dmin = 1e9; const ds: [number, number][] = [];
+        const wx = px + 5 * (vnoise(px, py, 9, 1) - 0.5) + 2 * (vnoise(px, py, 3.5, 3) - 0.5);
+        const wy = py + 5 * (vnoise(px, py, 9, 2) - 0.5) + 2 * (vnoise(px, py, 3.5, 4) - 0.5);
+        const gx = Math.floor(wx / CW), gy = Math.floor(wy / CHh); let dmin = 1e9; const ds: [number, number][] = [];
         for (let a = -1; a <= 1; a++) for (let b2 = -1; b2 <= 1; b2++) { const [qx, qy] = seedP(gx + a, gy + b2), d = Math.hypot(wx - qx, wy - qy); ds.push([d, seedB(isl, gx + a, gy + b2)]); if (d < dmin) dmin = d; }
         tmp.fill(0); let tot = 0;
         for (const [d, b] of ds) { const w = Math.exp(-(d - dmin) / 0.9); tmp[b] += w; tot += w; }
@@ -294,13 +327,17 @@ export class Terrain {
     const key = cy * NX + cx; let c = this.blend.get(key);
     if (c) { this.blend.delete(key); this.blend.set(key, c); return c; }
     let bits = 0; const bx0 = Math.floor(cx * CH / B), bx1 = Math.min(m.X - 1, Math.floor(((cx + 1) * CH - 1) / B)), by0 = Math.floor(cy * CH / B), by1 = Math.min(m.Y - 1, Math.floor(((cy + 1) * CH - 1) / B));
-    for (let x = Math.max(0, bx0 - 1); x <= Math.min(m.X - 1, bx1 + 1); x++) for (let y = Math.max(0, by0 - 1); y <= Math.min(m.Y - 1, by1 + 1); y++) bits |= this.blockBits[x * m.Y + y];
+    for (let x = bx0 - 1; x <= bx1 + 1; x++) for (let y = by0 - 1; y <= by1 + 1; y++) {
+      let xx = x, yy = y; if (m.wrap) { xx = (x + m.X) % m.X; yy = (y + m.Y) % m.Y; } else if (x < 0 || y < 0 || x >= m.X || y >= m.Y) continue;
+      bits |= this.blockBits[xx * m.Y + yy]; }
     c = mk(CH, CH); const g = c.getContext("2d")!, x0 = cx * CH, y0 = cy * CH;
     const sc = this.bscr || (this.bscr = mk(CH, CH)), sg = sc.getContext("2d")!, q = B / MASK_RES;
     const W = m.X * B, H = m.Y * B;
     this.layerOrder.forEach((b, li) => {
       const pat = this.tiles[b]; if (!pat || (li > 0 && !(bits & (1 << b)))) return;
-      pat.setTransform(new DOMMatrix([1, 0, 0, -1, -x0, y0 + CH]));
+      // rock tiles are stretched by < 0.5 % so a whole number of them spans the map: no texture seam at the wrap
+      const ts = m.wrap ? W / (Math.max(1, Math.round(W / 256)) * 256) : 1, tsy = m.wrap ? H / (Math.max(1, Math.round(H / 256)) * 256) : 1;
+      pat.setTransform(new DOMMatrix([ts, 0, 0, -tsy, -x0, y0 + CH]));
       if (li === 0) { g.fillStyle = pat; g.fillRect(0, 0, CH, CH); return; }
       sg.setTransform(1, 0, 0, 1, 0, 0); sg.globalCompositeOperation = "source-over"; sg.clearRect(0, 0, CH, CH); sg.imageSmoothingEnabled = true; sg.imageSmoothingQuality = "high";
       for (const ax of m.wrap ? [-1, 0, 1] : [0]) for (const ay of m.wrap ? [-1, 0, 1] : [0]) {

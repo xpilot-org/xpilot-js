@@ -3,22 +3,23 @@ import { ClassicClient, Frame } from "./net/classic";
 import { GatewayTransport } from "./net/ws";
 import { Renderer, Hud } from "./render";
 import { BINDINGS, HELP, STARTER, keycaps } from "./input";
+import { getPref, setPref, callsign } from "./prefs";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const qs = new URLSearchParams(location.search);
 const canvas = $<HTMLCanvasElement>("c");
 const R = new Renderer(canvas);
 { const w = qs.get("walls"); if (w === "outline" || w === "filled" || w === "grid") R.wallStyle = w; }   // default: classic boxed grid
-try { const z = parseFloat(localStorage.getItem("xp.zoom") || "1"); R.zoom = R.zoomTarget = z > 0 ? z : 1; } catch {}
+{ const z = Number(getPref("zoom")); R.zoom = R.zoomTarget = z > 0 ? R.clampZoom(z) : 1; }
 let view = R.resize();
 (window as any).__xpR = R;   // debug / e2e: camera and smoothed ship state
 // ---------------------------------------------------------------- look toggles: Neon (bloom + light) and Scenery (stars, nebula, wall texture)
 for (const [id, key] of [["neon", "neon"], ["scenery", "scenery"]] as const) {
   const q = new URLSearchParams(location.search).get(key);
-  let on = q !== null ? q !== "0" && q !== "false" : (() => { try { return localStorage.getItem("xp." + key) === "1"; } catch { return false; } })();
+  let on = q !== null ? q !== "0" && q !== "false" : getPref(key) !== false;   // on unless the pilot turned it off
   const btn = $(id) as HTMLButtonElement;
   const set = (v: boolean, save: boolean) => { on = v; R.fx[key] = v; btn.setAttribute("aria-pressed", String(v)); btn.classList.toggle("on", v);
-    if (save) try { localStorage.setItem("xp." + key, v ? "1" : "0"); } catch {} };
+    if (save) setPref(key, v ? undefined : false); };
   set(on, false);
   btn.onclick = () => { set(!on, true); btn.blur(); canvas.focus({ preventScroll: true }); };
 }
@@ -63,22 +64,22 @@ const LOBBY = "/", underLobby = location.pathname.startsWith("/native");
 const srvParam = (qs.get("server") || qs.get("host") || "").trim(), srvMatch = /^([A-Za-z0-9.-]+)(?::(\d{2,5}))?$/.exec(srvParam);
 const target = srvMatch ? { host: srvMatch[1].toLowerCase(), port: +(srvMatch[2] || qs.get("port") || 15345) }
   : underLobby ? null : { host: "game1.xpilot.org", port: 15345 };   // local dev: no lobby, default to game1
-const nick = ((qs.get("name") || qs.get("nick") || localStorage.getItem("xp.name") || "").replace(/[^\x20-\x7e]/g, "").trim().slice(0, 15))
-  || "Pilot" + Math.floor(Math.random() * 900 + 100);
+// pilot name: ?name= (from the lobby) > saved override (cookie shared with play.xpilot.org) > a fresh callsign, saved at once
+const cleanNick = (v: unknown) => String(v || "").replace(/[^\x20-\x7e]/g, "").trim().slice(0, 15);
+const nick = cleanNick(qs.get("name") || qs.get("nick")) || cleanNick(getPref("name")) || callsign();
+if (nick !== getPref("name")) setPref("name", nick);
 const toLobby = () => { if (underLobby) location.replace(LOBBY); };
 const statusEl = $("status");
 
 // ship handling: ?turnspeed=&power= or last used (+/- keys change turn speed, Shift - / Shift numpad+ power)
-const saved = (() => { try { return JSON.parse(localStorage.getItem("xp.tuning") || "{}"); } catch { return {}; } })();
+
 // default turn speed 40 with turnresistance 0.22 (classic 0.12 lets the spin coast after A/S is released, which is what
-// overshot at 52; 30 felt slow). A stored value only counts if the pilot chose it with +/− under the current handling
-// model (user === 2); older builds stored values tuned against 0.12.
-const DEF_TURN = 40, DEF_POWER = 45, TUNE_V = 2;
-const mine = saved.user === TUNE_V;
-const tuning = { turnspeed: +(qs.get("turnspeed") || (mine ? saved.turnspeed : 0) || DEF_TURN), power: +(qs.get("power") || (mine ? saved.power : 0) || DEF_POWER) };
+// overshot at 52; 30 felt slow). Only values the pilot chose with +/− are saved (older builds' xp.tuning is ignored).
+const DEF_TURN = 40, DEF_POWER = 45;
+const tuning = { turnspeed: +(qs.get("turnspeed") || Number(getPref("turnspeed")) || DEF_TURN), power: +(qs.get("power") || Number(getPref("power")) || DEF_POWER) };
 function tune(dt: number, dp: number) {
   tuning.turnspeed = Math.max(4, Math.min(64, tuning.turnspeed + dt)); tuning.power = Math.max(5, Math.min(55, tuning.power + dp));
-  localStorage.setItem("xp.tuning", JSON.stringify({ ...tuning, user: TUNE_V }));
+  if (dt) setPref("turnspeed", tuning.turnspeed === DEF_TURN ? undefined : tuning.turnspeed); else setPref("power", tuning.power === DEF_POWER ? undefined : tuning.power);
   client?.setTuning(dt ? { turnspeed: tuning.turnspeed } : { power: tuning.power });
   hud.messages.push({ text: dt ? `Turn speed ${tuning.turnspeed}` : `Power ${tuning.power}`, t: performance.now() });
 }
@@ -104,7 +105,6 @@ function clearLog() { statusEl.textContent = ""; }
 function join() {
   if (!target) return toLobby();
   leave();
-  localStorage.setItem("xp.name", nick);
   clearLog();
   overlay("connecting", `Connecting to ${target.host}:${target.port}…`);
   const t = transport = new GatewayTransport(`${gwBase}?host=${encodeURIComponent(target.host)}&port=${target.port}`);
@@ -152,8 +152,8 @@ $("keys").innerHTML = HELP.map(([k, v]) => `<tr><td>${keycaps(k)}</td><td>${v}</
 $("hintkeys").innerHTML = STARTER.map(([k, v]) => `<li>${keycaps(k)}<span>${v}</span></li>`).join("");
 // Hint states: "starter" card (first time) → "?" collapses it to a round "?" button for good; from then on "?"
 // (button or key) toggles the full key list, and Esc / Close / a click outside closes it again.
-let hintMode: "starter" | "mini" = (() => { try { return localStorage.getItem("xp.hint") === "mini" ? "mini" : "starter"; } catch { return "starter"; } })();
-function collapseHint() { hintMode = "mini"; try { localStorage.setItem("xp.hint", "mini"); } catch {} syncHint(); }
+let hintMode: "starter" | "mini" = getPref("hint") === false ? "mini" : "starter";
+function collapseHint() { hintMode = "mini"; setPref("hint", false); syncHint(); }
 function toggleKeys() { if (hintMode === "starter") { collapseHint(); return; } $("helpbox").classList.toggle("hidden"); syncHint(); }
 function syncHint() {
   const playing = client?.phase === "playing";
