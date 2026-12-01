@@ -5,14 +5,33 @@ servers (no VNC or emulator), and later get a modern server. Status: **Phase 1 i
 against `game1.xpilot.org:15345`.**
 
 ```
- browser (TS, Canvas2D, 60–240 Hz rAF)                 gateway (Node, ws)                 XPilot server (C, 4.5.x)
- ┌──────────────────────────────┐   WSS /udp?host&port  ┌──────────────────────┐   UDP     ┌────────────────────┐
- │ ClassicClient (protocol)     │ ───[u16 port][dgram]─►│ allowlist + per-     │ ────────► │ contact :15345     │
- │ Renderer (HiDPI canvas, HUD) │ ◄──[u16 port][dgram]──│ session UDP socket,  │ ◄──────── │ login   :154xx     │
- │ Input (classic keys)         │   {"op":...} control  │ port learning, rate  │           └────────────────────┘
- └──────────────────────────────┘                       │ limits               │
-                                                        └──────────────────────┘
+ browser (TS, Canvas2D, 60–240 Hz rAF)
+ ┌──────────────────────────────────────────┐
+ │ ClassicClient (classic binary protocol)  │
+ │ Renderer · Input                         │
+ │ connectTransport():                      │
+ │   1. WebTransport + serverCertificateHashes
+ │   2. direct WSS (operator-pem only)      │
+ │   3. play.xpilot.org WS→UDP gateway      │
+ └──────────────┬───────────────┬───────────┘
+                │               │
+    WT/WSS      │               │  legacy WSS /native-ws
+    [u16be port][dgram]         │
+                v               v
+     xpilot-edge :4433     Node gateway :8095
+     (co-located sidecar)  (any meta-listed server)
+                \             /
+                 \   UDP    /
+                  v         v
+              xpilots contact + login ports
 ```
+
+The HTTPS meta directory (`https://meta.xpilot.org/v1/servers.json`, failing over to
+`https://meta2.xpilot.org`) advertises `transports` (`webtransport`, `certHashSha256`,
+`websocket`) for servers that run `xpilot-edge`. See
+[HTTPS Meta API v1](https://github.com/xpilot-org/xpilot-meta/blob/main/docs/HTTPS-API.md) and
+[WebTransport & WebSocket transport](https://github.com/xpilot-org/xpilot-edge/blob/main/docs/TRANSPORT-PROTOCOL.md).
+
 
 ## Layout
 
@@ -22,7 +41,8 @@ against `game1.xpilot.org:15345`.**
 | `client/src/net/proto.ts` | packet numbers, key bits, setup block types, mode flags, the default ship shape |
 | `client/src/net/map.ts` | `Uncompress_map` port (checked byte-for-byte against the C code) and `GameMap`: fuel/cannon/target/base/check tables in `Map_init` order, wall outline edges like `Map_blue` |
 | `client/src/net/classic.ts` | `ClassicClient`: the full 4.x client protocol engine, transport-agnostic (`send(port, bytes)` / `input(port, bytes)`) |
-| `client/src/net/ws.ts` | `GatewayTransport`: WebSocket framing, `rebind()` |
+| `client/src/net/transport.ts` | Meta failover, `choosePath`, `[u16be port][payload]` framing, `WebTransportTransport`, `connectTransport()` (WT → trusted WSS → gateway) |
+| `client/src/net/ws.ts` | `GatewayTransport`: WebSocket framing for direct WSS and the legacy play.xpilot.org gateway, `rebind()` |
 | `client/src/render.ts` | Canvas2D renderer and HUD (walls, objects, radar, pilots, inventory, callouts, chat + talk composer) |
 | `client/src/fx.ts` | Neon (bloom at 1/4 size + light pools stamped from pre-rendered gradient sprites) and Scenery background (star sky and parallax nebula baked at device resolution, drawn as unscaled whole-pixel pattern blits; world-locked dust specks) |
 | `client/src/tiles.ts` | bounded LRU of 256 px device tiles for the static wall layer (rock, rim light, surface features, outlines); the renderer snaps the camera to whole device pixels and blits the visible tiles once the zoom has settled, drawing directly while it moves |
@@ -33,7 +53,7 @@ against `game1.xpilot.org:15345`.**
 | `client/src/main.ts` | shell: join modal, server list, full-screen + Keyboard Lock, talk, rAF loop, `window.__xp` debug |
 | `gateway/server.mjs` | static hosting, `/servers.json`, `/healthz`, WS→UDP bridge |
 | `gateway/allowlist.mjs` | shared allowlist (meta list + static hosts, DNS pins, DoH fallback), the same policy as the browser/phase2 gateway |
-| `test/unit.ts` | offline tests: codec, map RLE vs C reference, NG setup + handshake, inventory reset/pickups, helpers, malformed streams, gateway never-an-open-relay and crash-safety |
+| `test/unit.ts` | offline tests: codec, map RLE vs C reference, NG setup + handshake, inventory reset/pickups, helpers, malformed streams, gateway never-an-open-relay and crash-safety, certHash / datagram framing / transport fallback |
 | `test/node-live.ts` | headless Node UDP client against a live server |
 | `test/e2e.mjs` | headless Chrome 1280×800 via CDP: autojoin, fly, fire, shield, screenshots → `verify/` |
 

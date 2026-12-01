@@ -1,6 +1,7 @@
 // XPilot native web client: UI shell, input, main loop.
 import { ClassicClient, Frame } from "./net/classic";
 import { GatewayTransport } from "./net/ws";
+import { connectTransport, type DatagramTransport, type TransportKind } from "./net/transport";
 import { Renderer, Hud } from "./render";
 import { BINDINGS, HELP, STARTER, keycaps } from "./input";
 import { getPref, setPref, callsign } from "./prefs";
@@ -26,7 +27,7 @@ for (const [id, key] of [["neon", "neon"], ["scenery", "scenery"]] as const) {
   btn.onclick = () => { set(!on, true); btn.blur(); canvas.focus({ preventScroll: true }); };
 }
 
-let client: ClassicClient | null = null, transport: GatewayTransport | null = null;
+let client: ClassicClient | null = null, transport: DatagramTransport | null = null;
 let frame: Frame | null = null, prev: Frame | null = null;
 // ---------------------------------------------------------------- playout buffer
 // Frames get evenly spaced timestamps (arrival time with jitter filtered out); we render at now − (1 tick + margin),
@@ -54,7 +55,7 @@ const hud: Hud = { fps: 0, serverFps: 0, ping: 0, kbps: 0, server: "", thrusting
 let joinedAt = 0, hintShown = false;
 const held = new Set<string>();
 const stats = { rafFrames: 0, errors: 0, serverFrames: 0 };
-const dbg = (window as any).__xp = { phase: "idle", fps: 0, serverFps: 0, ping: 0, frames: 0, self: null as any, map: "", players: 0, status: "", errors: 0, kbps: 0, drawMs: 0, selfId: -1, selfName: "", nick: "", selfFlagged: false };
+const dbg = (window as any).__xp = { phase: "idle", fps: 0, serverFps: 0, ping: 0, frames: 0, self: null as any, map: "", players: 0, status: "", errors: 0, kbps: 0, drawMs: 0, selfId: -1, selfName: "", nick: "", selfFlagged: false, transport: "", transportUrl: "" };
 window.addEventListener("error", () => { dbg.errors = ++stats.errors; });
 
 // ---------------------------------------------------------------- what to join
@@ -104,29 +105,44 @@ function setStatus(s: string, stop = false, error = false) {
   statusEl.scrollTop = statusEl.scrollHeight;   // only actually scrolls once the log is full
 }
 function clearLog() { statusEl.textContent = ""; }
-function join() {
+const forceTransport = (["wt", "wss", "relay"] as const).find(k => k === (qs.get("transport") || "").toLowerCase()) as TransportKind | undefined;
+let joinAbort: AbortController | null = null;
+async function join() {
   if (!target) return toLobby();
   leave();
+  const ac = joinAbort = new AbortController();
   clearLog();
   overlay("connecting", `Connecting to ${target.host}:${target.port}…`);
-  const t = transport = new GatewayTransport(`${gwBase}?host=${encodeURIComponent(target.host)}&port=${target.port}`);
   hud.server = `${target.host}:${target.port}`; $("srv").textContent = hud.server;
+  const relayUrl = `${gwBase}?host=${encodeURIComponent(target.host)}&port=${target.port}`;
+  let t: DatagramTransport;
+  try {
+    t = await connectTransport({
+      host: target.host, port: target.port, relayUrl, force: forceTransport, signal: ac.signal,
+      openRelay: (url, kind) => new GatewayTransport(url, kind),
+    });
+  } catch (e) {
+    if (joinAbort !== ac) return;
+    ended(e instanceof Error ? e.message : "Could not connect.");
+    return;
+  }
+  if (joinAbort !== ac) { t.close(); return; }
+  transport = t;
+  dbg.transport = t.label; dbg.transportUrl = t.kind === "relay" ? relayUrl : t.kind;
   t.onClose = r => { if (transport === t) ended(r); };
-  t.onReady = () => {
-    const c = client = new ClassicClient((p, d) => t.send(p, d), { nick, contactPort: target.port, view: { w: view.viewW, h: view.viewH } });
-    c.rebind = () => t.rebind();
-    c.setTuning(tuning);
-    t.onDatagram = (p, d) => c.input(p, d);
-    c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); canvas.focus({ preventScroll: true }); } };
-    c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; };
-    c.onFrame = f => { prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f); };
-    c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
-    (window as any).__xpC = c;   // e2e
-    c.onPlayers = () => { dbg.players = c.players.size; dbg.selfId = c.selfId; dbg.selfName = c.players.get(c.selfId)?.name || ""; dbg.nick = c.nick; dbg.selfFlagged = c.selfFlagged; };
-    c.onPickup = (item, n) => { if (performance.now() - joinedAt > 1500) R.pickup(item, n); };
-    c.onClose = r => { if (client === c) { hud.messages.push({ text: `*** ${sentence(r, true)}`, t: performance.now() }); ended(r); } };
-    c.start();
-  };
+  const c = client = new ClassicClient((p, d) => t.send(p, d), { nick, contactPort: target.port, view: { w: view.viewW, h: view.viewH } });
+  c.rebind = () => t.rebind();
+  c.setTuning(tuning);
+  t.onDatagram = (p, d) => c.input(p, d);
+  c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); canvas.focus({ preventScroll: true }); } };
+  c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; };
+  c.onFrame = f => { prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f); };
+  c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
+  (window as any).__xpC = c;   // e2e
+  c.onPlayers = () => { dbg.players = c.players.size; dbg.selfId = c.selfId; dbg.selfName = c.players.get(c.selfId)?.name || ""; dbg.nick = c.nick; dbg.selfFlagged = c.selfFlagged; };
+  c.onPickup = (item, n) => { if (performance.now() - joinedAt > 1500) R.pickup(item, n); };
+  c.onClose = r => { if (client === c) { hud.messages.push({ text: `*** ${sentence(r, true)}`, t: performance.now() }); ended(r); } };
+  c.start();
 }
 /** The game ended or never started. After playing: back to the server list. Before: say why, offer Retry / Back. */
 function ended(reason: string) {
@@ -136,8 +152,9 @@ function ended(reason: string) {
   else overlay("error", reason || "Could not connect.");
 }
 function leave() {
+  const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
-  c?.close(); t?.close(); frame = prev = null; hist.length = 0; lastTs = 0; tickEst = 0; dbg.phase = "idle";
+  c?.close(); t?.close(); frame = prev = null; hist.length = 0; lastTs = 0; tickEst = 0; dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
   R.reset(); held.clear(); hud.talk = null; joinedAt = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
@@ -273,8 +290,10 @@ function loop(now: number) {
     hud.kbps = (bytes - lastBytes) / 1024 / dt; lastBytes = bytes;
     hud.serverFps = (stats.serverFrames - lastFrames) / dt; lastFrames = stats.serverFrames;
     hud.ping = client?.stats.keyRtt || 0;
-    $("stats").textContent = client?.phase === "playing" ? `${hud.fps.toFixed(0)} fps · ${hud.serverFps.toFixed(0)} Hz · ${hud.ping ? hud.ping.toFixed(0) + " ms" : "– ms"} · ${hud.kbps.toFixed(1)} KB/s` : "";
-    Object.assign(dbg, { fps: hud.fps, serverFps: hud.serverFps, ping: hud.ping, kbps: hud.kbps, frames: stats.serverFrames, self: frame?.self ?? null });
+    $("stats").textContent = client?.phase === "playing"
+      ? `${hud.fps.toFixed(0)} fps · ${hud.serverFps.toFixed(0)} Hz · ${hud.ping ? hud.ping.toFixed(0) + " ms" : "– ms"} · ${hud.kbps.toFixed(1)} KB/s${transport ? " · " + transport.label : ""}`
+      : "";
+    Object.assign(dbg, { fps: hud.fps, serverFps: hud.serverFps, ping: hud.ping, kbps: hud.kbps, frames: stats.serverFrames, self: frame?.self ?? null, transport: transport?.label || "" });
   }
   hud.thrusting = !!client && client.keyDown(KEY.THRUST) && !!frame?.self && frame.self.fuelSum > 0;
   hud.hint = null;

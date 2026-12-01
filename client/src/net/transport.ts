@@ -1,0 +1,280 @@
+// Game datagram transports: direct WebTransport (serverCertificateHashes), direct WSS, or the play.xpilot.org gateway.
+// Specs: xpilot-meta HTTPS-API.md (meta failover + transports) and xpilot-edge TRANSPORT-PROTOCOL.md (framing + fallback).
+
+export const METAS = ["https://meta.xpilot.org", "https://meta2.xpilot.org"] as const;
+export const WT_TIMEOUT_MS = 3000;
+export const META_TIMEOUT_MS = 2000;
+
+export type TransportKind = "wt" | "wss" | "relay";
+export type TransportLabel = "WT" | "WS" | "Relay";
+export const TRANSPORT_LABEL: Record<TransportKind, TransportLabel> = { wt: "WT", wss: "WS", relay: "Relay" };
+
+export interface DatagramTransport {
+  readonly kind: TransportKind;
+  readonly label: TransportLabel;
+  /** Resolves once the edge/gateway has sent `hello`. */
+  readonly sessionReady: Promise<void>;
+  onDatagram: (port: number, data: Uint8Array) => void;
+  onReady: (info: { ip?: string; port?: number; host?: string }) => void;
+  onClose: (reason: string) => void;
+  bytesIn: number;
+  bytesOut: number;
+  send(port: number, data: Uint8Array): void;
+  sendCtrl(obj: unknown): void;
+  rebind(): void;
+  close(): void;
+}
+
+export type ServerTransports = {
+  webtransport?: string;
+  certHashSha256?: string;
+  websocket?: string;
+  tls?: string;   // from /info; only "operator-pem" enables automatic direct WSS
+};
+
+export type MetaServer = {
+  host: string;
+  port: number;
+  ip?: string;
+  map?: string;
+  transports?: ServerTransports;
+};
+
+export type Directory = { meta?: string; servers: MetaServer[] };
+
+export function encodeDatagram(port: number, payload: Uint8Array): Uint8Array {
+  const b = new Uint8Array(payload.length + 2);
+  b[0] = (port >> 8) & 255; b[1] = port & 255; b.set(payload, 2);
+  return b;
+}
+
+/** `[u16be port][payload]`. Returns null if the frame is shorter than a port + 1 payload byte. */
+export function decodeDatagram(b: Uint8Array): { port: number; payload: Uint8Array } | null {
+  if (b.length < 3) return null;
+  return { port: (b[0] << 8) | b[1], payload: b.subarray(2) };
+}
+
+/** Control JSON on WebTransport: first non-space byte is `{`. */
+export function isControlJson(data: Uint8Array): boolean {
+  let i = 0;
+  while (i < data.length && (data[i] === 0x20 || data[i] === 0x09 || data[i] === 0x0a || data[i] === 0x0d)) i++;
+  return i < data.length && data[i] === 0x7b;
+}
+
+/** Standard Base64 (RFC 4648, with padding) → 32-byte SHA-256 digest of the leaf certificate DER. */
+export function decodeCertHash(b64: string): Uint8Array {
+  const raw = atob(String(b64).trim());
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  if (out.length !== 32) throw new Error("certHashSha256 must decode to 32 bytes");
+  return out;
+}
+
+/** Append or replace `?port=` on a transports base URL. */
+export function withPortQuery(base: string, port: number): string {
+  const u = new URL(base);
+  u.searchParams.set("port", String(port));
+  return u.href;
+}
+
+export type TransportPath =
+  | { kind: "wt"; url: string; hash: Uint8Array }
+  | { kind: "wss"; url: string }
+  | { kind: "relay" };
+
+/** Pick the preferred path. Direct WSS is used automatically only when the sidecar advertises a trusted certificate. */
+export function choosePath(opts: {
+  transports?: ServerTransports | null;
+  webTransportSupported: boolean;
+  contactPort: number;
+  force?: TransportKind;
+}): TransportPath {
+  const t = opts.transports;
+  const wt = !!(opts.webTransportSupported && t?.webtransport && t.certHashSha256);
+  const wss = !!(t?.websocket && t.tls === "operator-pem");
+  const mkWt = (): TransportPath => ({ kind: "wt", url: withPortQuery(t!.webtransport!, opts.contactPort), hash: decodeCertHash(t!.certHashSha256!) });
+  const mkWss = (): TransportPath => ({ kind: "wss", url: withPortQuery(t!.websocket!, opts.contactPort) });
+  if (opts.force === "relay") return { kind: "relay" };
+  if (opts.force === "wt" && wt) return mkWt();
+  if (opts.force === "wss" && t?.websocket) return mkWss();   // forced: allow testing even without operator-pem
+  if (wt) return mkWt();
+  if (wss) return mkWss();
+  return { kind: "relay" };
+}
+
+export function findServer(dir: Directory, host: string, port: number): MetaServer | undefined {
+  const h = host.toLowerCase();
+  return dir.servers.find(s => s.port === port && (s.host.toLowerCase() === h || s.ip === host));
+}
+
+function timeoutSignal(ms: number, parent?: AbortSignal): AbortSignal {
+  const t = AbortSignal.timeout(ms);
+  return parent && typeof AbortSignal.any === "function" ? AbortSignal.any([t, parent]) : t;
+}
+
+export async function fetchDirectory(signal?: AbortSignal): Promise<Directory> {
+  let last: unknown;
+  for (const base of METAS) {
+    try {
+      const res = await fetch(`${base}/v1/servers.json`, { headers: { Accept: "application/json" }, signal: timeoutSignal(META_TIMEOUT_MS, signal) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!data || !Array.isArray(data.servers)) throw new Error("not a directory envelope");
+      return data as Directory;
+    } catch (err) { last = err; }
+  }
+  throw last instanceof Error ? last : new Error("meta directory unavailable");
+}
+
+export async function lookupTransports(host: string, port: number, signal?: AbortSignal): Promise<ServerTransports | null> {
+  try { return findServer(await fetchDirectory(signal), host, port)?.transports || null; }
+  catch { return null; }
+}
+
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+function applyControl(t: DatagramTransport, text: string, ready: { v: boolean; ok: () => void }) {
+  try {
+    const m = JSON.parse(text);
+    if (m?.op === "hello" && !ready.v) { ready.v = true; ready.ok(); t.onReady(m); }
+    else if (m?.op === "ping") t.sendCtrl({ op: "pong", t: m.t ?? null });
+  } catch {}
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number, msg: string, signal?: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let done = false;
+    const finish = (fn: () => void) => { if (done) return; done = true; clearTimeout(timer); signal?.removeEventListener("abort", onAbort); fn(); };
+    const onAbort = () => finish(() => reject(new Error(signal?.reason instanceof Error ? signal.reason.message : "cancelled")));
+    const timer = setTimeout(() => finish(() => reject(new Error(msg))), ms);
+    if (signal) { if (signal.aborted) return onAbort(); signal.addEventListener("abort", onAbort, { once: true }); }
+    p.then(v => finish(() => resolve(v)), e => finish(() => reject(e)));
+  });
+}
+
+/** Direct WebTransport session to xpilot-edge. */
+export class WebTransportTransport implements DatagramTransport {
+  readonly kind = "wt" as const;
+  readonly label = TRANSPORT_LABEL.wt;
+  readonly sessionReady: Promise<void>;
+  onDatagram: (port: number, data: Uint8Array) => void = () => {};
+  onReady: (info: { ip?: string; port?: number; host?: string }) => void = () => {};
+  onClose: (reason: string) => void = () => {};
+  bytesIn = 0; bytesOut = 0;
+  private wt: WebTransport;
+  private writer: WritableStreamDefaultWriter<Uint8Array>;
+  private closed = false;
+  private ready = { v: false, ok: () => {} };
+  constructor(wt: WebTransport) {
+    this.wt = wt;
+    this.writer = wt.datagrams.writable.getWriter();
+    this.sessionReady = new Promise<void>((res, rej) => {
+      this.ready.ok = res;
+      wt.closed.then(() => { if (!this.ready.v) rej(new Error("WebTransport closed.")); }, () => { if (!this.ready.v) rej(new Error("WebTransport closed.")); });
+    });
+    this.sessionReady.catch(() => {});
+    this.readLoop();
+    wt.closed.then(info => this.fail(info?.reason || "WebTransport closed."), () => this.fail("WebTransport closed."));
+  }
+  sendCtrl(obj: unknown) { this.writeBytes(enc.encode(JSON.stringify(obj))); }
+  send(port: number, data: Uint8Array) { this.writeBytes(encodeDatagram(port, data)); }
+  rebind() { this.sendCtrl({ op: "rebind" }); }
+  close() { if (this.closed) return; this.closed = true; try { this.writer.releaseLock(); } catch {} try { this.wt.close(); } catch {} }
+  private writeBytes(b: Uint8Array) {
+    if (this.closed) return;
+    this.bytesOut += b.length; this.writer.write(b).catch(() => {});
+  }
+  private fail(reason: string) { if (this.closed) return; this.closed = true; try { this.writer.releaseLock(); } catch {} this.onClose(reason); }
+  private async readLoop() {
+    const r = this.wt.datagrams.readable.getReader();
+    try {
+      for (;;) {
+        const { value, done } = await r.read();
+        if (done || this.closed) break;
+        if (!value || !value.length) continue;
+        this.bytesIn += value.length;
+        if (isControlJson(value)) applyControl(this, dec.decode(value), this.ready);
+        else { const d = decodeDatagram(value); if (d) this.onDatagram(d.port, d.payload); }
+      }
+    } catch { /* closed */ }
+    this.fail(this.ready.v ? "WebTransport connection closed." : "Cannot reach the game over WebTransport.");
+  }
+}
+
+export type OpenRelay = (url: string, kind: "wss" | "relay") => DatagramTransport;
+
+export type ConnectOpts = {
+  host: string;
+  port: number;
+  relayUrl: string;
+  force?: TransportKind;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  lookup?: typeof lookupTransports;
+  openRelay: OpenRelay;
+  openWt?: (url: string, hash: Uint8Array, timeoutMs: number, signal?: AbortSignal) => Promise<DatagramTransport>;
+  wtSupported?: boolean;
+};
+
+async function openWebTransport(url: string, hash: Uint8Array, timeoutMs: number, signal?: AbortSignal): Promise<WebTransportTransport> {
+  if (typeof WebTransport === "undefined") throw new Error("WebTransport is not supported");
+  const wt = new WebTransport(url, { serverCertificateHashes: [{ algorithm: "sha-256", value: hash.slice() }] });
+  const abort = () => { try { wt.close(); } catch {} };
+  if (signal) {
+    if (signal.aborted) { abort(); throw new Error("cancelled"); }
+    signal.addEventListener("abort", abort, { once: true });
+  }
+  try {
+    await withTimeout(wt.ready, timeoutMs, "WebTransport ready timed out", signal);
+  } catch (e) { abort(); throw e; }
+  const t = new WebTransportTransport(wt);
+  try {
+    await withTimeout(t.sessionReady, Math.max(800, timeoutMs), "No hello from the game transport.", signal);
+    return t;
+  } catch (e) { t.close(); throw e; }
+}
+
+async function openAndWait(t: DatagramTransport, timeoutMs: number, signal?: AbortSignal): Promise<DatagramTransport> {
+  try { await withTimeout(t.sessionReady, timeoutMs, "Timed out opening the transport.", signal); return t; }
+  catch (e) { t.close(); throw e; }
+}
+
+/** Open the best available transport, falling back automatically (WT → trusted WSS → legacy gateway). */
+export async function connectTransport(opts: ConnectOpts): Promise<DatagramTransport> {
+  const timeoutMs = opts.timeoutMs ?? WT_TIMEOUT_MS;
+  const supported = opts.wtSupported ?? typeof WebTransport !== "undefined";
+  const relay = () => openAndWait(opts.openRelay(opts.relayUrl, "relay"), timeoutMs * 2, opts.signal);
+
+  if (opts.force === "relay") return relay();
+
+  const lookup = opts.lookup || lookupTransports;
+  let transports = await lookup(opts.host, opts.port, opts.signal);
+  const tryPath = async (p: TransportPath, allowRefresh: boolean): Promise<DatagramTransport | null> => {
+    if (p.kind === "relay") return null;
+    try {
+      if (p.kind === "wt") return await (opts.openWt || openWebTransport)(p.url, p.hash, timeoutMs, opts.signal);
+      return await openAndWait(opts.openRelay(p.url, "wss"), timeoutMs, opts.signal);
+    } catch {
+      if (p.kind === "wt" && allowRefresh) {
+        const fresh = await lookup(opts.host, opts.port, opts.signal);
+        if (fresh?.certHashSha256 && fresh.certHashSha256 !== transports?.certHashSha256) {
+          transports = fresh;
+          const again = choosePath({ transports, webTransportSupported: supported, contactPort: opts.port });
+          if (again.kind === "wt") return tryPath(again, false);
+        }
+      }
+      return null;
+    }
+  };
+
+  const first = choosePath({ transports, webTransportSupported: supported, contactPort: opts.port, force: opts.force });
+  if (first.kind !== "relay") {
+    const t = await tryPath(first, first.kind === "wt");
+    if (t) return t;
+    if (first.kind === "wt") {
+      const wss = choosePath({ transports, webTransportSupported: false, contactPort: opts.port });
+      if (wss.kind === "wss") { const t2 = await tryPath(wss, false); if (t2) return t2; }
+    }
+  }
+  return relay();
+}

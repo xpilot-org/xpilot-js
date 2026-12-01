@@ -6,6 +6,11 @@ import { Reader, Writer } from "../client/src/net/buf";
 import { uncompressMap, GameMap } from "../client/src/net/map";
 import { PolyMap, encodePolyMap, STYLE } from "../client/src/net/polymap";
 import { ClassicClient, decodeSelfItems, itemPickups } from "../client/src/net/classic";
+import {
+  choosePath, connectTransport, decodeCertHash, decodeDatagram, encodeDatagram, fetchDirectory,
+  findServer, isControlJson, withPortQuery, TRANSPORT_LABEL, type DatagramTransport, type Directory,
+  type ServerTransports, type TransportKind,
+} from "../client/src/net/transport";
 import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/util";
 import { PKT } from "../client/src/net/proto";
 import { TileCache } from "../client/src/tiles";
@@ -245,4 +250,186 @@ test("gateway survives hostile input: bad %-escapes, malformed Origin, oversized
   await new Promise(r => setTimeout(r, 300));
   assert.equal(exited, false, "gateway still running");
   assert.equal(await get("/healthz"), 200);
+});
+
+
+// ---- WebTransport / meta transports ----
+const SAMPLE_HASH = new Uint8Array(32).map((_, i) => (i * 7 + 3) & 255);
+const SAMPLE_B64 = Buffer.from(SAMPLE_HASH).toString("base64");
+const T_WT: ServerTransports = {
+  webtransport: "https://game1.xpilot.org:4433/udp",
+  certHashSha256: SAMPLE_B64,
+  websocket: "wss://game1.xpilot.org:4433/udp",
+};
+
+test("certHash Base64 decodes to 32 bytes and rejects bad input", () => {
+  assert.deepEqual(decodeCertHash(SAMPLE_B64), SAMPLE_HASH);
+  assert.deepEqual(decodeCertHash("  " + SAMPLE_B64 + "\n"), SAMPLE_HASH);
+  const live = decodeCertHash("dxnbiRhNzVwk42szpZaBXis1RXwlcv3jheRibcxuONA=");
+  assert.equal(live.length, 32);
+  assert.throws(() => decodeCertHash("not-valid-base64!!!"), /Invalid character|invalid/i);
+  assert.throws(() => decodeCertHash(Buffer.from("short").toString("base64")), /32 bytes/);
+  assert.throws(() => decodeCertHash(""), /32 bytes|Invalid/);
+});
+
+test("WebTransport datagram framing is [u16be port][payload]", () => {
+  const payload = new Uint8Array([0x45, 0x01, 0xf4, 0xed, 0x00]);
+  const frame = encodeDatagram(15346, payload);
+  assert.equal(frame.length, 7);
+  assert.equal((frame[0] << 8) | frame[1], 15346);
+  assert.deepEqual(frame.subarray(2), payload);
+  assert.deepEqual(decodeDatagram(frame), { port: 15346, payload });
+  assert.equal(decodeDatagram(new Uint8Array([0x00])), null, "1-byte frame");
+  assert.equal(decodeDatagram(new Uint8Array([0x3b, 0xc2])), null, "port only, no payload");
+  const d = decodeDatagram(new Uint8Array([0x3b, 0xf1, 0xaa]));   // 15345
+  assert.equal(d?.port, 15345); assert.deepEqual(d?.payload, new Uint8Array([0xaa]));
+});
+
+test("control JSON is a datagram whose first non-space byte is {", () => {
+  const enc = new TextEncoder();
+  assert.equal(isControlJson(enc.encode('{"op":"hello"}')), true);
+  assert.equal(isControlJson(enc.encode("  \n\t{\"op\":\"ping\"}")), true);
+  assert.equal(isControlJson(enc.encode("not json")), false);
+  assert.equal(isControlJson(encodeDatagram(15346, new Uint8Array([0x45, 0x01]))), false);
+  assert.equal(isControlJson(new Uint8Array()), false);
+  assert.equal(isControlJson(enc.encode("   ")), false);
+});
+
+test("withPortQuery appends or replaces the contact port", () => {
+  assert.equal(withPortQuery("https://game1.xpilot.org:4433/udp", 15346), "https://game1.xpilot.org:4433/udp?port=15346");
+  assert.equal(withPortQuery("https://game1.xpilot.org:4433/udp?port=15345", 15346), "https://game1.xpilot.org:4433/udp?port=15346");
+  assert.equal(withPortQuery("wss://game1.xpilot.org:4433/udp", 15345), "wss://game1.xpilot.org:4433/udp?port=15345");
+});
+
+test("choosePath prefers WT, then trusted WSS, else the legacy gateway", () => {
+  const port = 15346;
+  const wt = choosePath({ transports: T_WT, webTransportSupported: true, contactPort: port });
+  assert.equal(wt.kind, "wt"); if (wt.kind === "wt") {
+    assert.equal(wt.url, "https://game1.xpilot.org:4433/udp?port=15346");
+    assert.deepEqual(wt.hash, SAMPLE_HASH);
+  }
+  // Safari / no WebTransport: do not use self-signed WSS
+  assert.equal(choosePath({ transports: T_WT, webTransportSupported: false, contactPort: port }).kind, "relay");
+  const trusted = { ...T_WT, tls: "operator-pem" };
+  const wss = choosePath({ transports: trusted, webTransportSupported: false, contactPort: port });
+  assert.equal(wss.kind, "wss"); if (wss.kind === "wss") assert.equal(wss.url, "wss://game1.xpilot.org:4433/udp?port=15346");
+  // trusted WSS is still second to WT when WT is available
+  assert.equal(choosePath({ transports: trusted, webTransportSupported: true, contactPort: port }).kind, "wt");
+  assert.equal(choosePath({ transports: null, webTransportSupported: true, contactPort: port }).kind, "relay");
+  assert.equal(choosePath({ transports: { websocket: T_WT.websocket }, webTransportSupported: true, contactPort: port }).kind, "relay");
+  assert.equal(choosePath({ transports: T_WT, webTransportSupported: true, contactPort: port, force: "relay" }).kind, "relay");
+  const forced = choosePath({ transports: T_WT, webTransportSupported: false, contactPort: port, force: "wss" });
+  assert.equal(forced.kind, "wss");
+});
+
+test("findServer matches hostname or IP plus contact port", () => {
+  const dir: Directory = { servers: [
+    { host: "game1.xpilot.org", port: 15346, ip: "157.230.15.236", map: "The Globe", transports: T_WT },
+    { host: "game1.xpilot.org", port: 15345, ip: "157.230.15.236", map: "Tournament" },
+    { host: "xpilot.netarbeiter.com", port: 15345, ip: "1.2.3.4" },
+  ] };
+  assert.equal(findServer(dir, "GAME1.xpilot.org", 15346)?.map, "The Globe");
+  assert.equal(findServer(dir, "157.230.15.236", 15346)?.map, "The Globe");
+  assert.equal(findServer(dir, "game1.xpilot.org", 15345)?.map, "Tournament");
+  assert.equal(findServer(dir, "xpilot.netarbeiter.com", 15345)?.transports, undefined);
+  assert.equal(findServer(dir, "game1.xpilot.org", 9), undefined);
+});
+
+test("fetchDirectory tries meta.xpilot.org first and fails over to meta2", async () => {
+  const seen: string[] = [];
+  const real = globalThis.fetch;
+  const dir = { meta: "meta2.xpilot.org", servers: [{ host: "game1.xpilot.org", port: 15346, transports: T_WT }] };
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input); seen.push(url);
+    if (url.startsWith("https://meta.xpilot.org/")) throw new Error("TLS failed");
+    if (url === "https://meta2.xpilot.org/v1/servers.json") {
+      return new Response(JSON.stringify(dir), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("no", { status: 404 });
+  }) as typeof fetch;
+  try {
+    const got = await fetchDirectory();
+    assert.deepEqual(seen, ["https://meta.xpilot.org/v1/servers.json", "https://meta2.xpilot.org/v1/servers.json"]);
+    assert.equal(got.servers[0].port, 15346);
+  } finally { globalThis.fetch = real; }
+});
+
+function fakeTransport(kind: TransportKind, mode: "hello" | "fail" = "hello"): DatagramTransport {
+  let ok = () => {}, bad = (_e: Error) => {};
+  const t: DatagramTransport = {
+    kind, label: TRANSPORT_LABEL[kind],
+    sessionReady: new Promise<void>((res, rej) => { ok = res; bad = rej; }),
+    onDatagram() {}, onReady() {}, onClose() {},
+    bytesIn: 0, bytesOut: 0,
+    send() {}, sendCtrl() {}, rebind() {},
+    close() { if (mode === "fail") bad(new Error("closed")); },
+  };
+  t.sessionReady.catch(() => {});
+  queueMicrotask(() => {
+    if (mode === "hello") { t.onReady({ ip: "157.230.15.236", port: 15346 }); ok(); }
+    else { t.onClose("nope"); bad(new Error("nope")); }
+  });
+  return t;
+}
+
+test("connectTransport uses WebTransport when advertised and supported", async () => {
+  const opened: string[] = [];
+  const t = await connectTransport({
+    host: "game1.xpilot.org", port: 15346,
+    relayUrl: "wss://play.xpilot.org/native-ws?host=game1.xpilot.org&port=15346",
+    lookup: async () => T_WT, wtSupported: true,
+    openRelay: () => { throw new Error("relay should not be used"); },
+    openWt: async (url, hash) => { opened.push(url); assert.deepEqual(hash, SAMPLE_HASH); return fakeTransport("wt"); },
+  });
+  assert.equal(t.kind, "wt");
+  assert.deepEqual(opened, ["https://game1.xpilot.org:4433/udp?port=15346"]);
+});
+
+test("connectTransport falls back to the play.xpilot.org gateway when WT fails or is missing", async () => {
+  const relays: string[] = [];
+  const relayUrl = "wss://play.xpilot.org/native-ws?host=game1.xpilot.org&port=15346";
+  const noWt = await connectTransport({
+    host: "game1.xpilot.org", port: 15346, relayUrl, lookup: async () => T_WT, wtSupported: false,
+    openRelay: (url, kind) => { relays.push(`${kind}:${url}`); return fakeTransport(kind); },
+  });
+  assert.equal(noWt.kind, "relay");
+
+  const failed = await connectTransport({
+    host: "game1.xpilot.org", port: 15346, relayUrl, lookup: async () => T_WT, wtSupported: true,
+    openWt: async () => { throw new Error("handshake failed"); },
+    openRelay: (url, kind) => { relays.push(`${kind}:${url}`); return fakeTransport(kind); },
+  });
+  assert.equal(failed.kind, "relay");
+
+  const none = await connectTransport({
+    host: "xpilot.netarbeiter.com", port: 15345,
+    relayUrl: "wss://play.xpilot.org/native-ws?host=xpilot.netarbeiter.com&port=15345",
+    lookup: async () => null, wtSupported: true,
+    openRelay: (url, kind) => { relays.push(`${kind}:${url}`); return fakeTransport(kind); },
+  });
+  assert.equal(none.kind, "relay");
+  assert.ok(relays.every(r => r.startsWith("relay:")));
+  assert.equal(relays.length, 3);
+});
+
+test("connectTransport retries WT once after a cert-hash refresh, then uses trusted WSS", async () => {
+  const hashes: string[] = [];
+  let lookups = 0;
+  const refreshed = { ...T_WT, certHashSha256: Buffer.from(new Uint8Array(32).fill(9)).toString("base64"), tls: "operator-pem" };
+  const t = await connectTransport({
+    host: "game1.xpilot.org", port: 15345,
+    relayUrl: "wss://play.example/udp",
+    lookup: async () => { lookups++; return lookups === 1 ? T_WT : refreshed; },
+    wtSupported: true,
+    openWt: async (_u, hash) => {
+      hashes.push(Buffer.from(hash).toString("hex"));
+      throw new Error("old hash");
+    },
+    openRelay: (_url, kind) => fakeTransport(kind),
+  });
+  // first WT fails, refresh sees a new hash so WT is retried and fails again, then trusted WSS
+  assert.equal(t.kind, "wss");
+  assert.equal(hashes.length, 2);
+  assert.notEqual(hashes[0], hashes[1]);
+  assert.equal(lookups, 2);
 });
