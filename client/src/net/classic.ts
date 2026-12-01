@@ -17,6 +17,8 @@ export interface Self {
 export interface ShipObj { x: number; y: number; id: number; dir: number; shield: boolean; cloak: boolean; eshield: boolean; phased: boolean; deflector: boolean }
 export interface Frame {
   loops: number; recvAt: number;
+  /** playout timestamp: arrival time with network jitter smoothed out (set by the app) */
+  ts?: number;
   self: Self | null;
   ships: ShipObj[];
   fastshots: { type: number; pts: Uint8Array }[];

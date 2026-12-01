@@ -25,6 +25,28 @@ for (const [id, key] of [["neon", "neon"], ["scenery", "scenery"]] as const) {
 
 let client: ClassicClient | null = null, transport: GatewayTransport | null = null;
 let frame: Frame | null = null, prev: Frame | null = null;
+// ---------------------------------------------------------------- playout buffer
+// Frames get evenly spaced timestamps (arrival time with jitter filtered out); we render at now − (1 tick + margin),
+// interpolating between the two frames around that time. Nothing is ever drawn past a real server frame.
+const hist: Frame[] = []; let tickEst = 0, lastTs = 0;
+function playout(f: Frame) {
+  const nominal = 1000 / Math.max(1, client?.setup?.fps || 14);
+  if (!(tickEst > 0)) tickEst = nominal;
+  const pred = lastTs + tickEst;
+  if (!lastTs || Math.abs(f.recvAt - pred) > 4 * tickEst) f.ts = f.recvAt;                       // first frame / big gap: resync
+  else { f.ts = pred + 0.12 * (f.recvAt - pred); tickEst += 0.02 * ((f.recvAt - lastTs) - tickEst);   // drift slowly to arrivals
+    tickEst = Math.max(nominal * 0.5, Math.min(nominal * 2, tickEst)); }
+  lastTs = f.ts!; hist.push(f); if (hist.length > 8) hist.shift();
+}
+function pickFrames(now: number): [Frame | null, Frame | null, number] {
+  if (!hist.length) return [frame, prev, 1];
+  const t = now - (tickEst + Math.min(40, 0.5 * tickEst + 12));
+  for (let i = hist.length - 1; i > 0; i--) {
+    const A = hist[i - 1], B = hist[i];
+    if (A.ts! <= t) { const al = (t - A.ts!) / Math.max(1, B.ts! - A.ts!); return [B, A, Math.max(0, Math.min(1, al))]; }
+  }
+  return [hist[1] || hist[0], hist[1] ? hist[0] : null, 0];   // render time before our oldest pair: hold the oldest
+}
 const hud: Hud = { fps: 0, serverFps: 0, ping: 0, kbps: 0, server: "", thrusting: false, messages: [], talk: null, hint: null };
 let joinedAt = 0, hintShown = false;
 const held = new Set<string>();
@@ -72,7 +94,7 @@ function join() {
     t.onDatagram = (p, d) => c.input(p, d);
     c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); canvas.focus({ preventScroll: true }); } };
     c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; };
-    c.onFrame = f => { prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; };
+    c.onFrame = f => { prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f); };
     c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
     c.onPlayers = () => { dbg.players = c.players.size; };
     c.onClose = r => { if (client === c) { hud.messages.push({ text: `*** ${r}`, t: performance.now() }); ended(r); } };
@@ -87,7 +109,7 @@ function ended(reason: string) {
   else overlay("error", reason || "Could not connect");
 }
 function leave() {
-  client?.close(); transport?.close(); client = null; transport = null; frame = prev = null; dbg.phase = "idle";
+  client?.close(); transport?.close(); client = null; transport = null; frame = prev = null; hist.length = 0; lastTs = 0; tickEst = 0; dbg.phase = "idle";
 }
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
 function overlay(mode: "connecting" | "error" | null, msg = "") {
@@ -223,7 +245,8 @@ function loop(now: number) {
   hud.hint = null;
   const playing = client?.phase === "playing";
   if (playing !== hintShown) { hintShown = playing; syncHint(); }
-  const t0 = performance.now(); R.draw(client, client ? frame : null, prev, now, hud);
+  const [fB, fA, al] = pickFrames(now);
+  const t0 = performance.now(); R.draw(client, client ? fB : null, fA, now, hud, al, tickEst);
   syncView(now);
   drawMs = drawMs * 0.95 + (performance.now() - t0) * 0.05; dbg.drawMs = drawMs;
 }

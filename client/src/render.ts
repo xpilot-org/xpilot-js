@@ -218,7 +218,7 @@ export class Renderer {
     return this.shapes.get(id) || DEFAULT_PTS;
   }
 
-  draw(client: ClassicClient | null, f: Frame | null, prev: Frame | null, now: number, hud: Hud) {
+  draw(client: ClassicClient | null, f: Frame | null, prev: Frame | null, now: number, hud: Hud, alphaIn = -1, tickIn = 0) {
     const dt = this.lastDrawT ? Math.max(0, Math.min(100, now - this.lastDrawT)) : 16; this.lastDrawT = now;
     this.stepZoom(dt);
     const g = this.ctx, k = this.scale, W = this.cssW, H = this.cssH, m = this.map;
@@ -240,7 +240,8 @@ export class Renderer {
       this.tickFrame = f;
     }
     if (!(this.tickMs > 0) || Math.abs(this.tickMs / nominal - 1) > 1.6) this.tickMs = nominal;
-    const frameMs = this.tickMs, alpha = Math.max(0, Math.min(1, (now - f.recvAt) / frameMs)), a = alpha - 1;
+    if (tickIn > 0) this.tickMs = tickIn;
+    const frameMs = this.tickMs, alpha = alphaIn >= 0 ? alphaIn : Math.max(0, Math.min(1, (now - f.recvAt) / frameMs)), a = alpha - 1;
     const s = f.self || this.lastSelf; if (f.self) this.lastSelf = f.self;
     this.roundDelay = f.roundDelay ? f.roundDelay[0] : 0;
     const MW = m.setup.width, MH = m.setup.height, wrap = m.wrap;
