@@ -57,7 +57,7 @@ const FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
 const F = { b11: `600 11px ${FONT}`, n11: `11px ${FONT}`, n12: `12px ${FONT}`, b12: `600 12px ${FONT}`, pill: `700 11px ${FONT}`, key: `600 10px ${FONT}`,
   b13: `600 13px ${FONT}`, n13: `13px ${FONT}`, b18: `600 18px ${FONT}` } as const;
 /** chat pill colours: public (green), addressed (amber); text on the pill, message text */
-const CHAT = { pill: "#7cff6b", pillTo: "#ffd166", ink: "#04140a", text: "#9dff8c" } as const;
+const CHAT = { ink: "#04140a", text: "#9dff8c" } as const;
 
 export interface Hud {
   fps: number; serverFps: number; ping: number; kbps: number; server: string; thrusting: boolean;
@@ -67,6 +67,14 @@ export interface Hud {
 type Pt = [number, number];
 const DEFAULT_PTS: Pt[] = [[15, 0], [-9, 8], [-9, -8]];
 
+/** chat name badges: bright, distinct fills that all carry the same dark ink at high contrast (≥ 7:1) */
+export const NAME_PALETTE = ["#7cff6b", "#ffd166", "#5ee7ff", "#ff8fab", "#c3a6ff", "#ffad5c", "#8affd2", "#f5f57a", "#9fc2ff", "#ff9ef0", "#b8f26a", "#ffc2a1"];
+/** a player's badge colour: stable per name (FNV-1a hash, case-insensitive), so the same pilot always looks the same */
+export function nameColor(name: string): string {
+  let h = 2166136261; const n = name.trim().toLowerCase();
+  for (let i = 0; i < n.length; i++) h = Math.imul(h ^ n.charCodeAt(i), 16777619);
+  return NAME_PALETTE[(h >>> 0) % NAME_PALETTE.length];
+}
 /** a message from a player (public "… [Name]", team/private "… [Name]:[Name]"), not a server line ("[*Server notice*]") */
 const isChat = (t: string) => /\[[^\]*][^\]]*\](:\[[^\]]*\])?$/.test(t);
 /** "text [Sender]" / "text [Sender]:[Target]" → parts (null for anything else, e.g. "[*Server notice*]") */
@@ -898,14 +906,14 @@ export class Renderer {
     if (p && !isSelf && !sh.cloak) { g.fillStyle = team || COLORS.dim; g.font = `${Math.round(10 * Math.min(k, 1.4))}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "top"; g.fillText(p.name, x, y + 20 * k); }
   }
 
-  /** one player chat line: the sender (→ target) as an inverse pill (green; amber when addressed), then the text in
-   *  green; returns its width */
+  /** one player chat line: the sender (→ target) as an inverse pill in the sender's own colour, then the text in
+   *  green; returns its width. Unboxed, the same for everyone (the composer is the only boxed line). */
   private chatLine(c: { from: string; to: string; text: string }, x: number, y: number, maxW: number, measureOnly = false): number {
     const g = this.ctx, name = c.to ? `${c.from} → ${c.to}` : c.from;
-    const pw = this.pill(name, x, y, c.to ? CHAT.pillTo : CHAT.pill, CHAT.ink, true);
+    const pw = this.pill(name, x, y, nameColor(c.from), CHAT.ink, true);
     g.font = F.n12; const room = maxW - pw - 7, t = fitText(g, c.text, room);
     const total = pw + 7 + g.measureText(t).width; if (measureOnly) return total;
-    this.pill(name, x, y, c.to ? CHAT.pillTo : CHAT.pill, CHAT.ink);
+    this.pill(name, x, y, nameColor(c.from), CHAT.ink);
     g.font = F.n12; g.fillStyle = CHAT.text; g.textAlign = "left"; g.fillText(t, x + pw + 7, y);
     return total;
   }
@@ -964,7 +972,7 @@ export class Renderer {
     const PX = 16, BX = 9;
     this.panel(BX, H - 38, pw0 + 12 - BX, 26);
     const me = client.players.get(client.selfId)?.name || client.nick || "you";
-    const pw = this.pill(me, PX, y, CHAT.pill, CHAT.ink), tx = PX + pw + 7;
+    const pw = this.pill(me, PX, y, nameColor(me), CHAT.ink), tx = PX + pw + 7;
     g.font = F.n12; g.textAlign = "left"; g.textBaseline = "alphabetic";
     // keep the end of a long message (where you type) in view
     let t = talk; while (t.length && g.measureText(t).width > pw0 - (tx - 12) - 16) t = t.slice(1);
@@ -1090,11 +1098,9 @@ export class Renderer {
     if (sticky.length) {
       const top = H - 20 - lift - (msgs.length - 1) * 17 - (hud.talk !== null ? 26 : 0) - 17 - 10;
       sticky.forEach((mm, i) => {
-        const y = top - (sticky.length - 1 - i) * 19, left = 10000 - (nowMs - mm.outAt!), a = Math.min(1, left / 1500);
-        const pc = parseChat(mm.text)!, tw = this.chatLine(pc, 0, 0, maxW - 14, true);
-        g.globalAlpha = a; g.fillStyle = "rgba(10,40,20,0.72)"; g.strokeStyle = "rgba(124,255,107,0.35)"; g.lineWidth = 1;
-        g.beginPath(); g.roundRect(10.5, y - 14.5, tw + 14, 20, 6); g.fill(); g.stroke();
-        this.chatLine(pc, 17, y, maxW - 14); g.globalAlpha = 1;
+        const y = top - (sticky.length - 1 - i) * 17, left = 10000 - (nowMs - mm.outAt!), a = Math.min(1, left / 1500);
+        // same unboxed style as the live feed (a box here looked like a second chat composer)
+        g.globalAlpha = a; this.chatLine(parseChat(mm.text)!, 16, y, maxW); g.globalAlpha = 1;
       });
     }
     if (hud.talk !== null) this.drawComposer(client, hud.talk, W, H, nowMs);

@@ -144,3 +144,14 @@ test("item glyphs: Scale2x keeps every block, smooths diagonals; HiDPI coverage 
     assert.ok(c32.some(v => v === 255) && c32.every(v => v >= 0 && v <= 255));
   }
 });
+
+test("chat name badges: deterministic per name, varied, and high contrast against the dark ink", async () => {
+  const { nameColor, NAME_PALETTE } = await import("../client/src/render");
+  assert.equal(nameColor("ZeroComet46"), nameColor("zerocomet46 "));
+  const names = ["Bjorn", "ZeroComet46", "AlphaPilot", "Boson", "Wimpy", "Psycho", "Blackie", "Cortana", "SolarComet42", "Ken"];
+  assert.ok(new Set(names.map(nameColor)).size >= 6, "different pilots mostly get different colours");
+  const lum = (hex: string) => { const c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
+  const ink = lum("#04140a");
+  for (const p of NAME_PALETTE) assert.ok((lum(p) + 0.05) / (ink + 0.05) >= 7, `${p} contrast ${((lum(p) + 0.05) / (ink + 0.05)).toFixed(1)}`);
+});
