@@ -70,7 +70,7 @@ a.allsrv { color:var(--cyan); text-decoration:none; white-space:nowrap; } a.alls
    line reaches the bottom (kept scrolled to the end, no scrollbar); the box never resizes */
 .clog { list-style:none; margin:0; padding:0; flex:1 1 auto; min-height:0; overflow-y:auto; scrollbar-width:none; display:block;
   font-size:13px; line-height:21px; text-align:left; }
-.clog li { position:relative; padding-left:22px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:none; color:var(--text, #d6ecff); }
+.clog li { position:relative; padding-left:22px; white-space:normal; overflow-wrap:anywhere; flex:none; color:var(--text, #d6ecff); }
 .clog li::before { position:absolute; left:2px; top:0; width:14px; text-align:center; }
 .clog li.done, .clog li.stop { color:var(--dim); }
 .clog li.done::before { content:"✓"; color:rgba(34,211,238,.7); }

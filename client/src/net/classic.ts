@@ -54,6 +54,7 @@ const emptyFrame = (loops: number): Frame => ({ loops, recvAt: now(), self: null
 
 type Phase = "contact" | "queue" | "verify" | "setup" | "play" | "playing" | "closed";
 
+const kb = (n: number) => n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
 export class ClassicClient {
   phase: Phase = "contact";
   version = 0x4501;               // negotiated protocol version (min of ours and the server's)
@@ -187,7 +188,7 @@ export class ClassicClient {
       this.clientVersion = this.version;   // and every later packet (enter, verify) must carry that same magic
       // (a classic 4.5.x server answers our 0x4F15 contact with its own 0x4501 magic instead of E_VERSION)
       this.phase = "queue"; this.tries = 0; this.lastTry = now();
-      this.status(`Server ${this.serverVersion.toString(16)} · protocol ${this.version.toString(16)}${this.isPoly ? " (NG polygon)" : ""}; joining as ${this.nick}…`);
+      this.status(`${this.isPoly ? "NG" : "Classic"} server (protocol ${this.version.toString(16)}); joining as ${this.nick}…`);
       this.sendEnter();
     } else if (replyTo === ENTER_QUEUE_pack || replyTo === ENTER_GAME_pack) {
       if (status === 0x08 && this.phase === "queue" && this.tries < 5) {   // name in use: add a digit and retry
@@ -434,7 +435,7 @@ export class ClassicClient {
         s.dataUrl = r.str(4096);
         if (s.mapDataLen <= 0 || s.width <= 0 || s.height <= 0) throw new Error("bad map specs");
         s.x = Math.ceil(s.width / 35); s.y = Math.ceil(s.height / 35); this.setupHdr = s;
-        this.status(`Receiving polygon map "${s.name}" (${s.width}×${s.height} px, ${s.mapDataLen} bytes)…`);
+        this.status(`Receiving map "${s.name}" (${s.width}×${s.height} px, ${kb(s.mapDataLen)})…`);
         return true;
       }
       if (!this.setupHdr) {
@@ -442,7 +443,7 @@ export class ClassicClient {
           name: r.str(), author: r.str(), width: 0, height: 0 };
         if (s.mapDataLen <= 0 || s.x <= 0 || s.y <= 0 || s.mapDataLen > s.x * s.y) throw new Error("bad map specs");
         s.width = s.x * 35; s.height = s.y * 35; this.setupHdr = s;
-        this.status(`Receiving map "${s.name}" (${s.x}×${s.y}, ${s.mapDataLen} bytes)…`);
+        this.status(`Receiving map "${s.name}" (${s.x}×${s.y}, ${kb(s.mapDataLen)})…`);
         return true;   // commit the header; the map bytes may arrive in later reliable chunks
       }
       const s = this.setupHdr;
