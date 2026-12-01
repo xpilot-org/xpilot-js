@@ -665,7 +665,10 @@ export class Renderer {
     // ship status (top-left, under the bar): fuel bar + SPD/PWR/TRN, then the items you carry in a left-aligned column
     const s = f?.self;
     if (s) {
-      const w = 236, x = 12, y = 52;
+      const w = 236, x = 12, y = 70;
+      // our pilot name as a small header over the status box (mirrors the map name over the radar)
+      const me = client.players.get(client.selfId)?.name || "";
+      if (me) { g.font = `600 12px ${FONT}`; g.fillStyle = COLORS.accent; g.textAlign = "left"; g.textBaseline = "alphabetic"; g.fillText(me, x, 63); }
       this.panel(x, y, w, 44);
       const frac = s.fuelMax > 0 ? Math.max(0, Math.min(1, s.fuelSum / s.fuelMax)) : 0;
       g.fillStyle = "rgba(255,176,46,0.18)"; g.fillRect(x + 12, y + 12, w - 24, 8);
