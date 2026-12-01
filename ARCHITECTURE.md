@@ -116,8 +116,11 @@ WebSocket message per record (`client/src/net/infinity.ts`, transport label **We
 ### Rendering (`Renderer`)
 - Canvas2D, `alpha:false`, `desynchronized`, DPR up to 3, so lines stay crisp on HiDPI. It redraws every rAF (60/120/144 Hz) on top of the 14–60 Hz
   server stream:
-  the camera and other ships are **extrapolated** from the last two frames and from self velocity, so motion stays
-  smooth between server frames.
+  frames sit on the server's own clock (`loops` tick counter; arrival times only steer the offset slowly and size the
+  jitter headroom, `clock.ts`), everything (self ship and heading included) is **interpolated** on one alpha about
+  1.5–3 frames behind, with bounded, saturating extrapolation (≤ 1.25 frames) when a frame is late, and the own heading
+  is **predicted** locally from A/S and reconciled with the server's. Scenery off shows a faint world-locked starfield;
+  ships flash the classic red/green marking lights; item glyphs are redrawn per device pixel ratio (Scale2x).
 - Classic vector look: blue (#4e7cff) wall **outlines** with a soft glow, faint wall fill, diagonal blocks, fuel stations with
   level gauge, cannons, bases with owner names and team colours, targets, treasure, wormholes, gravity, checkpoints.
 - Objects: ships from their parsed shape strings (self glow, cosmetic thrust flame, shields, names), shots and debris by

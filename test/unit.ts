@@ -161,8 +161,23 @@ function playingSession() {
       f.c(PKT.SELF_ITEMS).l(mask >>> 0); for (const k of ks) f.c(items[k]); }
     f.c(PKT.END).l(loops); s.c.input(40000, f.take());
   };
-  return { c: s.c, frame, pickups };
+  let relOff = stream.length;
+  /** more reliable-stream data (PKT_PLAYER, PKT_SCORE, …) */
+  const reliable = (data: Uint8Array) => { const p = new Writer(); p.c(PKT.RELIABLE).h(data.length).l(relOff).l(loops).raw(data); relOff += data.length; s.c.input(40000, p.take()); };
+  return { c: s.c, frame, pickups, reliable };
 }
+
+test("robots get the 🤖 flag: 'R' (classic/NG) and TNG smart bots 'S', sticky while dead; spectators are not robots", () => {
+  const { c, reliable } = playingSession();
+  const player = (id: number, ch: string, name: string, real = "pilot") => { const w = new Writer();
+    w.c(PKT.PLAYER).h(id).c(0).c(ch.charCodeAt(0)).s(name).s(real).s("host").s("").s("").c(0); reliable(w.take()); };
+  const score = (id: number, sc: number, ch: string) => { const w = new Writer(); w.c(PKT.SCORE).h(id).l(sc * 100).h(0).c(ch.charCodeAt(0)).c(32); reliable(w.take()); };
+  player(1, "R", "Boson"); player(2, "S", "AlphaPilot"); player(3, " ", "Human"); player(4, "D", "LateBot", "robot");
+  assert.ok(c.players.get(1).robot, "R"); assert.ok(c.players.get(2).robot, "TNG smart robot S"); assert.ok(!c.players.get(3).robot);
+  assert.ok(c.players.get(4).robot, "dead at join, but the robot user name gives it away");
+  score(2, 5, "D"); assert.ok(c.players.get(2).robot, "still a robot while dead ('D')");
+  score(3, 2, "S"); score(3, -6666, "S"); assert.ok(!c.players.get(3).robot, "TNG spectator ('S', score −6666) is not a robot");
+});
 
 test("SELF_ITEMS: mask + counts decode; unset types are 0", () => {
   const w = new Writer(); w.l((1 << 4) | (1 << 17)).c(2).c(1);
@@ -605,3 +620,4 @@ test("direct connect: nothing reachable gives a clear error and never calls the 
   const lr = await connectTransport(direct({ direct: true, listing: async () => ({ state: "listed", transports: null }), openRelay: (_u, k) => fakeTransport(k) }));
   assert.equal(lr.kind, "relay");   // listed without transports: the relay path is fine, the gateway verifies it
 });
+import "./smooth";

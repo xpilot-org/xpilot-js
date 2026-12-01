@@ -11,6 +11,7 @@ import { SETUP, BLOCK_SZ as B, RES, DEBRIS_TYPES, MAX_STATION_FUEL , MAX_VIEW_SI
 import { setPref } from "./prefs";
 import { clamp, mod, wrapDelta, mkCanvas } from "./util";
 import { TileCache } from "./tiles";
+import { TurnPredictor, lerpDir } from "./clock";
 
 export const COLORS = {
   bg: BG, wall: "#4e7cff", wallFill: "rgba(78,124,255,0.12)", accent: "#22d3ee", text: "#d6ecff", dim: "#7088a6",
@@ -33,6 +34,23 @@ const WRECK: Pt[][] = [
   [[-8, -9], [-9, -3], [-7, 3], [-1, 7], [8, 9], [9, 6], [2, 5], [-2, 2], [4, -1], [2, -5], [0, -2], [-5, -2]],
   [[-9, -2], [-7, 2], [-2, -3], [2, -3], [0, 1], [1, 10], [4, 9], [4, 2], [7, -2], [7, -5], [2, -8], [-4, -7]],
 ];
+/** plain-look starfield layers: world cell size, fill (of 255), dot size (CSS px), alpha range, colour, seed */
+const STAR_LAYERS = [
+  { cell: 72, fill: 150, size: 1, a0: 0.16, a1: 0.42, rgb: "170,195,255", seed: 0x9e3779b1 },
+  { cell: 260, fill: 170, size: 1.6, a0: 0.45, a1: 0.85, rgb: "225,235,255", seed: 0x85ebca6b },
+];
+/** marking-light positions (ship coords): the shape's LL:/RL: points, else like Parse_shape_str: the leftmost hull point
+ *  (largest y; ties: rearmost) for the left light and the rightmost (smallest y) for the right one */
+export function shipLights(pts: Pt[], ll: Pt[] = [], rl: Pt[] = []): { l: Pt[]; r: Pt[] } {
+  const pick = (better: (a: Pt, b: Pt) => boolean) => { let m = pts[0]; for (const p of pts) if (better(p, m)) m = p; return [m]; };
+  return { l: ll.length ? ll.slice(0, 3) : pick((a, b) => a[1] > b[1] || (a[1] === b[1] && a[0] < b[0])),
+    r: rl.length ? rl.slice(0, 3) : pick((a, b) => a[1] < b[1] || (a[1] === b[1] && a[0] < b[0])) };
+}
+/** integer hash of a star cell (deterministic, well mixed) */
+export function starHash(i: number, j: number, seed: number) {
+  let h = Math.imul(i | 0, 0x27d4eb2d) ^ Math.imul(j | 0, 0x165667b1) ^ seed;
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d); h = Math.imul(h ^ (h >>> 12), 0x297a2d39); return (h ^ (h >>> 15)) >>> 0;
+}
 export type WallStyle = "grid" | "outline" | "filled";
 const FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
 /** HUD fonts (fixed CSS px; built once instead of a template string per draw call) */
@@ -82,6 +100,7 @@ export class Renderer {
   private radar: HTMLCanvasElement | null = null;
   private shapes = new Map<number, Pt[]>();
   private shapeSrc = new Map<number, string>();
+  private lights = new Map<number, { l: Pt[]; r: Pt[] }>();
   private fuelAt = new Map<number, number>(); private cannonAt = new Map<number, number>();
   private targetAt = new Map<number, number>(); private baseAt = new Map<number, number>();
   cssW = 0; cssH = 0; dpr = 1; scale = 1; viewW = 1024; viewH = 768;
@@ -95,6 +114,8 @@ export class Renderer {
   terrain = new Terrain();
   dynZoom = 1;
   private roundDelay = 0;
+  /** local turn prediction: input (+1 left / −1 right) and the lag it must cover, set by main.ts each frame */
+  turnInput = 0; inputLagMs = 0; predictTurns = true; turn = new TurnPredictor(RES);
 
   constructor(public canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true })!;
@@ -102,8 +123,8 @@ export class Renderer {
 
   /** Forget per-session state (after leaving a game): smoothing, callouts, ship shapes, flash. The map caches stay. */
   reset() {
-    this.camInit = false; this.lastSelf = null; this.tickFrame = null; this.tickMs = 0; this.flash = 0; this.toasts = [];
-    this.shapes.clear(); this.shapeSrc.clear(); this.shipSX = this.shipSY = NaN; this.dynZoom = 1; this.lastDrawT = 0; this.fx.nLights = 0;
+    this.camInit = false; this.lastSelf = null; this.tickFrame = null; this.turn.reset(); this.tickMs = 0; this.flash = 0; this.toasts = [];
+    this.shapes.clear(); this.shapeSrc.clear(); this.lights.clear(); this.shipSX = this.shipSY = NaN; this.dynZoom = 1; this.lastDrawT = 0; this.fx.nLights = 0;
   }
   /** Fit canvas to the window; choose the server view (<=1024 px world) that covers the screen. */
   resize(): { viewW: number; viewH: number } {
@@ -514,10 +535,11 @@ export class Renderer {
     const p = client.players.get(id); const src = p?.shape || "";
     if (this.shapeSrc.get(id) !== src) {
       this.shapeSrc.set(id, src);
-      const m = /\(SH:([^)]*)\)/.exec(src); let pts: Pt[] = DEFAULT_PTS;
-      if (m) { const v = m[1].trim().split(/\s+/).map(s => s.split(",").map(Number) as Pt).filter(q => q.length === 2 && q.every(Number.isFinite));
-        if (v.length >= 3) pts = v; }
+      const parse = (key: string) => { const m = new RegExp(`\\(${key}:([^)]*)\\)`).exec(src); if (!m) return [] as Pt[];
+        return m[1].trim().split(/\s+/).map(s => s.split(",").map(Number) as Pt).filter(q => q.length === 2 && q.every(Number.isFinite)); };
+      const v = parse("SH"), pts = v.length >= 3 ? v : DEFAULT_PTS;
       this.shapes.set(id, pts);
+      this.lights.set(id, shipLights(pts, v.length >= 3 ? parse("LL") : [], v.length >= 3 ? parse("RL") : []));
     }
     return this.shapes.get(id) || DEFAULT_PTS;
   }
@@ -530,14 +552,10 @@ export class Renderer {
     if (!(client && m && f && this.fx.scenery)) { g.fillStyle = COLORS.bg; g.fillRect(0, 0, W, H); }   // Scenery paints an opaque sky
     if (!client) { this.idle(now); return; }
     if (!m || !f) { this.drawHud(client, f, hud); return; }
-    // Smooth motion between server ticks (14 Hz on game1): everything is extrapolated from the latest frame by its
-    // per-tick velocity (self: PKT_SELF vx/vy; ships: matched by id; id-less objects: nearest match in the previous
-    // frame), at most ~1 tick ahead. When a new frame lands, the camera's remaining error is blended out over ~80 ms
-    // instead of snapping.
-    // One render timeline for everything: 1-tick buffered interpolation between the previous and the latest server
-    // frame (alpha 0..1, never past the latest frame), so nothing is drawn where the server never put it: no ship
-    // poking into walls before the bounce, and ship, camera, sparks and shots stay in step.
-    // a = alpha - 1 (−1..0): objects matched to the previous frame are drawn at curr + v·a.
+    // One render timeline for everything (main.ts / clock.ts): frames sit on the server's `loops` clock and we draw
+    // between the previous and the latest frame at alpha (A→B frame spans). alpha may run a little past 1 (bounded,
+    // saturating extrapolation) when the next frame is late, so motion never freezes and surges on minor jitter.
+    // a = alpha − 1 (−1..~0.25): objects matched to the previous frame are drawn at curr + (curr − prev)·a.
     const nominal = 1000 / Math.max(1, client.setup?.fps || 14);
     if (this.tickFrame !== f) {
       if (this.tickFrame && f.recvAt > this.tickFrame.recvAt) { const d = f.recvAt - this.tickFrame.recvAt; this.tickMs += (clamp(d, nominal * 0.4, nominal * 2.5) - this.tickMs) * 0.1; }
@@ -550,22 +568,21 @@ export class Renderer {
     this.roundDelay = f.roundDelay ? f.roundDelay[0] : 0;
     const MW = m.setup.width, MH = m.setup.height, wrap = m.wrap;
     const wrapD = (d: number, M: number) => wrapDelta(d, wrap ? M : 0);
+    const nTicks = prev ? Math.max(1, f.loops - prev.loops) : 1;
     if (s) {
-      // Self ship: interpolated between the previous and the latest PKT_SELF (wrap-aware), then a very light 25 ms
-      // filter that only hides uneven packet arrival. It stays within real server positions (no extrapolation).
+      // Self ship: the same interpolation as every other object (no separate filter, so nothing lags and then catches
+      // up after a late frame); cut on spawn / teleport.
       const ps = prev?.self, vms = 1 / frameMs;
       let tx = s.x, ty = s.y;
-      if (ps && f.self) { const dx = wrapD(s.x - ps.x, MW), dy = wrapD(s.y - ps.y, MH); if (Math.hypot(dx, dy) < 200) { tx = s.x + dx * a; ty = s.y + dy * a; } }
+      if (ps && f.self) { const dx = wrapD(s.x - ps.x, MW), dy = wrapD(s.y - ps.y, MH); if (Math.hypot(dx, dy) < 200 * nTicks) { tx = s.x + dx * a; ty = s.y + dy * a; } }
       const kv = 1 - Math.exp(-dt / 60);
       this.svx += (s.vx * vms - this.svx) * kv; this.svy += (s.vy * vms - this.svy) * kv;
-      const ex = wrapD(tx - this.shipX, MW), ey = wrapD(ty - this.shipY, MH);
-      if (!this.camInit || Math.hypot(ex, ey) > 120) {   // spawn / teleport: cut
-        this.shipX = tx; this.shipY = ty; this.svx = s.vx * vms; this.svy = s.vy * vms; this.leadX = this.leadY = 0; this.camInit = true;
-      } else { const kc = 1 - Math.exp(-dt / 25); this.shipX += ex * kc; this.shipY += ey * kc; }
+      if (!this.camInit || Math.hypot(wrapD(tx - this.shipX, MW), wrapD(ty - this.shipY, MH)) > 160) {
+        this.svx = s.vx * vms; this.svy = s.vy * vms; this.leadX = this.leadY = 0; this.camInit = true; }
+      this.shipX = tx; this.shipY = ty;
       if (wrap) { this.shipX = mod(this.shipX, MW); this.shipY = mod(this.shipY, MH); }
-      // Camera = that same smoothed ship position + a slowly eased look-ahead, so the ship never jitters against the
-      // background; only the lead (τ 350 ms) moves the view relative to the ship.
-      // look-ahead kept small and slow (≤ 6% of the view, eases over ~0.8 s) so the camera stays close to the ship
+      // Camera = the ship + a slowly eased look-ahead (≤ 6% of the view, ~0.8 s), so the ship never jitters against the
+      // background; only the lead moves the view relative to the ship.
       const maxLead = Math.min(W, H) / k * 0.06, LEAD_MS = 110;
       const lx = clamp(this.svx * LEAD_MS, -maxLead, maxLead), ly = clamp(this.svy * LEAD_MS, -maxLead, maxLead);
       const kl = 1 - Math.exp(-dt / 800); this.leadX += (lx - this.leadX) * kl; this.leadY += (ly - this.leadY) * kl;
@@ -574,22 +591,25 @@ export class Renderer {
       const nz = this.dynZoom + (want - this.dynZoom) * (1 - Math.exp(-dt / 900));
       if (Math.abs(nz - this.dynZoom) > 1e-4) { this.dynZoom = nz; this.applyZoom(); }
       this.camX = this.shipX + this.leadX; this.camY = this.shipY + this.leadY;
-      // heading: shortest-way ease over the 0..RES wrap
+      // heading: interpolated on the same alpha, then local turn prediction (A/S turn the nose at once; reconciled
+      // with the server's heading over ~0.1 s)
       const sh = f.ships.find(q => q.id === client.selfId);
-      if (sh) { let dd = sh.dir - this.selfDir; dd -= RES * Math.round(dd / RES);
-        this.selfDir = Math.abs(dd) > RES / 4 ? sh.dir : this.selfDir + dd * (1 - Math.exp(-dt / 35)); this.selfDir = mod(this.selfDir, RES); }
+      if (sh) {
+        const pd = prev?.ships.find(q => q.id === client.selfId);
+        const auth = pd ? lerpDir(pd.dir, sh.dir, alpha, RES) : sh.dir;
+        this.selfDir = this.predictTurns ? this.turn.step(now, this.turnInput, auth, this.inputLagMs) : auth;
+      } else this.turn.reset();
     }
-    // id-less objects: velocity per tick from the nearest object of the same kind in the previous frame
-    const nTicks = prev ? Math.max(1, f.loops - prev.loops) : 1;
+    // id-less objects: motion over the frame pair from the nearest object of the same kind in the previous frame
     const vel = (x: number, y: number, prevPts: ArrayLike<number> | null, maxD: number): Pt => {
       if (!prevPts) return [0, 0];
       let best = maxD * maxD, bx = 0, by = 0, hit = false;
       for (let j = 0; j < prevPts.length; j += 2) { const dx = wrapD(x - prevPts[j], MW), dy = wrapD(y - prevPts[j + 1], MH), d = dx * dx + dy * dy;
         if (d < best) { best = d; bx = dx; by = dy; hit = true; } }
-      if (hit) return [bx / nTicks, by / nTicks];
+      if (hit) return [bx, by];
       // new this tick (a shot just fired, fresh exhaust): it left our ship, so it shares our velocity at least; without
       // this it would sit still while our ship is extrapolated ahead, and shots would seem to start behind the nose
-      if (s && Math.abs(wrapD(x - s.x, MW)) < 120 && Math.abs(wrapD(y - s.y, MH)) < 120) return [s.vx, s.vy];
+      if (s && Math.abs(wrapD(x - s.x, MW)) < 120 && Math.abs(wrapD(y - s.y, MH)) < 120) return [s.vx * nTicks, s.vy * nTicks];
       return [0, 0];
     };
     const flat = (objs: { x: number; y: number }[] | undefined) => { if (!objs || !objs.length) return null; const o = new Float64Array(objs.length * 2); objs.forEach((q, j) => { o[2 * j] = q.x; o[2 * j + 1] = q.y; }); return o; };
@@ -598,6 +618,7 @@ export class Renderer {
     const X = (wx: number) => cx + wdx(wx - camX) * k, Y = (wy: number) => cy - wdy(wy - camY) * k;
 
     this.fx.background(g, this.dpr, m.setup.name, camX, camY, W, H, wrap ? MW : 0, wrap ? MH : 0, k);
+    if (!this.fx.scenery && this.starfield) this.drawStarfield(camX, camY, cx, cy, k, wrap ? MW : 0, wrap ? MH : 0);
     this.drawWorld(client, m, cx, cy, camX, camY, k, now);
     const lw = clamp(1.25 * k, 1, 2.2);
 
@@ -660,8 +681,8 @@ export class Renderer {
     // items: classic Paint_item — blue triangle (apex down, ITEM_TRIANGLE_SIZE 12) with the red 16×16 item symbol inside
     for (const { o: it, x: ix, y: iy } of ex(f.items, prev?.items, 30)) { const x = X(ix), y = Y(iy), S = 12 * k;
       g.strokeStyle = "#4f6bff"; g.lineWidth = Math.max(1, k); g.beginPath(); g.moveTo(x - S, y - S); g.lineTo(x, y + S); g.lineTo(x + S, y - S); g.closePath(); g.stroke();
-      const sp = itemSprite(it.type, "#ff3a27");
-      if (sp) { g.imageSmoothingEnabled = false; g.drawImage(sp, Math.round(x - 8 * k), Math.round(y - S + 2 * k), Math.round(16 * k), Math.round(16 * k)); g.imageSmoothingEnabled = true; }
+      const dpx = Math.round(16 * k * this.dpr), sp = itemSprite(it.type, "#ff3a27", dpx);
+      if (sp) { const d = this.dpr; g.drawImage(sp, Math.round((x - dpx / d / 2) * d) / d, Math.round((y - S + 2 * k) * d) / d, dpx / d, dpx / d); }
       else { g.fillStyle = "#ff3a27"; g.font = `bold ${Math.round(10 * k)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("?", x, y - S / 3); }
       this.fx.light(x, y, 24 * k, "255,80,60", 0.25); }
     for (const { o: ms, x, y } of ex(f.missiles, prev?.missiles, 60)) { const ang = ms.dir * 2 * Math.PI / RES; g.strokeStyle = "#ffe066"; g.beginPath(); g.moveTo(X(x), Y(y));
@@ -707,11 +728,12 @@ export class Renderer {
     for (const sh of f.ships) {
       let x = sh.x, y = sh.y;
       const isSelf = sh.id === client.selfId;
-      if (isSelf && f.self) { x = this.shipX; y = this.shipY; }
-      else { const p = prevShips.get(sh.id); if (p && prev) { const dx = wdx(sh.x - p.x), dy = wdy(sh.y - p.y), n = Math.max(1, f.loops - prev.loops);
-        if (Math.abs(dx) < 200 && Math.abs(dy) < 200) { x += (dx / n) * a; y += (dy / n) * a; } } }
+      let dir = sh.dir;
+      if (isSelf && f.self) { x = this.shipX; y = this.shipY; dir = this.selfDir; }
+      else { const p = prevShips.get(sh.id); if (p && prev) { const dx = wdx(sh.x - p.x), dy = wdy(sh.y - p.y);
+        if (Math.abs(dx) < 200 * nTicks && Math.abs(dy) < 200 * nTicks) { x += dx * a; y += dy * a; dir = lerpDir(p.dir, sh.dir, alpha, RES); } } }
       if (isSelf) { this.shipSX = X(x); this.shipSY = Y(y); }
-      this.drawShip(client, isSelf && f.self ? { ...sh, dir: this.selfDir } : sh, X(x), Y(y), isSelf, isSelf && hud.thrusting, now);
+      this.drawShip(client, dir !== sh.dir ? { ...sh, dir } : sh, X(x), Y(y), isSelf, isSelf && hud.thrusting, now);
       this.fx.light(X(x), Y(y), 46 * k, "150,190,255", 0.16);
       if (sh.shield || sh.eshield) this.fx.light(X(x), Y(y), 70 * k, "90,150,255", 0.32);
       if (isSelf && hud.thrusting) { const ang = (f.self ? this.selfDir : sh.dir) * 2 * Math.PI / RES; this.fx.light(X(x - Math.cos(ang) * 22), Y(y - Math.sin(ang) * 22), 60 * k, "255,150,50", 0.45); }
@@ -734,6 +756,30 @@ export class Renderer {
     if (f.damaged > 0) this.flash = 1;
     if (this.flash > 0.02) { g.fillStyle = `rgba(255,60,80,${0.18 * this.flash})`; g.fillRect(0, 0, W, H); this.flash *= 0.9; }
     this.drawHud(client, f, hud);
+  }
+
+  /** Plain-look starfield (Scenery off): faint dots locked to the world, so speed and drift read at a glance in open
+   *  space with no walls in view. Two hashed layers (fine dim dust, sparse brighter stars) on cells that tile a wrapping
+   *  map exactly; dots snap to whole device pixels so they stay crisp and never shimmer. */
+  starfield = true;
+  /** classic flashing marking lights on ships (?lights=0 turns them off) */
+  navLights = true;
+  private drawStarfield(camX: number, camY: number, cx: number, cy: number, k: number, MW: number, MH: number) {
+    const g = this.ctx, d = this.dpr, hw = cx / k, hh = cy / k;
+    for (const L of STAR_LAYERS) {
+      let C = L.cell; while ((2 * hw / C) * (2 * hh / C) > 900) C *= 2;   // far zoomed out: thin out, bounded work
+      const nx = MW > 0 ? Math.max(1, Math.round(MW / C)) : 0, ny = MH > 0 ? Math.max(1, Math.round(MH / C)) : 0;
+      const cw = nx ? MW / nx : C, ch = ny ? MH / ny : C;
+      const i0 = Math.floor((camX - hw) / cw), i1 = Math.floor((camX + hw) / cw), j0 = Math.floor((camY - hh) / ch), j1 = Math.floor((camY + hh) / ch);
+      const sz = Math.max(1, Math.round(L.size * d * Math.min(1.5, Math.max(0.75, k)))) / d;
+      for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+        const h = starHash(nx ? mod(i, nx) : i, ny ? mod(j, ny) : j, L.seed);
+        if ((h & 255) > L.fill) continue;
+        const fx = ((h >>> 8) & 1023) / 1024, fy = ((h >>> 18) & 1023) / 1024, b = L.a0 + (L.a1 - L.a0) * (((h >>> 28) & 15) / 15);
+        const x = Math.round((cx + ((i + fx) * cw - camX) * k) * d) / d, y = Math.round((cy - ((j + fy) * ch - camY) * k) * d) / d;
+        g.fillStyle = `rgba(${L.rgb},${b.toFixed(2)})`; g.fillRect(x, y, sz, sz);
+      }
+    }
   }
 
   /** Backdrop while not connected: slow-drifting dot grid in wall blue. */
@@ -828,6 +874,24 @@ export class Renderer {
     for (let i = 0; i < pts.length; i++) { const [px, py] = pts[i]; const wx = (px * c - py * s) * k, wy = (px * s + py * c) * k; i ? g.lineTo(x + wx, y - wy) : g.moveTo(x + wx, y - wy); }
     g.closePath(); g.strokeStyle = col; g.lineWidth = Math.max(1.2, 1.4 * k);
     g.stroke();
+    // classic marking lights (Gui_paint_marking_lights): on a 12 Hz "loopsSlow" clock offset by ship id, the left
+    // (port) lights flash red on step 0 of 16 and the right (starboard) lights green on step 2: a short double blink
+    // every 1.33 s, each light a small square with a cross through it
+    const lt = this.navLights && !sh.cloak && !sh.phased ? this.lights.get(sh.id) : undefined;
+    if (lt) {
+      const ph = (Math.floor(now / (1000 / 12)) + sh.id) & 15;
+      const pts2 = ph === 0 ? lt.l : ph === 2 ? lt.r : null;
+      if (pts2) {
+        const rgb = ph === 0 ? "255,58,39" : "51,187,68", q = clamp(k, 0.75, 1.6), d = this.dpr, sn = (v: number) => Math.round(v * d) / d;
+        g.fillStyle = g.strokeStyle = `rgb(${rgb})`; g.lineWidth = 1;
+        for (const [px, py] of pts2) {
+          const lx = sn(x + (px * c - py * s) * k), ly = sn(y - (px * s + py * c) * k), h = sn(3 * q), arm = sn(8 * q);
+          g.fillRect(lx - h, ly - h, 2 * h, 2 * h);
+          g.beginPath(); g.moveTo(lx - arm, ly + 0.5 / d); g.lineTo(lx + arm, ly + 0.5 / d); g.moveTo(lx + 0.5 / d, ly - arm); g.lineTo(lx + 0.5 / d, ly + arm); g.stroke();
+          this.fx.light(lx, ly, 20 * k, rgb, 0.55);
+        }
+      }
+    }
     if (sh.shield || sh.eshield) { g.strokeStyle = sh.eshield ? "rgba(255,210,63,0.9)" : "rgba(120,170,255,0.9)"; g.lineWidth = 1.5;
       g.beginPath(); g.arc(x, y, 23 * k, 0, 7); g.stroke(); }
     if (sh.deflector) { g.strokeStyle = "rgba(124,255,107,0.6)"; g.beginPath(); g.arc(x, y, 27 * k, now / 200, now / 200 + 4); g.stroke(); }
@@ -887,7 +951,7 @@ export class Renderer {
       g.shadowColor = "rgba(0,0,0,0.95)"; g.shadowBlur = 6;
       g.lineWidth = 3; g.strokeStyle = "rgba(0,0,0,0.85)"; g.strokeText(txt, x + 20, y);
       g.fillStyle = "#ffd36b"; g.fillText(txt, x + 20, y); g.shadowBlur = 0;
-      const sp = itemSprite(o.item, "#ffd36b"); if (sp) { g.imageSmoothingEnabled = false; g.drawImage(sp, x, y - 8, 16, 16); g.imageSmoothingEnabled = true; }
+      const sp = itemSprite(o.item, "#ffd36b", 16 * this.dpr); if (sp) { const d = this.dpr; g.drawImage(sp, Math.round(x * d) / d, Math.round((y - 8) * d) / d, sp.width / d, sp.height / d); }
       g.restore();
     }
   }
@@ -951,7 +1015,7 @@ export class Renderer {
           g.fillStyle = `rgba(34,211,238,${0.06 + 0.10 * q})`; g.beginPath(); g.roundRect(x + 3, y - 12, w - 6, 16, 4); g.fill();
           g.strokeStyle = `rgba(34,211,238,${0.25 + 0.4 * q})`; g.lineWidth = 1; g.stroke();
         }
-        const tag = p.char === "R" ? "🤖" : p.char === "P" ? "‖" : p.char === "W" ? "·" : "";
+        const tag = p.robot || p.char === "R" ? "🤖" : p.char === "P" ? "‖" : p.char === "W" ? "·" : "";
         const label = p.name.slice(0, 16) + (tag ? " " + tag : "");
         if (me) { this.pill(label, x + 4, y, COLORS.accent, "#021418", false, F.pill); g.font = F.n12; g.fillStyle = COLORS.accent; }   // you: an inverse cyan pill, text flush with the names below
         else { g.fillStyle = client.setup && client.setup.mode & 256 ? TEAM[p.team % 10] : COLORS.text; g.fillText(label, x + 10, y); }
@@ -983,14 +1047,14 @@ export class Renderer {
         const keyW = Math.max(0, ...inv.map(([i]) => ITEM_KEYS[i] ? this.keycap(ITEM_KEYS[i], 0, 0, true) : 0));
         const rowH = 20, iy = y + 52, pw = 10 + 16 + 8 + nameW + 12 + 22 + (keyW ? 8 + keyW : 0) + 10;
         this.panel(x, iy, pw, inv.length * rowH + 8);
-        g.textBaseline = "middle"; g.imageSmoothingEnabled = false;
-        inv.forEach(([i, n], r) => { const ry2 = iy + 4 + r * rowH, cyR = ry2 + rowH / 2 + 0.5, sp = itemSprite(i, "#ff6a55");
-          if (sp) g.drawImage(sp, x + 10, ry2 + 2, 16, 16);
+        g.textBaseline = "middle";
+        inv.forEach(([i, n], r) => { const ry2 = iy + 4 + r * rowH, cyR = ry2 + rowH / 2 + 0.5, sp = itemSprite(i, "#ff6a55", 16 * this.dpr), d = this.dpr;
+          if (sp) g.drawImage(sp, Math.round((x + 10) * d) / d, Math.round((ry2 + 2) * d) / d, sp.width / d, sp.height / d);
           g.font = F.n12; g.textAlign = "left"; g.fillStyle = "rgba(214,236,255,0.82)"; g.fillText(itemName(i), x + 34, cyR);
           const cr = x + pw - 10 - (keyW ? keyW + 8 : 0);
           g.font = F.b12; g.fillStyle = COLORS.text; g.textAlign = "right"; g.fillText(String(n), cr, cyR);
           if (ITEM_KEYS[i]) { const kw = this.keycap(ITEM_KEYS[i], 0, 0, true); this.keycap(ITEM_KEYS[i], x + pw - 10 - keyW + (keyW - kw) / 2, cyR - 0.5); } });
-        g.imageSmoothingEnabled = true; g.textAlign = "left";
+        g.textAlign = "left";
       }
     }
     this.drawCallouts();

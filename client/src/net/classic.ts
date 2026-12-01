@@ -36,7 +36,12 @@ export interface Frame {
   timeLeft: number; eyes: number; modifiers: string;
 }
 export interface Player { id: number; team: number; char: string; name: string; real: string; host: string; shape: string;
-  score: number; life: number; alliance: string; }
+  score: number; life: number; alliance: string;
+  /** a server robot. Sticky: classic/NG robots are 'R', TNG smart bots 'S', and while dead/paused any player shows
+   *  'D'/'P'/'W', so the type is remembered from any packet that revealed it (or the default robot user name). */
+  robot: boolean; }
+/** player-type char (PKT_PLAYER / PKT_SCORE mychar) that means "robot": 'R' (classic, NG), 'S' (TNG smart robot) */
+export const isRobotChar = (ch: string) => ch === "R" || ch === "S";
 
 export interface ClassicOptions {
   nick: string; real?: string; host?: string; display?: string; team?: number; contactPort?: number;
@@ -556,13 +561,16 @@ export class ClassicClient {
         if (isMe) this.selfFlagged = true;
         if (isMe || (name === this.nick && (this.selfId < 0 || !this.players.has(this.selfId)))) this.selfId = id;
         const old = this.players.get(id);
-        this.players.set(id, { id, team, char: String.fromCharCode(ch), name, real, host, shape, score: old?.score ?? 0, life: old?.life ?? 0, alliance: " " });
+        const c = String.fromCharCode(ch);
+        this.players.set(id, { id, team, char: c, name, real, host, shape, score: old?.score ?? 0, life: old?.life ?? 0, alliance: " ",
+          robot: isRobotChar(c) || (!!old?.robot && old.name === name) || (real === "robot" && id !== this.selfId) });
         this.onPlayers(); return true;
       }
       case PKT.SCORE: {
         r.u8(); const id = r.i16(); let score: number, life: number, ch: number, al = 32;
         if (this.version < 0x4500) { score = r.i16(); life = r.i16(); ch = r.u8(); } else { score = r.i32() / 100; life = r.i16(); ch = r.u8(); al = r.u8(); }
-        const p = this.players.get(id); if (p) { p.score = score; p.life = life; p.char = String.fromCharCode(ch); p.alliance = String.fromCharCode(al); }
+        const p = this.players.get(id); if (p) { p.score = score; p.life = life; p.char = String.fromCharCode(ch); p.alliance = String.fromCharCode(al);
+          if (isRobotChar(p.char)) p.robot = score !== -6666; }   // (TNG spectators are 'S' with score −6666)
         this.onPlayers(); return true;
       }
       case PKT.TIMING: r.u8(); r.i16(); r.u16(); return true;

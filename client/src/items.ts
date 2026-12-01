@@ -31,12 +31,62 @@ export const NUM_ITEMS = ITEM_NAMES.length;
 export const ITEM_KEYS: Readonly<Record<number, string>> = { 4: "Del", 6: "T", 8: "Tab", 9: "\\", 10: "[", 11: "/", 12: "J", 13: ",", 15: "G", 16: "O", 17: "Q", 18: "P" };
 export const itemName = (i: number) => ITEM_NAMES[i] || `Item ${i}`;
 
-const cache = new Map<string, HTMLCanvasElement>();
-/** a crisp 16×16 sprite of item `i` in `color` (cached) */
-export function itemSprite(i: number, color: string): HTMLCanvasElement | null {
+/** the 16×16 bitmap of item `i` as a 0/1 mask (row-major), or null */
+export function itemMask16(i: number): Uint8Array | null {
   const bits = ITEM_BITS[i]; if (!bits) return null;
-  const key = i + color; let c = cache.get(key); if (c) return c;
-  c = document.createElement("canvas"); c.width = c.height = 16; const g = c.getContext("2d")!; g.fillStyle = color;
-  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) if (bits[y] & (1 << x)) g.fillRect(x, y, 1, 1);
+  const m = new Uint8Array(256); for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) m[y * 16 + x] = bits[y] & (1 << x) ? 1 : 0;
+  return m;
+}
+/** Scale2x / EPX, edge-aware: doubles a 0/1 mask, rounding off the staircases of solid shapes by filling their inner corners (it never erodes a set pixel). A corner is filled only when
+ *  the diagonal pixel agrees with both neighbours, so sparse dot patterns (phasing, emergency thrust) stay dots. */
+export function scale2x(m: Uint8Array, w: number, h: number): Uint8Array {
+  const o = new Uint8Array(4 * w * h), W = 2 * w, at = (x: number, y: number) => x < 0 || y < 0 || x >= w || y >= h ? 0 : m[y * w + x];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const P = m[y * w + x], A = at(x, y - 1), B = at(x + 1, y), C = at(x - 1, y), D = at(x, y + 1);
+    let e0 = P, e1 = P, e2 = P, e3 = P;
+    if (P) { o[2 * y * W + 2 * x] = o[2 * y * W + 2 * x + 1] = o[(2 * y + 1) * W + 2 * x] = o[(2 * y + 1) * W + 2 * x + 1] = 1; continue; }   // never erode: tiny dots stay whole
+    if (C === A && C !== D && A !== B && at(x - 1, y - 1) === A) e0 = A;
+    if (A === B && A !== C && B !== D && at(x + 1, y - 1) === A) e1 = B;
+    if (D === C && D !== B && C !== A && at(x - 1, y + 1) === C) e2 = C;
+    if (B === D && B !== A && D !== C && at(x + 1, y + 1) === B) e3 = D;
+    o[2 * y * W + 2 * x] = e0; o[2 * y * W + 2 * x + 1] = e1; o[(2 * y + 1) * W + 2 * x] = e2; o[(2 * y + 1) * W + 2 * x + 1] = e3;
+  }
+  return o;
+}
+const masks64 = new Map<number, Uint8Array>();
+/** item `i` redrawn at 64×64 (Scale2x twice): the classic glyph with smooth diagonals */
+export function itemMask64(i: number): Uint8Array | null {
+  let m = masks64.get(i); if (m) return m;
+  const m16 = itemMask16(i); if (!m16) return null;
+  m = scale2x(scale2x(m16, 16, 16), 32, 32); masks64.set(i, m); return m;
+}
+/** coverage (0..255) of item `i` rendered at n×n device pixels: 4×4 supersampled from the 64×64 glyph; at n ≤ 16 the
+ *  original bitmap 1:1 (or integer-replicated), so a 1× display keeps the exact classic pixels */
+export function itemCoverage(i: number, n: number): Uint8Array | null {
+  n = Math.max(1, Math.round(n));
+  if (n <= 16) { const m = itemMask16(i); if (!m) return null; const o = new Uint8Array(n * n);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) o[y * n + x] = m[Math.floor(y * 16 / n) * 16 + Math.floor(x * 16 / n)] * 255; return o; }
+  const m = itemMask64(i); if (!m) return null;
+  const o = new Uint8Array(n * n), S = 4, f = 64 / n;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    let c = 0;
+    for (let sy = 0; sy < S; sy++) for (let sx = 0; sx < S; sx++) c += m[Math.min(63, Math.floor((y + (sy + 0.5) / S) * f)) * 64 + Math.min(63, Math.floor((x + (sx + 0.5) / S) * f))];
+    o[y * n + x] = Math.round(c * 255 / (S * S));
+  }
+  return o;
+}
+
+const cache = new Map<string, HTMLCanvasElement>();
+/** a crisp sprite of item `i` in `color` ("#rrggbb"), `px` device pixels square (cached): draw it at its CSS size
+ *  (px / devicePixelRatio) so one sprite pixel is one device pixel; no browser resampling, no blur, no jaggies */
+export function itemSprite(i: number, color: string, px = 16): HTMLCanvasElement | null {
+  px = Math.max(8, Math.min(256, Math.round(px)));
+  const key = `${i}|${color}|${px}`; let c = cache.get(key); if (c) return c;
+  const cov = itemCoverage(i, px); if (!cov) return null;
+  c = document.createElement("canvas"); c.width = c.height = px; const g = c.getContext("2d")!;
+  const img = g.createImageData(px, px), r = parseInt(color.slice(1, 3), 16), gr = parseInt(color.slice(3, 5), 16), b = parseInt(color.slice(5, 7), 16);
+  for (let j = 0; j < cov.length; j++) { img.data[4 * j] = r; img.data[4 * j + 1] = gr; img.data[4 * j + 2] = b; img.data[4 * j + 3] = cov[j]; }
+  g.putImageData(img, 0, 0);
+  if (cache.size > 400) cache.clear();
   cache.set(key, c); return c;
 }

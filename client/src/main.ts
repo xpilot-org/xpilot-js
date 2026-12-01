@@ -9,12 +9,15 @@ import { BINDINGS, HELP, STARTER, keycaps } from "./input";
 import { getPref, setPref, callsign } from "./prefs";
 import { KEY } from "./net/proto";
 import { clamp } from "./util";
+import { PlayoutClock } from "./clock";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const qs = new URLSearchParams(location.search);
 const canvas = $<HTMLCanvasElement>("c");
 const R = new Renderer(canvas);
 { const w = qs.get("walls"); if (w === "outline" || w === "filled" || w === "grid") R.wallStyle = w; }   // default: classic boxed grid
+{ const off = (k: string) => { const v = qs.get(k); return v === "0" || v === "false"; };   // debug / taste: ?predict=0 ?lights=0 ?stars=0
+  R.predictTurns = !off("predict"); R.navLights = !off("lights"); R.starfield = !off("stars"); }
 { const z = Number(getPref("zoom")); R.zoom = R.zoomTarget = z > 0 ? R.clampZoom(z) : 1; }
 let view = R.resize();
 (window as any).__xpR = R;   // debug / e2e: camera and smoothed ship state
@@ -32,26 +35,17 @@ for (const [id, key] of [["neon", "neon"], ["scenery", "scenery"]] as const) {
 let client: ClassicClient | null = null, transport: DatagramTransport | null = null;
 let frame: Frame | null = null, prev: Frame | null = null;
 // ---------------------------------------------------------------- playout buffer
-// Frames get evenly spaced timestamps (arrival time with jitter filtered out); we render at now − (1 tick + margin),
-// interpolating between the two frames around that time. Nothing is ever drawn past a real server frame.
-const hist: Frame[] = []; let tickEst = 0, lastTs = 0;
-function playout(f: Frame) {
-  const nominal = 1000 / Math.max(1, client?.setup?.fps || 14);
-  if (!(tickEst > 0)) tickEst = nominal;
-  const pred = lastTs + tickEst;
-  if (!lastTs || Math.abs(f.recvAt - pred) > 4 * tickEst) f.ts = f.recvAt;                       // first frame / big gap: resync
-  else { f.ts = pred + 0.12 * (f.recvAt - pred); tickEst += 0.02 * ((f.recvAt - lastTs) - tickEst);   // drift slowly to arrivals
-    tickEst = clamp(tickEst, nominal * 0.5, nominal * 2); }
-  lastTs = f.ts!; hist.push(f); if (hist.length > 8) hist.shift();
-}
+// Frames are placed on the server's own clock (its `loops` tick counter), not on packet arrival times; arrivals only
+// steer the timeline's offset slowly and size the jitter headroom. We render at now − (1 frame + headroom),
+// interpolating between the frames around that time, and briefly extrapolate (≤ 1.25 frames, saturating) when the next
+// one is late, so minor network jitter never freezes and then surges motion. See clock.ts.
+const clock = new PlayoutClock<Frame>();
+(window as any).__xpClock = clock;   // debug / e2e
+const nominalMs = () => 1000 / Math.max(1, client?.setup?.fps || 14);
+function playout(f: Frame) { clock.push(f, nominalMs()); }
 function pickFrames(now: number): [Frame | null, Frame | null, number] {
-  if (!hist.length) return [frame, prev, 1];
-  const t = now - (tickEst + Math.min(40, 0.5 * tickEst + 12));
-  for (let i = hist.length - 1; i > 0; i--) {
-    const A = hist[i - 1], B = hist[i];
-    if (A.ts! <= t) return [B, A, clamp((t - A.ts!) / Math.max(1, B.ts! - A.ts!), 0, 1)];
-  }
-  return [hist[1] || hist[0], hist[1] ? hist[0] : null, 0];   // render time before our oldest pair: hold the oldest
+  if (!clock.hist.length) return [frame, prev, 1];
+  return clock.pick(now);
 }
 const hud: Hud = { fps: 0, serverFps: 0, ping: 0, kbps: 0, server: "", thrusting: false, messages: [], talk: null, hint: null }; (window as any).__xpHud = hud;   // tests
 let joinedAt = 0, hintShown = false;
@@ -174,7 +168,7 @@ function ended(reason: string) {
 function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
-  c?.close(); t?.close(); frame = prev = null; hist.length = 0; lastTs = 0; tickEst = 0; dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
+  c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
   R.reset(); held.clear(); hud.talk = null; joinedAt = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
@@ -320,7 +314,11 @@ function loop(now: number) {
   const playing = client?.phase === "playing";
   if (playing !== hintShown) { hintShown = playing; syncHint(); document.body.classList.toggle("playing", playing); if (!playing) $("bar").classList.remove("open"); }
   const [fB, fA, al] = pickFrames(now);
-  const t0 = performance.now(); R.draw(client, client ? fB : null, fA, now, hud, al, tickEst);
+  // local turn prediction input: +1 left (counter-clockwise), −1 right; lag = key round trip + playout delay
+  R.turnInput = playing && client ? (client.keyDown(KEY.TURN_LEFT) ? 1 : 0) - (client.keyDown(KEY.TURN_RIGHT) ? 1 : 0) : 0;
+  R.inputLagMs = (client?.stats.keyRtt || 0) + clock.delay;
+  Object.assign(dbg, { delay: clock.delay, jitter: clock.jitter, msPerLoop: clock.msPerLoop, alpha: clock.lastAlpha, resyncs: clock.resyncs });
+  const t0 = performance.now(); R.draw(client, client ? fB : null, fA, now, hud, al, clock.msPerLoop);
   syncView(now);
   drawMs = drawMs * 0.95 + (performance.now() - t0) * 0.05; dbg.drawMs = drawMs;
 }

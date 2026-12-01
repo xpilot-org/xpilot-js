@@ -1,0 +1,146 @@
+// Render clock (loops-driven playout, bounded extrapolation), turn prediction, robot tags, nav lights, item glyphs.
+import test from "node:test"; import assert from "node:assert/strict";
+import { PlayoutClock, TurnPredictor, softcap, lerpDir, EXTRAP_MAX } from "../client/src/clock";
+import { scale2x, itemMask16, itemMask64, itemCoverage, NUM_ITEMS } from "../client/src/items";
+import { wrapDelta } from "../client/src/util";
+
+/** deterministic jittery arrivals: server ticks every `ms`, one-way delay base + jitter (seeded) */
+function arrivals(n: number, ms: number, jitter: number, seed = 1, base = 40) {
+  let s = seed; const r = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+  const out: { loops: number; recvAt: number }[] = [];
+  for (let i = 0; i < n; i++) out.push({ loops: 1000 + i, recvAt: 5000 + i * ms + base + r() * jitter });
+  out.sort((a, b) => a.recvAt - b.recvAt);   // (reordering is dropped by the client; arrivals are in order here)
+  return out.filter((f, i, a) => i === 0 || f.loops > a[i - 1].loops);
+}
+/** simulate: render at 120 Hz, return the render-time loops position (A.loops + alpha·span) per draw */
+function simulate(frames: { loops: number; recvAt: number }[], ms: number, hz = 120) {
+  const c = new PlayoutClock(); let fi = 0; const pos: number[] = [], alphas: number[] = [];
+  const t0 = frames[0].recvAt, t1 = frames[frames.length - 1].recvAt;
+  for (let now = t0; now < t1; now += 1000 / hz) {
+    while (fi < frames.length && frames[fi].recvAt <= now) c.push({ ...frames[fi++] }, ms);
+    const [B, A, al] = c.pick(now); if (!B || !A) continue;
+    pos.push(A.loops + al * (B.loops - A.loops)); alphas.push(al);
+  }
+  return { c, pos, alphas };
+}
+
+test("clock: timestamps come from the loops counter, not arrival time", () => {
+  const c = new PlayoutClock();
+  const fr = arrivals(200, 20, 15);
+  for (const f of fr) c.push(f as any, 20);
+  const h = c.hist; for (let i = 1; i < h.length; i++) {
+    const d = h[i].ts! - h[i - 1].ts!, dl = h[i].loops - h[i - 1].loops;
+    assert.ok(Math.abs(d - 20 * dl) < 1.5, `evenly spaced on the server clock: Δts ${d.toFixed(2)} for ${dl} loops`);
+  }
+  assert.ok(Math.abs(c.msPerLoop - 20) < 0.5, `tick estimate ${c.msPerLoop}`);
+  assert.ok(c.jitter > 1 && c.jitter < 10, `jitter measured ${c.jitter}`);
+});
+
+test("clock: motion is uniform at 120 Hz on a jittery 50 Hz stream (no fast-slow-fast)", () => {
+  const { pos, c } = simulate(arrivals(500, 20, 18, 7), 20);
+  const steps = pos.slice(240).map((p, i, a) => i ? p - a[i - 1] : NaN).slice(1);   // after ~2 s of settling
+  const want = (1000 / 120) / 20, worst = Math.max(...steps.map(s => Math.abs(s - want)));
+  const back = steps.filter(s => s < 0).length;
+  assert.equal(back, 0, "never moves backwards");
+  assert.ok(worst < want * 0.35, `per-draw advance stays within 35% of ${want.toFixed(3)} loops (worst error ${worst.toFixed(3)})`);
+  assert.ok(c.delay >= 30 && c.delay <= 60, `adaptive delay ${c.delay.toFixed(1)} ms ≈ 1.5–3 ticks`);
+});
+
+test("clock: old arrival-time clock would have stuttered on the same stream (regression guard)", () => {
+  // the 0.5.4 scheme: ts from arrivals, a fixed ~22 ms margin, alpha hard-clamped at 1 → stalls on late packets
+  const fr = arrivals(500, 20, 18, 7); let stalls = 0; const c = new PlayoutClock();
+  let fi = 0, lastPos = -1, same = 0;
+  for (let now = fr[0].recvAt; now < fr[fr.length - 1].recvAt; now += 1000 / 120) {
+    while (fi < fr.length && fr[fi].recvAt <= now) c.push({ ...fr[fi++] }, 20);
+    const [B, A, al] = c.pick(now); if (!B || !A) continue; const p = A.loops + al * (B.loops - A.loops);
+    if (Math.abs(p - lastPos) < 1e-9) { if (++same === 2) stalls++; } else same = 0; lastPos = p;
+  }
+  assert.equal(stalls, 0, "new clock never holds the same position for 2+ draws");
+});
+
+test("clock: a late frame extrapolates smoothly and boundedly, then resumes without a jump", () => {
+  const c = new PlayoutClock();
+  for (let i = 0; i < 100; i++) c.push({ loops: i, recvAt: 1000 + i * 20 }, 20);
+  const last = c.hist[c.hist.length - 1];
+  const pos = (now: number) => { const [B, A, al] = c.pick(now); return A!.loops + al * (B!.loops - A!.loops); };
+  const now0 = last.ts! + c.delay;   // exactly at the latest frame
+  assert.ok(Math.abs(pos(now0) - 99) < 1e-6);
+  const p1 = pos(now0 + 10), p2 = pos(now0 + 20), p3 = pos(now0 + 200);
+  assert.ok(p1 > 99 && p2 > p1, "keeps moving past the latest frame");
+  assert.ok(p3 < 99 + EXTRAP_MAX + 1e-9, `bounded: ${p3.toFixed(3)} ≤ 99 + ${EXTRAP_MAX}`);
+  assert.ok(c.extrapolating);
+  // frame 100 arrives 15 ms late: the render position barely moves when it lands
+  const before = pos(now0 + 15); c.push({ loops: 100, recvAt: 1000 + 100 * 20 + 15 }, 20); const after = pos(now0 + 15);
+  assert.ok(Math.abs(after - before) < 0.1, `continuous across the late arrival (${before.toFixed(3)} → ${after.toFixed(3)})`);
+});
+
+test("clock: softcap is ~identity near 0 and never exceeds the cap", () => {
+  assert.ok(Math.abs(softcap(0.05) - 0.05) < 0.002); assert.ok(softcap(100) <= EXTRAP_MAX && softcap(3) < EXTRAP_MAX); assert.equal(softcap(-0.5), -0.5);
+  for (let e = 0; e < 5; e += 0.1) assert.ok(softcap(e + 0.1) >= softcap(e), "monotonic");
+});
+
+test("clock: resync after a long gap, and frames with skipped loops keep their spacing", () => {
+  const c = new PlayoutClock();
+  for (let i = 0; i < 50; i++) c.push({ loops: 2 * i, recvAt: 1000 + i * 40 }, 20);   // server sends every 2nd tick
+  assert.ok(Math.abs(c.span - 2) < 0.6, `span ${c.span}`); assert.ok(c.frameMs > 30, `frame ${c.frameMs}`);
+  c.push({ loops: 100, recvAt: 9000 }, 20);   // 5 s later (tab hidden): resync, no giant extrapolation
+  assert.equal(c.resyncs, 1); assert.equal(c.hist[c.hist.length - 1].ts, 9000);
+  c.reset(); assert.equal(c.hist.length, 0);
+});
+
+test("lerpDir interpolates headings the short way across the wrap, and cuts on big jumps", () => {
+  assert.equal(lerpDir(120, 4, 0.5, 128), 126); assert.equal(lerpDir(124, 4, 0.5, 128), 0);
+  assert.equal(lerpDir(10, 20, 0.5, 128), 15);
+  assert.equal(lerpDir(10, 20, 1.2, 128), 22);
+  assert.equal(lerpDir(0, 64, 0.5, 128), 64);
+});
+
+test("turn prediction: the nose turns at once, matches the server once it catches up, settles on release", () => {
+  const RES = 128, lag = 140, rate = 0.12;   // server turns 0.12 units/ms after `lag`
+  const tp = new TurnPredictor(RES);
+  let srv = 0; const inputs: { t: number; turn: number }[] = [];
+  const turnAt = (t: number) => (t >= 1000 && t < 2500) || (t >= 4000 && t < 4600) ? 1 : 0;
+  const out: { t: number; d: number; auth: number }[] = [];
+  for (let t = 0; t < 6000; t += 1000 / 120) {
+    inputs.push({ t, turn: turnAt(t) });
+    const tin = t - lag, tr = tin >= 0 ? turnAt(tin) : 0; srv = ((srv + tr * rate * (1000 / 120)) % RES + RES) % RES;
+    out.push({ t, d: tp.step(t, turnAt(t), srv, lag), auth: srv });
+  }
+  assert.ok(tp.rate > 0.1 && tp.rate < 0.14, `learned rate ${tp.rate}`);
+  // second turn (rate learned): within 30 ms of pressing, the predicted nose has moved, the server's has not
+  const at = (t: number) => out.find(o => o.t >= t)!;
+  const p = at(4030); assert.ok(wrapDelta(p.d - at(4000).d, RES) > 1.5, "predicted heading moved immediately");
+  assert.ok(Math.abs(wrapDelta(p.auth - at(4000).auth, RES)) < 1e-9, "server heading still waiting for the round trip");
+  // mid-turn, prediction ≈ server heading + lag·rate (it is ahead by the latency it hides)
+  const mid = at(4450), ahead = wrapDelta(mid.d - mid.auth, RES);
+  assert.ok(Math.abs(ahead - lag * rate) < 4, `ahead by ${ahead.toFixed(2)} ≈ ${(lag * rate).toFixed(2)}`);
+  // after release and the server catching up, prediction converges onto the authoritative heading
+  const end = at(5900); assert.ok(Math.abs(wrapDelta(end.d - end.auth, RES)) < 0.2, `converged (${wrapDelta(end.d - end.auth, RES)})`);
+  // a server snap (respawn) is followed at once
+  const d2 = tp.step(6000, 0, (end.auth + 64) % RES, lag); assert.ok(Math.abs(wrapDelta(d2 - (end.auth + 64), RES)) < 1e-6);
+});
+
+test("marking lights default to the leftmost / rightmost hull points (Parse_shape_str)", async () => {
+  const { shipLights } = await import("../client/src/render");
+  const l = shipLights([[15, 0], [-9, 8], [-9, -8]]);
+  assert.deepEqual(l, { l: [[-9, 8]], r: [[-9, -8]] });
+  assert.deepEqual(shipLights([[15, 0], [-9, 8], [-9, -8]], [[1, 2]], [[3, -4]]), { l: [[1, 2]], r: [[3, -4]] });
+});
+
+test("item glyphs: Scale2x keeps every block, smooths diagonals; HiDPI coverage is exact at 1× and anti-aliased at 2×", () => {
+  // a solid staircase gets its inner corner rounded; a sparse diagonal (dots) is left as dots
+  const st = scale2x(new Uint8Array([1, 1, 1, 0]), 2, 2);   // 4×4 out; the empty pixel's block starts at (2,2)
+  assert.equal(st[2 * 4 + 2], 1, "inner corner of the L filled"); assert.equal(st[3 * 4 + 3], 0, "far corner stays empty");
+  assert.equal(st[1 * 4 + 1], 1, "solid interior stays solid");
+  const dots = scale2x(new Uint8Array([1, 0, 0, 1]), 2, 2);
+  assert.deepEqual([...dots], [1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1]);
+  for (let i = 0; i < NUM_ITEMS; i++) {
+    const m16 = itemMask16(i)!, m64 = itemMask64(i)!;
+    let on16 = 0, on64 = 0; for (const v of m16) on16 += v; for (const v of m64) on64 += v;
+    assert.ok(Math.abs(on64 / 16 - on16) <= Math.max(4, on16 * 0.25), `item ${i}: area within 25% (never eroded) (${on16} vs ${on64 / 16})`);
+    for (let j = 0; j < 256; j++) if (m16[j]) { const x = j % 16, y = j >> 4; assert.equal(m64[(4 * y + 1) * 64 + 4 * x + 1], 1, `item ${i}: pixel ${x},${y} kept`); }
+    const c16 = itemCoverage(i, 16)!; assert.deepEqual([...c16].map(v => v ? 1 : 0), [...m16], `item ${i}: 1× is the classic bitmap`);
+    const c32 = itemCoverage(i, 32)!; assert.equal(c32.length, 1024);
+    assert.ok(c32.some(v => v === 255) && c32.every(v => v >= 0 && v <= 255));
+  }
+});
