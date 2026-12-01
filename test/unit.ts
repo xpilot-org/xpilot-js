@@ -15,6 +15,7 @@ import { parseHostPort, parseCertHash, parseJoinTarget } from "../client/src/net
 import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/util";
 import { PKT } from "../client/src/net/proto";
 import { TileCache } from "../client/src/tiles";
+import { ballTethers } from "../client/src/render";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -208,6 +209,45 @@ test("inventory clears when a frame has PKT_SELF but no PKT_SELF_ITEMS (death / 
   assert.deepEqual(pickups, [[17, 1]]);
   frame({ 17: 2 }); assert.deepEqual(pickups, [[17, 1], [17, 1]]);
   frame({ 17: 2 }); assert.equal(pickups.length, 2, "same counts: no callout");
+});
+
+test("PKT_CONNECTOR and attached-ball strings: NG decode + owner-id tether (the string while pulling)", () => {
+  const { c } = playingSession();
+  const got: any[] = []; c.onFrame = (f: any) => got.push(f);
+  const w = new Writer(); w.c(PKT.START).l(42).l(0);
+  w.c(PKT.SELF).h(500).h(600).h(0).h(0).c(0).c(45).c(40).c(56).h(-1).h(0).c(0).c(0).c(0).h(1000).h(2000).h(1024).h(768).c(4).c(0).c(0);
+  w.c(PKT.SHIP).h(500).h(600).h(7).c(32).c(0);             // us, id 7
+  w.c(PKT.SHIP).h(800).h(620).h(3).c(10).c(0);             // other
+  w.c(PKT.BALL).h(560).h(610).h(7).c(0xff);                // our attached ball (owner id 7) + NG style byte
+  w.c(PKT.BALL).h(100).h(100).h(-1).c(0xff);               // loose ball (NO_ID)
+  w.c(PKT.CONNECTOR).h(520).h(600).h(500).h(600).c(0);      // reaching string (pre-attach)
+  w.c(PKT.CONNECTOR).h(790).h(610).h(800).h(620).c(1);      // tractor/pressor
+  w.c(PKT.END).l(42);
+  c.input(40000, w.take());
+  assert.equal(got.length, 1);
+  const f = got[0];
+  assert.equal(f.balls.length, 2);
+  assert.deepEqual(f.balls[0], { x: 560, y: 610, id: 7, style: 0xff });
+  assert.equal(f.balls[1].id, -1);
+  assert.equal(f.connector.length, 2);
+  assert.deepEqual(f.connector[0], [520, 600, 500, 600, 0]);
+  assert.deepEqual(f.connector[1], [790, 610, 800, 620, 1]);
+  // while pulling, the visible string is inferred from the ball's owner, not from PKT_CONNECTOR
+  const tethers = ballTethers(f.balls, f.ships, { id: 7, x: 500, y: 600 });
+  assert.equal(tethers.length, 1, "loose balls (id −1) have no string");
+  assert.deepEqual(tethers[0], { x0: 560, y0: 610, x1: 500, y1: 600 });
+  assert.deepEqual(ballTethers([{ x: 1, y: 2, id: -1 }], [{ id: 7, x: 0, y: 0 }]), [], "NO_ID: no tether");
+  assert.deepEqual(ballTethers([{ x: 1, y: 2, id: 9 }], [{ id: 7, x: 0, y: 0 }]), [], "owner not in view: no tether");
+  // a later frame with no CONNECTOR still keeps the attached-ball string (state is per-frame, inferred each time)
+  const w2 = new Writer(); w2.c(PKT.START).l(43).l(0);
+  w2.c(PKT.SELF).h(510).h(600).h(0).h(0).c(0).c(45).c(40).c(56).h(-1).h(0).c(0).c(0).c(0).h(1000).h(2000).h(1024).h(768).c(4).c(0).c(0);
+  w2.c(PKT.SHIP).h(510).h(600).h(7).c(32).c(0);
+  w2.c(PKT.BALL).h(570).h(610).h(7).c(0xff);
+  w2.c(PKT.END).l(43);
+  c.input(40000, w2.take());
+  const f2 = got[1];
+  assert.equal(f2.connector.length, 0, "attached-ball frames have no PKT_CONNECTOR");
+  assert.deepEqual(ballTethers(f2.balls, f2.ships, { id: 7, x: 510, y: 600 }), [{ x0: 570, y0: 610, x1: 510, y1: 600 }]);
 });
 
 test("util: clamp, mod, wrapDelta, rng, hashStr, tileNoise", () => {

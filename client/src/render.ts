@@ -75,6 +75,25 @@ export function nameColor(name: string): string {
   for (let i = 0; i < n.length; i++) h = Math.imul(h ^ n.charCodeAt(i), 16777619);
   return NAME_PALETTE[(h >>> 0) % NAME_PALETTE.length];
 }
+/** Classic Paint_balls: a ball whose `id` is a player id (not NO_ID −1) is tied to that ship with a visible string.
+ *  The server only sends PKT_CONNECTOR while the connector is still reaching (`pl->ball` set, ball still unowned);
+ *  once the ball is attached, `pl->ball` is cleared and the string is inferred from the ball's owner id. */
+export function ballTethers(
+  balls: { x: number; y: number; id: number }[],
+  ships: { id: number; x: number; y: number }[],
+  self?: { id: number; x: number; y: number } | null,
+): { x0: number; y0: number; x1: number; y1: number }[] {
+  const pos = new Map<number, { x: number; y: number }>();
+  for (const sh of ships) pos.set(sh.id, sh);
+  if (self && self.id >= 0) pos.set(self.id, self);
+  const out: { x0: number; y0: number; x1: number; y1: number }[] = [];
+  for (const b of balls) {
+    if (!(b.id >= 0)) continue;
+    const sh = pos.get(b.id); if (!sh) continue;
+    out.push({ x0: b.x, y0: b.y, x1: sh.x, y1: sh.y });
+  }
+  return out;
+}
 /** a message from a player (public "… [Name]", team/private "… [Name]:[Name]"), not a server line ("[*Server notice*]") */
 const isChat = (t: string) => /\[[^\]*][^\]]*\](:\[[^\]]*\])?$/.test(t);
 /** "text [Sender]" / "text [Sender]:[Target]" → parts (null for anything else, e.g. "[*Server notice*]") */
@@ -681,8 +700,27 @@ export class Renderer {
     g.lineWidth = lw;
     const ex = <T extends { x: number; y: number }>(list: T[], pl: T[] | undefined, maxD: number) => {
       const pp = flat(pl); return list.map(o => { const [vx, vy] = vel(o.x, o.y, pp, maxD); return { o, x: o.x + vx * a, y: o.y + vy * a }; }); };
-    for (const { x, y } of ex(f.balls, prev?.balls, 40)) { g.strokeStyle = "#ffffff"; g.lineWidth = Math.max(1, k); g.beginPath(); g.arc(X(x), Y(y), 10 * k, 0, 7); g.stroke(); }   // classic: white BALL_RADIUS circle
-    for (const c of f.connector) { const [x0, y0] = this.anchor(c[0], c[1]), [x1, y1] = this.anchor(c[2], c[3]); g.strokeStyle = c[4] ? "#7cff6b" : "#ffd23f"; g.beginPath(); g.moveTo(X(x0), Y(y0)); g.lineTo(X(x1), Y(y1)); g.stroke(); }
+    // interpolated ship positions (same alpha as the later ship pass) so the ball string stays attached to the hull
+    const prevShipsEarly = new Map<number, ShipObj>(); if (prev) for (const p of prev.ships) prevShipsEarly.set(p.id, p);
+    const placedShip = (id: number): { x: number; y: number } | null => {
+      if (id === client.selfId && (f.self || this.camInit)) return { x: this.shipX, y: this.shipY };
+      const sh = f.ships.find(q => q.id === id); if (!sh) return null;
+      const p = prevShipsEarly.get(id);
+      if (p && prev) { const dx = wdx(sh.x - p.x), dy = wdy(sh.y - p.y);
+        if (Math.abs(dx) < 200 * nTicks && Math.abs(dy) < 200 * nTicks) return { x: sh.x + dx * a, y: sh.y + dy * a }; }
+      return sh;
+    };
+    const ballsEx = ex(f.balls, prev?.balls, 40);
+    for (const { x, y } of ballsEx) { g.strokeStyle = "#ffffff"; g.lineWidth = Math.max(1, k); g.beginPath(); g.arc(X(x), Y(y), 10 * k, 0, 7); g.stroke(); }   // classic: white BALL_RADIUS circle
+    // attached-ball string: inferred from ball.owner id → ship (classic Paint_balls). PKT_CONNECTOR alone is not enough:
+    // the server only sends it while reaching for a still-unowned ball.
+    for (const { o, x, y } of ballsEx) {
+      if (!(o.id >= 0)) continue;
+      const sh = placedShip(o.id); if (!sh) continue;
+      this.drawTether(X(x), Y(y), X(sh.x), Y(sh.y), false);
+    }
+    for (const c of f.connector) { const [x0, y0] = this.anchor(c[0], c[1]), [x1, y1] = this.anchor(c[2], c[3]);
+      this.drawTether(X(x0), Y(y0), X(x1), Y(y1), !!c[4]); }
     for (const r of f.refuel) { const [x0, y0] = this.anchor(r[0], r[1]), [x1, y1] = this.anchor(r[2], r[3]); g.strokeStyle = COLORS.fuel; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(X(x0), Y(y0)); g.lineTo(X(x1), Y(y1)); g.stroke(); g.setLineDash([]); }
     for (const t of f.trans) { g.strokeStyle = "#c084fc"; g.beginPath(); g.moveTo(X(t[0]), Y(t[1])); g.lineTo(X(t[2]), Y(t[3])); g.stroke(); }
     for (const { o: mi, x, y } of ex(f.mines, prev?.mines, 30)) { g.strokeStyle = mi.team ? "#22d3ee" : "#ff9f43"; g.beginPath(); g.arc(X(x), Y(y), 4 * k, 0, 7); g.stroke(); }
@@ -865,6 +903,28 @@ export class Renderer {
       g.fillStyle = "rgba(78,124,255,0.16)"; g.fillRect(x0, y0, z, z);
     } else if (t === SETUP.ITEM_CONCENTRATOR || t === SETUP.ASTEROID_CONCENTRATOR) {
       g.strokeStyle = "rgba(124,255,107,0.5)"; g.beginPath(); g.arc(cxb, cyb, z * 0.2 + Math.sin(now / 300) * 2, 0, 7); g.stroke();
+    }
+  }
+
+
+  /** Ball string (tractor=false) or tractor/pressor beam (tractor=true). Classic: a dashed xpblue/green line;
+   *  Neon: a softly glowing rope, reddening as a ball string stretches past the usual 120 px rest length. */
+  private drawTether(x0: number, y0: number, x1: number, y1: number, tractor: boolean) {
+    const g = this.ctx, k = this.scale, len = Math.hypot(x1 - x0, y1 - y0);
+    const stretch = !tractor ? clamp((len / k - 120) / 36, 0, 1) : 0;
+    const rgb = tractor ? "124,255,107" : stretch > 0 ? `${Math.round(78 + 177 * stretch)},${Math.round(124 - 74 * stretch)},${Math.round(255 - 185 * stretch)}` : "78,124,255";
+    const col = `rgb(${rgb})`, lw = Math.max(1.25, (tractor ? 1.6 : 2) * k);
+    if (this.fx.neon) {
+      g.save(); g.lineCap = "round"; g.globalCompositeOperation = "lighter";
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1);
+      g.strokeStyle = `rgba(${rgb},0.22)`; g.lineWidth = lw * 5; g.stroke();
+      g.strokeStyle = `rgba(${rgb},0.7)`; g.lineWidth = lw * 1.8; g.stroke();
+      g.strokeStyle = "rgba(255,255,255,0.9)"; g.lineWidth = Math.max(1 / this.dpr, lw * 0.45); g.stroke();
+      g.restore();
+      this.fx.light((x0 + x1) / 2, (y0 + y1) / 2, Math.min(70, 18 + len / 8) * k, rgb, 0.28);
+    } else {
+      g.save(); g.lineCap = "round"; g.strokeStyle = col; g.lineWidth = lw; g.setLineDash(tractor ? [5 * k, 7 * k] : [8 * k, 4 * k]);
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); g.restore();
     }
   }
 

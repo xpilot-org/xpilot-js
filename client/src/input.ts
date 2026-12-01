@@ -5,7 +5,7 @@ export const BINDINGS: Record<string, number[]> = {
   KeyA: [K.TURN_LEFT], ArrowLeft: [K.TURN_LEFT], KeyS: [K.TURN_RIGHT], ArrowRight: [K.TURN_RIGHT],
   ShiftLeft: [K.THRUST], ShiftRight: [K.THRUST], ArrowUp: [K.THRUST],
   Enter: [K.FIRE_SHOT], NumpadEnter: [K.FIRE_SHOT], Space: [K.SHIELD], CapsLock: [K.SHIELD],
-  KeyF: [K.REFUEL, K.REPAIR], ControlLeft: [K.REFUEL, K.CONNECTOR], ControlRight: [K.REFUEL],
+  KeyF: [K.REFUEL, K.REPAIR, K.CONNECTOR], ControlLeft: [K.REFUEL, K.CONNECTOR], ControlRight: [K.REFUEL, K.CONNECTOR],
   Backslash: [K.FIRE_MISSILE], Quote: [K.FIRE_TORPEDO], Semicolon: [K.FIRE_HEAT], Slash: [K.FIRE_LASER],
   Tab: [K.DROP_MINE], BracketRight: [K.DETACH_MINE], Equal: [K.DETONATE_MINES], KeyD: [K.DROP_BALL],
   PageDown: [K.LOCK_NEXT], PageUp: [K.LOCK_PREV], ArrowDown: [K.LOCK_NEXT_CLOSE], Home: [K.CHANGE_HOME], KeyH: [K.CHANGE_HOME],
