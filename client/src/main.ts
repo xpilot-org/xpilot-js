@@ -119,6 +119,7 @@ function join() {
     c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; };
     c.onFrame = f => { prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f); };
     c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
+    (window as any).__xpC = c;   // e2e
     c.onPlayers = () => { dbg.players = c.players.size; dbg.selfId = c.selfId; dbg.selfName = c.players.get(c.selfId)?.name || ""; dbg.nick = c.nick; dbg.selfFlagged = c.selfFlagged; };
     c.onPickup = (item, n) => { if (performance.now() - joinedAt > 1500) R.pickup(item, n); };
     c.onClose = r => { if (client === c) { hud.messages.push({ text: `*** ${sentence(r, true)}`, t: performance.now() }); ended(r); } };
@@ -158,11 +159,10 @@ function toggleKeys() { if (hintMode === "starter") { collapseHint(); return; } 
 function syncHint() {
   const playing = client?.phase === "playing";
   $("keyhint").classList.toggle("hidden", !playing || hintMode !== "starter");
-  $("hintq").classList.toggle("hidden", !playing || hintMode !== "mini");
+  $("hintq").classList.toggle("hidden", !playing);   // the round "?" is always there: hides the starter card, then toggles all keys
   $("hintq").classList.toggle("open", !$("helpbox").classList.contains("hidden"));
 }
-$("hintmore").onclick = e => { e.stopPropagation(); collapseHint(); canvas.focus({ preventScroll: true }); };
-$("hintq").onclick = e => { e.stopPropagation(); $("helpbox").classList.toggle("hidden"); syncHint(); ($("hintq") as HTMLButtonElement).blur(); };
+$("hintq").onclick = e => { e.stopPropagation(); toggleKeys(); ($("hintq") as HTMLButtonElement).blur(); canvas.focus({ preventScroll: true }); };
 $("helpbox").querySelector(".card")!.addEventListener("click", e => { if ((e.target as HTMLElement).id !== "keysclose") e.stopPropagation(); });
 $("keysclose").onclick = () => closeOverlays();
 

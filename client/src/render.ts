@@ -35,6 +35,8 @@ type Pt = [number, number];
 const DEFAULT_PTS: Pt[] = [[15, 0], [-9, 8], [-9, -8]];
 
 // item.h order (classic 4.5 and NG/TNG): names as shown in pickup toasts
+/** activation key per item (item.h order) as bound in input.ts; passive items have none */
+const ITEM_KEYS: Record<number, string> = { 4: "Del", 6: "T", 8: "Tab", 9: "\\", 10: "[", 11: "/", 12: "J", 13: ",", 15: "G", 16: "O", 17: "Q", 18: "P" };
 const ITEM_NAMES = ["Fuel", "Wideangle", "Rearshot", "Afterburner", "Cloaking", "Sensor", "Transporter", "Tank", "Mine", "Missile", "ECM",
   "Laser", "Emergency thrust", "Tractor beam", "Autopilot", "Emergency shield", "Deflector", "Hyperjump", "Phasing", "Mirror", "Armor"];
 
@@ -621,6 +623,14 @@ export class Renderer {
     g.font = `12px ${FONT}`; g.fillStyle = "#9dff8c"; g.fillText(t, x + pw + 7, y);
     return total;
   }
+  /** a small keycap badge with its left edge at x, vertically centred on y; returns its width */
+  private keycap(label: string, x: number, y: number, measureOnly = false): number {
+    const g = this.ctx; g.save(); g.font = `600 10px ${FONT}`; const w = Math.max(15, g.measureText(label).width + 8);
+    if (!measureOnly) { g.beginPath(); g.roundRect(x + 0.5, y - 7.5, w, 15, 3); g.fillStyle = "rgba(214,236,255,0.10)"; g.fill();
+      g.strokeStyle = "rgba(214,236,255,0.45)"; g.lineWidth = 1; g.stroke();
+      g.fillStyle = "#e6f2ff"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(label, x + 0.5 + w / 2, y + 0.5); }
+    g.restore(); return w;
+  }
   private panel(x: number, y: number, w: number, h: number) {
     const g = this.ctx; g.fillStyle = COLORS.panel; g.strokeStyle = COLORS.panelLine; g.lineWidth = 1;
     g.beginPath(); g.roundRect(x + 0.5, y + 0.5, w, h, 6); g.fill(); g.stroke();
@@ -643,10 +653,13 @@ export class Renderer {
       const age = now - o.t, u = age / LIFE, a = Math.min(1, age / 120) * (u < 0.6 ? 1 : 1 - (u - 0.6) / 0.4);
       const y = this.shipSY - 30 - o.slot * 20 - 36 * (1 - (1 - u) * (1 - u)), txt = `+${o.n} ${ITEM_NAMES[o.item] || "Item " + o.item}`;
       g.save(); g.globalAlpha = a; g.font = `600 13px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
-      const tw = g.measureText(txt).width, x = this.shipSX - (tw + 20) / 2;
+      // [icon] [key] +1 Name: the key to activate it sits right after the icon (passive items have none)
+      const key = ITEM_KEYS[o.item], kw = key ? this.keycap(key, 0, 0, true) + 6 : 0;
+      const tw = g.measureText(txt).width, x = this.shipSX - (tw + 20 + kw) / 2;
+      if (key) { g.save(); g.globalAlpha = a; g.fillStyle = "rgba(0,0,0,0.55)"; g.beginPath(); g.roundRect(x + 19, y - 9, kw - 2, 18, 4); g.fill(); g.restore(); this.keycap(key, x + 20, y); }
       g.shadowColor = "rgba(0,0,0,0.95)"; g.shadowBlur = 6;
-      g.lineWidth = 3; g.strokeStyle = "rgba(0,0,0,0.85)"; g.strokeText(txt, x + 20, y);
-      g.fillStyle = "#ffd36b"; g.fillText(txt, x + 20, y); g.shadowBlur = 0;
+      g.lineWidth = 3; g.strokeStyle = "rgba(0,0,0,0.85)"; g.strokeText(txt, x + 20 + kw, y);
+      g.fillStyle = "#ffd36b"; g.fillText(txt, x + 20 + kw, y); g.shadowBlur = 0;
       const sp = itemSprite(o.item, "#ffd36b"); if (sp) { g.imageSmoothingEnabled = false; g.drawImage(sp, x, y - 8, 16, 16); g.imageSmoothingEnabled = true; }
       g.restore();
     }
@@ -659,12 +672,12 @@ export class Renderer {
     let ry = 52;
     if (m && this.radar) {
       const rw = this.radar.width / 2, rh = this.radar.height / 2, rx = W - rw - 12;
-      g.font = `600 12px ${FONT}`; g.fillStyle = COLORS.accent; g.textAlign = "right"; g.textBaseline = "alphabetic";
-      let name = m.setup.name || "XPilot"; while (name.length > 4 && g.measureText(name).width > rw) name = name.slice(0, -2).trimEnd() + "…";
-      g.fillText(name, rx + rw, ry + 11); g.textAlign = "left"; ry += 18;
-      // same rounded pane as the HUD panels: contents clipped to the rounded rect, border drawn on top
-      const rr = () => { g.beginPath(); g.roundRect(rx + 0.5, ry + 0.5, rw, rh, 6); };
+      // one rounded pane like the others: MAP NAME header inside the top, the radar below it (clipped to the corners)
+      const ry0 = ry, rr = () => { g.beginPath(); g.roundRect(rx + 0.5, ry0 + 0.5, rw, rh + 24, 6); };
       g.save(); rr(); g.fillStyle = COLORS.panel; g.fill(); g.clip();
+      g.font = `600 11px ${FONT}`; g.fillStyle = COLORS.accent; g.textAlign = "left"; g.textBaseline = "alphabetic";
+      let name = (m.setup.name || "XPilot").toUpperCase(); while (name.length > 4 && g.measureText(name).width > rw - 20) name = name.slice(0, -2).trimEnd() + "…";
+      g.fillText(name, rx + 10, ry + 16); ry += 24;
       g.drawImage(this.radar, rx, ry, rw, rh);
       if (f) for (const d of f.radar) { const friend = d.size & 0x80, z = Math.max(2, (d.size & 7) + 1);
         g.fillStyle = friend ? "#6b8cff" : "#ffffff"; g.fillRect(rx + d.x * rw - z / 2, ry + rh - d.y * rh - z / 2, z, z); }
@@ -699,12 +712,12 @@ export class Renderer {
     // ship status (top-left, under the bar): fuel bar + SPD/PWR/TRN, then the items you carry in a left-aligned column
     const s = f?.self;
     if (s) {
-      const w = 264, x = 12, y = 70;   // room for "FUEL 1170" + "SPD 12 · PWR 45 · TRN 40" at 11px
-      // our pilot name as a small header over the status box (mirrors the map name over the radar)
+      const w = 264, x = 12, y0 = 52, y = y0 + 20;   // room for "FUEL 1170" + "SPD 12 · PWR 45 · TRN 40" at 11px
+      // PILOT NAME header inside the top of the status pane (like MAP NAME in the radar pane and PILOTS in the list)
       // (the server's name for us once known, else the nick we joined with: never blank while playing)
-      const me = client.players.get(client.selfId)?.name || client.nick || "";
-      if (me) { g.font = `600 12px ${FONT}`; g.fillStyle = COLORS.accent; g.textAlign = "left"; g.textBaseline = "alphabetic"; g.fillText(me, x, 63); }
-      this.panel(x, y, w, 44);
+      const me = (client.players.get(client.selfId)?.name || client.nick || "").toUpperCase();
+      this.panel(x, y0, w, 64);
+      g.font = `600 11px ${FONT}`; g.fillStyle = COLORS.accent; g.textAlign = "left"; g.textBaseline = "alphabetic"; g.fillText(me, x + 12, y0 + 16);
       const frac = s.fuelMax > 0 ? Math.max(0, Math.min(1, s.fuelSum / s.fuelMax)) : 0;
       g.fillStyle = "rgba(255,176,46,0.18)"; g.fillRect(x + 12, y + 12, w - 24, 8);
       g.fillStyle = frac < 0.2 ? COLORS.red : COLORS.fuel; g.fillRect(x + 12, y + 12, (w - 24) * frac, 8);
@@ -715,12 +728,19 @@ export class Renderer {
       g.fillText(`SPD ${Math.hypot(s.vx, s.vy).toFixed(0)} · PWR ${s.power} · TRN ${s.turnspeed}`, x + w - 12, y + 35); g.textAlign = "left";
       const inv = client.items.map((n, i) => [i, n] as [number, number]).filter(([i, n]) => n > 0 && i > 0 && i < 21);
       if (inv.length) {
-        const rowH = 20, iy = y + 52, pw = 64;
+        // rows: [icon] Name ……… count [key]; the key column only exists if something you carry is activatable
+        g.font = `12px ${FONT}`;
+        const nameW = Math.max(...inv.map(([i]) => g.measureText(ITEM_NAMES[i] || "Item").width));
+        const keyW = Math.max(0, ...inv.map(([i]) => ITEM_KEYS[i] ? this.keycap(ITEM_KEYS[i], 0, 0, true) : 0));
+        const rowH = 20, iy = y + 52, pw = 10 + 16 + 8 + nameW + 12 + 22 + (keyW ? 8 + keyW : 0) + 10;
         this.panel(x, iy, pw, inv.length * rowH + 8);
-        g.font = `600 12px ${FONT}`; g.textBaseline = "middle"; g.imageSmoothingEnabled = false;
-        inv.forEach(([i, n], r) => { const ry2 = iy + 4 + r * rowH, sp = itemSprite(i, "#ff6a55");
+        g.textBaseline = "middle"; g.imageSmoothingEnabled = false;
+        inv.forEach(([i, n], r) => { const ry2 = iy + 4 + r * rowH, cyR = ry2 + rowH / 2 + 0.5, sp = itemSprite(i, "#ff6a55");
           if (sp) g.drawImage(sp, x + 10, ry2 + 2, 16, 16);
-          g.fillStyle = COLORS.text; g.textAlign = "right"; g.fillText(String(n), x + pw - 10, ry2 + rowH / 2 + 0.5); });
+          g.font = `12px ${FONT}`; g.textAlign = "left"; g.fillStyle = "rgba(214,236,255,0.82)"; g.fillText(ITEM_NAMES[i] || "Item " + i, x + 34, cyR);
+          const cr = x + pw - 10 - (keyW ? keyW + 8 : 0);
+          g.font = `600 12px ${FONT}`; g.fillStyle = COLORS.text; g.textAlign = "right"; g.fillText(String(n), cr, cyR);
+          if (ITEM_KEYS[i]) { const kw = this.keycap(ITEM_KEYS[i], 0, 0, true); this.keycap(ITEM_KEYS[i], x + pw - 10 - keyW + (keyW - kw) / 2, cyR - 0.5); } });
         g.imageSmoothingEnabled = true; g.textAlign = "left";
       }
     }
