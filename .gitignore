@@ -1,0 +1,13 @@
+node_modules/
+client/public/app.js
+client/public/app.js.map
+test/.*.mjs
+verify/
+notes/
+*.log
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.DS_Store

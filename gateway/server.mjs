@@ -1,0 +1,140 @@
+// xpilot native-web gateway: static files for the native client + a tiny WebSocket <-> UDP bridge.
+//
+//   GET  /                 native client (client/public)
+//   GET  /servers.json     meta server list (parsed, probed, geolocated) — same data play.xpilot.org shows
+//   WS   /udp?host=H&port=P   one UDP socket per WebSocket, only to allowlisted game servers
+//
+// Wire format (binary WebSocket messages, both directions):  [u16 port, big-endian][UDP payload]
+//   client -> gateway : port = destination UDP port on H (the contact port P, or a login port the server handed out)
+//   gateway -> client : port = source UDP port of the datagram from H
+// Text messages are control: {"op":"rebind"} -> fresh local UDP socket (new NAT flow); gateway sends
+// {"op":"hello", ip, port} once the socket is bound. The same framing maps 1:1 onto WebTransport datagrams.
+//
+// Safety: never an open relay. Destination host must be on the allowlist (meta-listed + answering, or
+// STATIC_HOSTS); destination port must be the requested contact port or a login port the server itself
+// announced in an ENTER_GAME reply (or a port it already sent from). Datagrams from anyone but H are dropped.
+// Per-session token buckets (packets + bytes), per-IP and global session caps, idle timeout, Origin check.
+//
+// env: PORT=8095 HOST=0.0.0.0 META=meta.xpilot.org:4401 STATIC_HOSTS=game1.xpilot.org DNS_OVERRIDE=name=ip,...
+//      ALLOWED_ORIGINS=https://play.xpilot.org,... (default: same host only)  MAX_PER_IP=4 MAX_SESSIONS=400
+//      PPS=120 BPS=65536 IDLE_SECS=120 STATIC_DIR=../client/public
+import http from "node:http";
+import dgram from "node:dgram";
+import fs from "node:fs";
+import path from "node:path";
+import net from "node:net";
+import { fileURLToPath } from "node:url";
+import { WebSocketServer } from "ws";
+import { createAllowlist, resolveA } from "./allowlist.mjs";
+
+const env = process.env;
+const here = path.dirname(fileURLToPath(import.meta.url));
+const STATIC = path.resolve(here, env.STATIC_DIR || "../client/public");
+const PORT = +(env.PORT || 8095), PPS = +(env.PPS || 120), BPS = +(env.BPS || 65536);
+const MAX_PER_IP = +(env.MAX_PER_IP || 4), MAX_SESSIONS = +(env.MAX_SESSIONS || 400), IDLE_MS = +(env.IDLE_SECS || 120) * 1000;
+const MAX_DGRAM = 2048;
+const pins = Object.fromEntries((env.DNS_OVERRIDE || "").split(",").filter(Boolean).map(p => p.split("=")));
+const origins = (env.ALLOWED_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean);
+const log = (...a) => console.log(new Date().toISOString(), ...a);
+
+const allow = env.NO_ALLOWLIST_REFRESH ? null : createAllowlist({
+  meta: env.META || "meta.xpilot.org:4401", pins, log,
+  staticHosts: (env.STATIC_HOSTS ?? "game1.xpilot.org").split(",").filter(Boolean),
+  refreshSecs: +(env.REFRESH_SECS || 60),
+});
+
+// ---------------------------------------------------------------- static files
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".map": "application/json",
+  ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".woff2": "font/woff2" };
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, "http://x");
+  if (u.pathname === "/servers.json") {
+    const { servers, listedAt } = allow ? allow.servers : { servers: [], listedAt: 0 };
+    res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", "access-control-allow-origin": "*" });
+    return res.end(JSON.stringify({ listedAt, servers }));
+  }
+  if (u.pathname === "/healthz") { res.writeHead(200); return res.end("ok " + sessions.size); }
+  let f = path.join(STATIC, decodeURIComponent(u.pathname));
+  if (!f.startsWith(STATIC)) { res.writeHead(403); return res.end(); }
+  if (f.endsWith("/")) f += "index.html";
+  fs.stat(f, (e, st) => {
+    if (e || !st.isFile()) { res.writeHead(404); return res.end("not found"); }
+    res.writeHead(200, { "content-type": TYPES[path.extname(f)] || "application/octet-stream", "content-length": st.size,
+      "cache-control": f.endsWith(".html") ? "no-cache" : "public, max-age=300", "x-content-type-options": "nosniff" });
+    fs.createReadStream(f).pipe(res);
+  });
+});
+
+// ---------------------------------------------------------------- UDP bridge
+const sessions = new Set(); const perIp = new Map();
+const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_DGRAM + 2, perMessageDeflate: false });
+
+server.on("upgrade", async (req, sock, head) => {
+  const u = new URL(req.url, "http://x");
+  const deny = (code, msg) => { sock.end(`HTTP/1.1 ${code} ${msg}\r\ncontent-length: 0\r\n\r\n`); };
+  if (u.pathname !== "/udp" && u.pathname !== "/native-ws") return deny(404, "Not Found");
+  const origin = req.headers.origin || "";
+  const sameHost = origin && new URL(origin).host === req.headers.host;
+  if (origin && !sameHost && !origins.includes(origin)) return deny(403, "Origin");
+  const viaProxy = env.TRUST_PROXY && (env.TRUST_PROXY === "1" || req.socket.remoteAddress.replace(/^::ffff:/, "") === env.TRUST_PROXY);
+  const ip = (viaProxy && String(req.headers["x-forwarded-for"] || "").split(",")[0].trim()) || req.socket.remoteAddress;
+  if (sessions.size >= MAX_SESSIONS || (perIp.get(ip) || 0) >= MAX_PER_IP) return deny(429, "Too Many Sessions");
+  const host = String(u.searchParams.get("host") || "").toLowerCase(), port = +(u.searchParams.get("port") || 15345);
+  if (!host || !(port >= 1024 && port <= 65535)) return deny(400, "Bad Destination");
+  let addr;
+  try { addr = pins[host] ?? (net.isIPv4(host) ? host : await resolveA(host)); } catch { return deny(502, "Unresolvable"); }
+  if (allow) { const r = allow.check(2, addr, port); if (r && allow.check(2, host, port)) return deny(403, "Not An Allowlisted Server"); }
+  wss.handleUpgrade(req, sock, head, ws => session(ws, ip, host, addr, port));
+});
+
+function bucket(rate) { let tokens = rate, t = Date.now(); return n => { const now = Date.now(); tokens = Math.min(rate * 2, tokens + (now - t) * rate / 1000); t = now; if (tokens < n) return false; tokens -= n; return true; }; }
+
+function session(ws, ip, host, addr, contactPort) {
+  const id = Math.random().toString(36).slice(2, 8);
+  sessions.add(ws); perIp.set(ip, (perIp.get(ip) || 0) + 1);
+  const ports = new Set([contactPort]);            // destination ports this session may use
+  const pps = bucket(PPS), bps = bucket(BPS);
+  let udp = null, last = Date.now(), up = 0, down = 0, dropped = 0;
+  const open = () => {
+    if (udp) try { udp.close(); } catch {}
+    const s = udp = dgram.createSocket("udp4");
+    s.on("error", e => { log(`[${id}] udp error ${e.message}`); });
+    s.on("message", (m, r) => {
+      if (s !== udp || r.address !== addr || m.length > 65000) return;
+      // Learn the login port from the server's ENTER_GAME reply on the contact port (magic, 0x00, SUCCESS, port).
+      if (r.port === contactPort && m.length >= 8 && m.readUInt16BE(2) === 0xf4ed && m[4] === 0x00 && m[5] === 0x00) {
+        const lp = m.readUInt16BE(6); if (lp >= 1024) ports.add(lp);
+      }
+      ports.add(r.port);
+      if (ws.bufferedAmount > 512 * 1024) { dropped++; return; }   // slow consumer: drop, it's UDP anyway
+      const out = Buffer.allocUnsafe(m.length + 2); out.writeUInt16BE(r.port, 0); m.copy(out, 2);
+      down += m.length; ws.send(out, { binary: true });
+    });
+    s.bind(0, () => { try { ws.send(JSON.stringify({ op: "hello", host, ip: addr, port: contactPort, local: s.address().port })); } catch {} });
+  };
+  open();
+  log(`[${id}] open ${ip} -> ${host} (${addr}):${contactPort}`);
+  ws.on("message", (data, isBinary) => {
+    last = Date.now();
+    if (!isBinary) {
+      let msg; try { msg = JSON.parse(String(data)); } catch { return; }
+      if (msg.op === "rebind") { open(); ports.clear(); ports.add(contactPort); }
+      else if (msg.op === "ping") ws.send(JSON.stringify({ op: "pong", t: msg.t }));
+      return;
+    }
+    if (data.length < 3 || data.length > MAX_DGRAM + 2) return;
+    const port = data.readUInt16BE(0);
+    if (!ports.has(port)) { dropped++; return; }
+    if (!pps(1) || !bps(data.length - 2)) { dropped++; return; }
+    up += data.length - 2;
+    udp.send(data.subarray(2), port, addr);
+  });
+  const idle = setInterval(() => { if (Date.now() - last > IDLE_MS) ws.close(4408, "idle"); }, 5000);
+  ws.on("close", () => {
+    clearInterval(idle); try { udp.close(); } catch {}
+    sessions.delete(ws); const n = (perIp.get(ip) || 1) - 1; n ? perIp.set(ip, n) : perIp.delete(ip);
+    log(`[${id}] close up=${up}B down=${down}B dropped=${dropped}`);
+  });
+}
+
+server.listen(PORT, env.HOST || "0.0.0.0", () => log(`native-web gateway on :${PORT}, static ${STATIC}`));

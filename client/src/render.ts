@@ -1,0 +1,358 @@
+// Canvas2D HiDPI renderer for the Classic 4.5.5 world. Draws at display refresh rate; server frames arrive at
+// the server's FPS (often 12–30 Hz), so the camera and other ships are extrapolated by their per-frame velocity
+// (self: PKT_SELF vx/vy, others: delta to the previous frame matched by id), capped at ~1 frame.
+import { GameMap } from "./net/map";
+import type { ClassicClient, Frame, ShipObj, Self } from "./net/classic";
+import { SETUP, BLOCK_SZ as B, RES, DEBRIS_TYPES, MAX_STATION_FUEL } from "./net/proto";
+
+export const COLORS = {
+  bg: "#02040a", wall: "#4e7cff", wallFill: "rgba(78,124,255,0.12)", accent: "#22d3ee", text: "#d6ecff", dim: "#7088a6",
+  fuel: "#ffb02e", red: "#ff4d5e", white: "#ffffff", panel: "rgba(4,10,20,0.62)", panelLine: "rgba(34,211,238,0.22)",
+};
+const TEAM = ["#c7d2e0", "#22d3ee", "#ff5c7a", "#7cff6b", "#ffd23f", "#c084fc", "#ff9f43", "#6b8cff", "#f472b6", "#a3e635"];
+const SPARK = ["#ff6b3d", "#ffa53d", "#ffe066", "#ff3d6e", "#ffffff", "#ffd0a0", "#ff9a5c", "#ffcc00"];
+const FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+const ITEM_LETTERS = "FTBERCMSWAGNHDPOLXIJKY";   // rough mnemonic per item index (fuel, tank, ecm, …)
+
+export interface Hud {
+  fps: number; serverFps: number; ping: number; kbps: number; server: string; thrusting: boolean;
+  messages: { text: string; t: number }[]; talk: string | null; hint: string | null;
+}
+
+type Pt = [number, number];
+const DEFAULT_PTS: Pt[] = [[15, 0], [-9, 8], [-9, -8]];
+
+export class Renderer {
+  ctx: CanvasRenderingContext2D;
+  map: GameMap | null = null;
+  private radar: HTMLCanvasElement | null = null;
+  private shapes = new Map<number, Pt[]>();
+  private shapeSrc = new Map<number, string>();
+  private fuelAt = new Map<number, number>(); private cannonAt = new Map<number, number>();
+  private targetAt = new Map<number, number>(); private baseAt = new Map<number, number>();
+  cssW = 0; cssH = 0; dpr = 1; scale = 1; viewW = 1024; viewH = 768;
+  camX = 0; camY = 0;
+  private lastSelf: Self | null = null;
+  private flash = 0;
+
+  constructor(public canvas: HTMLCanvasElement) {
+    this.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true })!;
+  }
+
+  /** Fit canvas to the window; choose the server view (<=1024 px world) that covers the screen. */
+  resize(): { viewW: number; viewH: number } {
+    const dpr = Math.min(window.devicePixelRatio || 1, 3), w = window.innerWidth, h = window.innerHeight;
+    this.cssW = w; this.cssH = h; this.dpr = dpr;
+    this.canvas.width = Math.round(w * dpr); this.canvas.height = Math.round(h * dpr);
+    this.canvas.style.width = w + "px"; this.canvas.style.height = h + "px";
+    const k = Math.max(1, w / 1024, h / 1024);       // classic view is at most 1024x1024 world pixels
+    this.scale = k; this.viewW = Math.ceil(w / k); this.viewH = Math.ceil(h / k);
+    return { viewW: this.viewW, viewH: this.viewH };
+  }
+
+  setMap(m: GameMap) {
+    this.map = m; this.fuelAt.clear(); this.cannonAt.clear(); this.targetAt.clear(); this.baseAt.clear();
+    m.fuels.forEach((f, i) => this.fuelAt.set(f.pos, i)); m.cannons.forEach((c, i) => this.cannonAt.set(c.pos, i));
+    m.targets.forEach((t, i) => this.targetAt.set(t.pos, i)); m.bases.forEach((b, i) => this.baseAt.set(b.pos, i));
+    // Pre-render the radar walls once (idea borrowed from xpilot.io's build_radar_walls).
+    const RW = 220, RH = Math.max(40, Math.min(220, Math.round(RW * m.Y / m.X)));
+    const rw = Math.round(RH * m.X / m.Y) > RW ? RW : Math.round(RH * m.X / m.Y);
+    const c = document.createElement("canvas"); c.width = rw * 2; c.height = RH * 2;
+    const g = c.getContext("2d")!; g.fillStyle = "rgba(2,6,14,0.82)"; g.fillRect(0, 0, c.width, c.height);
+    const sx = c.width / m.X, sy = c.height / m.Y;
+    for (let x = 0; x < m.X; x++) for (let y = 0; y < m.Y; y++) {
+      const t = m.data[x * m.Y + y];
+      if (t === SETUP.FILLED || t === SETUP.FILLED_NO_DRAW || (t >= SETUP.REC_RU && t <= SETUP.REC_LD)) g.fillStyle = "#3653b8";
+      else if (t === SETUP.FUEL) g.fillStyle = "#b3781c";
+      else if (t >= SETUP.DECOR_FILLED && t <= SETUP.DECOR_DOT_LD) g.fillStyle = "#1b2a55";
+      else continue;
+      g.fillRect(Math.floor(x * sx), Math.floor(c.height - (y + 1) * sy), Math.ceil(sx), Math.ceil(sy));
+    }
+    this.radar = c;
+  }
+
+  private shipPts(id: number, client: ClassicClient): Pt[] {
+    const p = client.players.get(id); const src = p?.shape || "";
+    if (this.shapeSrc.get(id) !== src) {
+      this.shapeSrc.set(id, src);
+      const m = /\(SH:([^)]*)\)/.exec(src); let pts: Pt[] = DEFAULT_PTS;
+      if (m) { const v = m[1].trim().split(/\s+/).map(s => s.split(",").map(Number) as Pt).filter(q => q.length === 2 && q.every(Number.isFinite));
+        if (v.length >= 3) pts = v; }
+      this.shapes.set(id, pts);
+    }
+    return this.shapes.get(id) || DEFAULT_PTS;
+  }
+
+  draw(client: ClassicClient | null, f: Frame | null, prev: Frame | null, now: number, hud: Hud) {
+    const g = this.ctx, k = this.scale, W = this.cssW, H = this.cssH, m = this.map;
+    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    g.fillStyle = COLORS.bg; g.fillRect(0, 0, W, H);
+    if (!client) { this.idle(now); return; }
+    if (!m || !f) { this.drawHud(client, f, hud); return; }
+    const fps = client.setup?.fps || 14, frameMs = 1000 / fps;
+    const a = Math.max(0, Math.min(1.25, (now - f.recvAt) / frameMs));
+    const s = f.self || this.lastSelf; if (f.self) this.lastSelf = f.self;
+    if (s) { this.camX = s.x + s.vx * a; this.camY = s.y + s.vy * a; }
+    const MW = m.setup.width, MH = m.setup.height, wrap = m.wrap;
+    const cx = W / 2, cy = H / 2, camX = this.camX, camY = this.camY;
+    const wdx = (d: number) => wrap ? d - MW * Math.round(d / MW) : d;
+    const wdy = (d: number) => wrap ? d - MH * Math.round(d / MH) : d;
+    const X = (wx: number) => cx + wdx(wx - camX) * k, Y = (wy: number) => cy - wdy(wy - camY) * k;
+
+    // ---- walls + map objects (only blocks on screen) ----
+    const bx0 = Math.floor((camX - cx / k) / B) - 1, bx1 = Math.ceil((camX + cx / k) / B) + 1;
+    const by0 = Math.floor((camY - cy / k) / B) - 1, by1 = Math.ceil((camY + cy / k) / B) + 1;
+    const lw = Math.max(1, Math.min(2.2, 1.25 * k));
+    const fill = new Path2D(), line = new Path2D(), dots = new Path2D();
+    const objs: [number, number, number, number, number][] = [];   // type, screen x (left), y (top), mx, my
+    const L = (x1: number, y1: number, x2: number, y2: number) => { line.moveTo(x1, y1); line.lineTo(x2, y2); };
+    const s35 = B * k;
+    for (let bx = bx0; bx <= bx1; bx++) for (let by = by0; by <= by1; by++) {
+      let mx = bx, my = by;
+      if (mx < 0 || mx >= m.X || my < 0 || my >= m.Y) { if (!wrap) continue; mx = ((mx % m.X) + m.X) % m.X; my = ((my % m.Y) + m.Y) % m.Y; }
+      const i = mx * m.Y + my, t = m.data[i]; if (!t) continue;
+      const x0 = cx + (bx * B - camX) * k, y1 = cy - (by * B - camY) * k, x1 = x0 + s35, y0 = y1 - s35;   // y0 = top
+      const e = m.edges[i];
+      switch (t) {
+        case SETUP.FILLED: case SETUP.FILLED_NO_DRAW: case SETUP.FUEL:
+          fill.rect(x0, y0, s35, s35);
+          if (e & 8) L(x0, y0, x0, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); if (e & 4) L(x0, y1, x1, y1);
+          if (t === SETUP.FUEL) objs.push([t, x0, y0, mx, my]);
+          break;
+        case SETUP.REC_LU: fill.moveTo(x0, y1); fill.lineTo(x0, y0); fill.lineTo(x1, y0); fill.closePath(); L(x0, y1, x1, y0); if (e & 8) L(x0, y0, x0, y1); if (e & 1) L(x0, y0, x1, y0); break;
+        case SETUP.REC_RU: fill.moveTo(x0, y0); fill.lineTo(x1, y0); fill.lineTo(x1, y1); fill.closePath(); L(x0, y0, x1, y1); if (e & 2) L(x1, y0, x1, y1); if (e & 1) L(x0, y0, x1, y0); break;
+        case SETUP.REC_LD: fill.moveTo(x0, y0); fill.lineTo(x0, y1); fill.lineTo(x1, y1); fill.closePath(); L(x0, y0, x1, y1); if (e & 8) L(x0, y0, x0, y1); if (e & 4) L(x0, y1, x1, y1); break;
+        case SETUP.REC_RD: fill.moveTo(x1, y0); fill.lineTo(x1, y1); fill.lineTo(x0, y1); fill.closePath(); L(x0, y1, x1, y0); if (e & 2) L(x1, y0, x1, y1); if (e & 4) L(x0, y1, x1, y1); break;
+        case SETUP.SPACE_DOT: dots.rect(x0 + s35 / 2 - 0.75, y0 + s35 / 2 - 0.75, 1.5, 1.5); break;
+        default: objs.push([t, x0, y0, mx, my]);
+      }
+    }
+    g.fillStyle = COLORS.wallFill; g.fill(fill);
+    g.lineCap = "round"; g.lineJoin = "round"; g.lineWidth = lw; g.strokeStyle = COLORS.wall;
+    g.shadowColor = "rgba(78,124,255,0.55)"; g.shadowBlur = 6 * k; g.stroke(line); g.shadowBlur = 0;
+    g.fillStyle = "rgba(160,180,255,0.35)"; g.fill(dots);
+    for (const [t, x0, y0, mx, my] of objs) this.drawBlockObject(client, t, x0, y0, s35, mx * m.Y + my, now);
+
+    // ---- debris / sparks and shots (area-encoded, relative to the frame's view origin) ----
+    const fs = f.self || s;
+    if (fs) {
+      const vw = fs.viewW || this.viewW, vh = fs.viewH || this.viewH;
+      const ox = fs.x - Math.floor(vw / 2), oy = fs.y - Math.floor(vh / 2);
+      const xa = (vw + 255) >> 8, ya = (vh + 255) >> 8, areas = xa * ya;
+      const at = (type: number, px: number, py: number): Pt => { const area = type % areas; return [ox + (area % xa) * 256 + px, oy + (Math.floor(area / xa) % ya) * 256 + py]; };
+      for (const d of f.debris) {
+        g.fillStyle = SPARK[Math.floor(d.type / areas) % SPARK.length];
+        const r = Math.max(1.2, 1.4 * k);
+        for (let j = 0; j < d.pts.length; j += 2) { const [wx, wy] = at(d.type, d.pts[j], d.pts[j + 1]); g.fillRect(X(wx) - r / 2, Y(wy) - r / 2, r, r); }
+      }
+      for (const sh of f.fastshots) {
+        const team = sh.type >= DEBRIS_TYPES, t = team ? sh.type - DEBRIS_TYPES : sh.type, col = Math.floor(t / areas);
+        g.fillStyle = team ? TEAM[(col % 9) + 1] : col === 2 ? "#8fb0ff" : COLORS.white;
+        const r = Math.max(2, 2.4 * k);
+        for (let j = 0; j < sh.pts.length; j += 2) { const [wx, wy] = at(t, sh.pts[j], sh.pts[j + 1]); g.fillRect(X(wx) - r / 2, Y(wy) - r / 2, r, r); }
+      }
+    }
+
+    // ---- other dynamic objects ----
+    g.lineWidth = lw;
+    for (const b of f.balls) { g.strokeStyle = "#ffd23f"; g.beginPath(); g.arc(X(b.x), Y(b.y), 10 * k, 0, 7); g.stroke(); }
+    for (const c of f.connector) { g.strokeStyle = c[4] ? "#7cff6b" : "#ffd23f"; g.beginPath(); g.moveTo(X(c[0]), Y(c[1])); g.lineTo(X(c[2]), Y(c[3])); g.stroke(); }
+    for (const r of f.refuel) { g.strokeStyle = COLORS.fuel; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(X(r[0]), Y(r[1])); g.lineTo(X(r[2]), Y(r[3])); g.stroke(); g.setLineDash([]); }
+    for (const t of f.trans) { g.strokeStyle = "#c084fc"; g.beginPath(); g.moveTo(X(t[0]), Y(t[1])); g.lineTo(X(t[2]), Y(t[3])); g.stroke(); }
+    for (const mi of f.mines) { g.strokeStyle = mi.team ? "#22d3ee" : "#ff9f43"; g.beginPath(); g.arc(X(mi.x), Y(mi.y), 4 * k, 0, 7); g.stroke(); }
+    for (const it of f.items) { const x = X(it.x), y = Y(it.y), z = 8 * k; g.strokeStyle = "#7cff6b"; g.strokeRect(x - z, y - z, 2 * z, 2 * z);
+      g.fillStyle = "#7cff6b"; g.font = `bold ${Math.round(10 * k)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(ITEM_LETTERS[it.type] || "?", x, y + 0.5); }
+    for (const ms of f.missiles) { const ang = ms.dir * 2 * Math.PI / RES; g.strokeStyle = "#ffe066"; g.beginPath(); g.moveTo(X(ms.x), Y(ms.y));
+      g.lineTo(X(ms.x - Math.cos(ang) * ms.len), Y(ms.y - Math.sin(ang) * ms.len)); g.stroke(); }
+    for (const la of f.lasers) { const ang = la.dir * 2 * Math.PI / RES; g.strokeStyle = COLORS.red; g.lineWidth = lw * 1.5; g.beginPath(); g.moveTo(X(la.x), Y(la.y));
+      g.lineTo(X(la.x + Math.cos(ang) * la.len), Y(la.y + Math.sin(ang) * la.len)); g.stroke(); g.lineWidth = lw; }
+    for (const e of f.ecm) { g.strokeStyle = "rgba(192,132,252,0.7)"; g.beginPath(); g.arc(X(e.x), Y(e.y), e.size * k, 0, 7); g.stroke(); }
+    for (const w of f.wormholes) { g.strokeStyle = "#c084fc"; for (let r = 4; r <= 16; r += 6) { g.beginPath(); g.arc(X(w.x), Y(w.y), r * k, 0, 7); g.stroke(); } }
+    for (const w of f.wreckage) { const ang = w.rot * 2 * Math.PI / RES, z = (4 + w.size * 2) * k; g.strokeStyle = "#a0a8b8"; g.beginPath();
+      for (let j = 0; j < 4; j++) { const q = ang + j * 1.9; const px = X(w.x) + Math.cos(q) * z, py = Y(w.y) - Math.sin(q) * z * 0.6; j ? g.lineTo(px, py) : g.moveTo(px, py); } g.stroke(); }
+    for (const as of f.asteroids) { const z = (10 + as.size * 8) * k, ang = as.rot * 2 * Math.PI / RES; g.strokeStyle = "#c7b299"; g.beginPath();
+      for (let j = 0; j <= 9; j++) { const q = ang + j * 2 * Math.PI / 9, rr = z * (0.8 + 0.2 * Math.sin(j * 7.3)); const px = X(as.x) + Math.cos(q) * rr, py = Y(as.y) - Math.sin(q) * rr; j ? g.lineTo(px, py) : g.moveTo(px, py); } g.stroke(); }
+    for (const p of f.paused) { const x = X(p.x), y = Y(p.y), z = 12 * k; g.strokeStyle = COLORS.dim; g.strokeRect(x - z, y - z, 2 * z, 2 * z);
+      g.fillStyle = COLORS.dim; g.font = `bold ${Math.round(12 * k)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("P", x, y); }
+
+    // ---- ships ----
+    const prevShips = new Map<number, ShipObj>(); if (prev) for (const p of prev.ships) prevShips.set(p.id, p);
+    for (const sh of f.ships) {
+      let x = sh.x, y = sh.y;
+      const isSelf = sh.id === client.selfId;
+      if (isSelf && f.self) { x = camX; y = camY; }
+      else { const p = prevShips.get(sh.id); if (p && prev) { const dx = wdx(sh.x - p.x), dy = wdy(sh.y - p.y), n = Math.max(1, f.loops - prev.loops);
+        if (Math.abs(dx) < 200 && Math.abs(dy) < 200) { x += (dx / n) * a; y += (dy / n) * a; } } }
+      this.drawShip(client, sh, X(x), Y(y), isSelf, isSelf && hud.thrusting, now);
+    }
+
+    // ---- lock indicator (server sends lockId/lockDir/lockDist in PKT_SELF) ----
+    if (f.self && f.self.lockId >= 0) {
+      const p = client.players.get(f.self.lockId), ang = f.self.lockDir * 2 * Math.PI / RES, r = Math.min(W, H) * 0.18;
+      const px = cx + Math.cos(ang) * r, py = cy - Math.sin(ang) * r;
+      g.strokeStyle = COLORS.accent; g.fillStyle = COLORS.accent; g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(px + Math.cos(ang) * 9, py - Math.sin(ang) * 9); g.lineTo(px + Math.cos(ang + 2.5) * 7, py - Math.sin(ang + 2.5) * 7);
+      g.lineTo(px + Math.cos(ang - 2.5) * 7, py - Math.sin(ang - 2.5) * 7); g.closePath(); g.fill();
+      g.font = `11px ${FONT}`; g.textAlign = "center"; g.textBaseline = "top"; g.fillText(`${p ? p.name : "#" + f.self.lockId}${f.self.lockDist > 0 ? " " + f.self.lockDist : ""}`, px, py + 10);
+    }
+
+    if (f.damaged > 0) this.flash = 1;
+    if (this.flash > 0.02) { g.fillStyle = `rgba(255,60,80,${0.18 * this.flash})`; g.fillRect(0, 0, W, H); this.flash *= 0.9; }
+    this.drawHud(client, f, hud);
+  }
+
+  /** Backdrop while not connected: slow-drifting dot grid in wall blue. */
+  private idle(now: number) {
+    const g = this.ctx, W = this.cssW, H = this.cssH, off = (now / 60) % 35;
+    g.fillStyle = "rgba(78,124,255,0.22)";
+    for (let x = -off; x < W; x += 35) for (let y = -off * 0.6; y < H; y += 35) g.fillRect(x, y, 1.5, 1.5);
+  }
+
+  private drawBlockObject(client: ClassicClient, t: number, x0: number, y0: number, z: number, pos: number, now: number) {
+    const g = this.ctx, m = this.map!, k = this.scale, cxb = x0 + z / 2, cyb = y0 + z / 2;
+    g.lineWidth = Math.max(1, 1.25 * k);
+    if (t === SETUP.FUEL) {
+      const fi = this.fuelAt.get(pos); const fuel = fi !== undefined ? m.fuels[fi].fuel : MAX_STATION_FUEL;
+      const h = (z - 4) * Math.max(0, Math.min(1, fuel / MAX_STATION_FUEL));
+      g.fillStyle = "rgba(255,176,46,0.22)"; g.fillRect(x0 + 2, y0 + 2, z - 4, z - 4);
+      g.fillStyle = "rgba(255,176,46,0.85)"; g.fillRect(x0 + 2, y0 + z - 2 - h, z - 4, h);
+      g.fillStyle = "#1a0f00"; g.font = `bold ${Math.round(z * 0.55)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("F", cxb, cyb + 1);
+    } else if (t >= SETUP.CANNON_UP && t <= SETUP.CANNON_LEFT) {
+      const ci = this.cannonAt.get(pos); if (ci !== undefined && m.cannons[ci].deadTime > 0) return;
+      g.strokeStyle = COLORS.white; g.beginPath();
+      if (t === SETUP.CANNON_UP) { g.moveTo(x0, y0 + z); g.lineTo(cxb, y0 + z * 0.62); g.lineTo(x0 + z, y0 + z); }
+      else if (t === SETUP.CANNON_DOWN) { g.moveTo(x0, y0); g.lineTo(cxb, y0 + z * 0.38); g.lineTo(x0 + z, y0); }
+      else if (t === SETUP.CANNON_RIGHT) { g.moveTo(x0, y0); g.lineTo(x0 + z * 0.38, cyb); g.lineTo(x0, y0 + z); }
+      else { g.moveTo(x0 + z, y0); g.lineTo(x0 + z * 0.62, cyb); g.lineTo(x0 + z, y0 + z); }
+      g.stroke();
+    } else if (t >= SETUP.BASE_UP && t <= 69) {
+      const bi = this.baseAt.get(pos); const b = bi !== undefined ? m.bases[bi] : null; const col = TEAM[b ? b.team % 10 : 0];
+      g.strokeStyle = col; g.beginPath();
+      const d = Math.floor((t - 30) / 10);   // 0 up, 1 right, 2 down, 3 left: ship faces that way, pad is opposite
+      if (d === 0) { g.moveTo(x0, y0 + z); g.lineTo(x0 + z, y0 + z); } else if (d === 2) { g.moveTo(x0, y0); g.lineTo(x0 + z, y0); }
+      else if (d === 1) { g.moveTo(x0, y0); g.lineTo(x0, y0 + z); } else { g.moveTo(x0 + z, y0); g.lineTo(x0 + z, y0 + z); }
+      g.stroke();
+      const p = b && b.id >= 0 ? client.players.get(b.id) : null;
+      g.fillStyle = p ? col : "rgba(150,170,200,0.45)"; g.font = `${Math.round(9 * k)}px ${FONT}`; g.textAlign = "center";
+      g.textBaseline = d === 2 ? "bottom" : "top"; g.fillText(p ? p.name : b && m.setup.mode & 256 ? String(b.team) : "", cxb, d === 2 ? y0 - 2 : y0 + z + 2);
+    } else if (t >= SETUP.TARGET && t < SETUP.TARGET + 10) {
+      const ti = this.targetAt.get(pos); if (ti !== undefined && m.targets[ti].deadTime > 0) return;
+      g.strokeStyle = TEAM[t - SETUP.TARGET]; g.strokeRect(x0 + 3, y0 + 3, z - 6, z - 6);
+      g.beginPath(); g.moveTo(x0 + 3, y0 + 3); g.lineTo(x0 + z - 3, y0 + z - 3); g.moveTo(x0 + z - 3, y0 + 3); g.lineTo(x0 + 3, y0 + z - 3); g.stroke();
+    } else if (t >= SETUP.TREASURE && t < SETUP.TREASURE + 10) {
+      g.strokeStyle = TEAM[t - SETUP.TREASURE]; g.beginPath(); g.arc(cxb, y0 + z, z / 2, Math.PI, 0); g.stroke();
+    } else if (t === SETUP.CHECK) {
+      g.strokeStyle = "#ffd23f"; g.beginPath(); g.moveTo(cxb, y0 + 3); g.lineTo(x0 + z - 3, cyb); g.lineTo(cxb, y0 + z - 3); g.lineTo(x0 + 3, cyb); g.closePath(); g.stroke();
+    } else if (t >= SETUP.WORM_NORMAL && t <= SETUP.WORM_OUT) {
+      const ph = now / 400; g.strokeStyle = "#c084fc";
+      for (let r = 0.15; r < 0.5; r += 0.12) { g.beginPath(); g.arc(cxb, cyb, z * r, ph + r * 8, ph + r * 8 + 4.2); g.stroke(); }
+    } else if ((t >= SETUP.ACWISE_GRAV && t <= SETUP.NEG_GRAV) || (t >= SETUP.UP_GRAV && t <= SETUP.LEFT_GRAV)) {
+      g.strokeStyle = "rgba(255,120,160,0.75)"; g.beginPath(); g.arc(cxb, cyb, z * 0.32, 0, 7); g.stroke();
+      g.fillStyle = "rgba(255,120,160,0.9)"; g.font = `bold ${Math.round(z * 0.4)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillText(({ 8: "↺", 9: "↻", 10: "+", 11: "−", 121: "↑", 122: "↓", 123: "→", 124: "←" } as Record<number, string>)[t] || "g", cxb, cyb + 1);
+    } else if (t >= SETUP.DECOR_FILLED && t <= SETUP.DECOR_DOT_LD) {
+      g.fillStyle = "rgba(78,124,255,0.16)"; g.fillRect(x0, y0, z, z);
+    } else if (t === SETUP.ITEM_CONCENTRATOR || t === SETUP.ASTEROID_CONCENTRATOR) {
+      g.strokeStyle = "rgba(124,255,107,0.5)"; g.beginPath(); g.arc(cxb, cyb, z * 0.2 + Math.sin(now / 300) * 2, 0, 7); g.stroke();
+    }
+  }
+
+  private drawShip(client: ClassicClient, sh: ShipObj, x: number, y: number, isSelf: boolean, thrust: boolean, now: number) {
+    const g = this.ctx, k = this.scale, pts = this.shipPts(sh.id, client), p = client.players.get(sh.id);
+    const ang = sh.dir * 2 * Math.PI / RES, c = Math.cos(ang), s = Math.sin(ang);
+    const team = p && client.setup && client.setup.mode & 256 ? TEAM[p.team % 10] : null;
+    const col = sh.phased ? "rgba(255,255,255,0.35)" : sh.cloak ? "rgba(255,255,255,0.25)" : isSelf ? "#ffffff" : team || "#e8eef6";
+    if (thrust) {   // cosmetic engine flame for our own ship (server sends the real exhaust sparks)
+      const fl = (7 + Math.random() * 7) * k, ex = x - c * 9 * k, ey = y + s * 9 * k;
+      g.fillStyle = "rgba(255,170,60,0.85)"; g.beginPath();
+      g.moveTo(ex - s * 4 * k, ey - c * 4 * k); g.lineTo(ex - c * fl, ey + s * fl); g.lineTo(ex + s * 4 * k, ey + c * 4 * k); g.closePath(); g.fill();
+    }
+    g.beginPath();
+    for (let i = 0; i < pts.length; i++) { const [px, py] = pts[i]; const wx = (px * c - py * s) * k, wy = (px * s + py * c) * k; i ? g.lineTo(x + wx, y - wy) : g.moveTo(x + wx, y - wy); }
+    g.closePath(); g.strokeStyle = col; g.lineWidth = Math.max(1.2, 1.4 * k);
+    if (isSelf) { g.shadowColor = "rgba(34,211,238,0.8)"; g.shadowBlur = 8 * k; }
+    g.stroke(); g.shadowBlur = 0;
+    if (sh.shield || sh.eshield) { g.strokeStyle = sh.eshield ? "rgba(255,210,63,0.9)" : "rgba(120,170,255,0.9)"; g.lineWidth = 1.5;
+      g.beginPath(); g.arc(x, y, 23 * k, 0, 7); g.stroke(); }
+    if (sh.deflector) { g.strokeStyle = "rgba(124,255,107,0.6)"; g.beginPath(); g.arc(x, y, 27 * k, now / 200, now / 200 + 4); g.stroke(); }
+    if (p && !isSelf && !sh.cloak) { g.fillStyle = team || COLORS.dim; g.font = `${Math.round(10 * Math.min(k, 1.4))}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "top"; g.fillText(p.name, x, y + 20 * k); }
+  }
+
+  private panel(x: number, y: number, w: number, h: number) {
+    const g = this.ctx; g.fillStyle = COLORS.panel; g.strokeStyle = COLORS.panelLine; g.lineWidth = 1;
+    g.beginPath(); g.roundRect(x + 0.5, y + 0.5, w, h, 6); g.fill(); g.stroke();
+  }
+
+  private drawHud(client: ClassicClient, f: Frame | null, hud: Hud) {
+    const g = this.ctx, W = this.cssW, H = this.cssH, m = this.map;
+    g.textAlign = "left"; g.textBaseline = "alphabetic";
+    // status (top-left, under the top bar)
+    this.panel(12, 52, 300, 44);
+    g.font = `600 12px ${FONT}`; g.fillStyle = COLORS.accent;
+    g.fillText(m ? `${m.setup.name}`.slice(0, 34) : "XPilot", 22, 70);
+    g.font = `11px ${FONT}`; g.fillStyle = COLORS.dim;
+    g.fillText(`${hud.fps.toFixed(0)} fps · ${hud.serverFps.toFixed(0)} Hz · ${hud.ping ? hud.ping.toFixed(0) + " ms" : "– ms"} · ${hud.kbps.toFixed(1)} KB/s`, 22, 87);
+
+    // radar (top-right)
+    let ry = 52;
+    if (m && this.radar) {
+      const rw = this.radar.width / 2, rh = this.radar.height / 2, rx = W - rw - 12;
+      g.drawImage(this.radar, rx, ry, rw, rh); g.strokeStyle = COLORS.panelLine; g.strokeRect(rx + 0.5, ry + 0.5, rw, rh);
+      if (f) for (const d of f.radar) { const friend = d.size & 0x80, z = Math.max(2, (d.size & 7) + 1);
+        g.fillStyle = friend ? "#6b8cff" : "#ffffff"; g.fillRect(rx + d.x * rw - z / 2, ry + rh - d.y * rh - z / 2, z, z); }
+      const MW = m.setup.width, MH = m.setup.height, sx = ((this.camX % MW) + MW) % MW, sy = ((this.camY % MH) + MH) % MH;
+      g.fillStyle = COLORS.accent; g.fillRect(rx + (sx / MW) * rw - 2, ry + rh - (sy / MH) * rh - 2, 4, 4);
+      // view rectangle
+      g.strokeStyle = "rgba(34,211,238,0.35)"; g.strokeRect(rx + ((sx - this.viewW / 2) / MW) * rw, ry + rh - ((sy + this.viewH / 2) / MH) * rh, (this.viewW / MW) * rw, (this.viewH / MH) * rh);
+      ry += rh + 10;
+    }
+    // scoreboard
+    const players = [...client.players.values()].sort((a, b) => b.score - a.score);
+    if (players.length) {
+      const rows = Math.min(players.length, 14), w = 220, x = W - w - 12;
+      this.panel(x, ry, w, 24 + rows * 16);
+      g.font = `600 11px ${FONT}`; g.fillStyle = COLORS.accent; g.fillText("PILOTS", x + 10, ry + 16);
+      g.textAlign = "right"; g.fillText("SCORE", x + w - 10, ry + 16); g.textAlign = "left";
+      g.font = `12px ${FONT}`;
+      players.slice(0, rows).forEach((p, i) => {
+        const y = ry + 34 + i * 16, me = p.id === client.selfId;
+        g.fillStyle = me ? "#ffffff" : client.setup && client.setup.mode & 256 ? TEAM[p.team % 10] : COLORS.text;
+        const tag = p.char === "R" ? "🤖" : p.char === "P" ? "‖" : p.char === "W" ? "·" : "";
+        g.fillText(`${me ? "▸" : " "} ${p.name}`.slice(0, 18) + (tag ? " " + tag : ""), x + 8, y);
+        g.textAlign = "right"; g.fillText(p.score.toFixed(p.score % 1 ? 1 : 0), x + w - 10, y); g.textAlign = "left";
+      });
+    }
+    // fuel + ship status (bottom centre)
+    const s = f?.self;
+    if (s) {
+      const w = Math.min(360, W - 40), x = (W - w) / 2, y = H - 58;
+      this.panel(x, y, w, 44);
+      const frac = s.fuelMax > 0 ? Math.max(0, Math.min(1, s.fuelSum / s.fuelMax)) : 0;
+      g.fillStyle = "rgba(255,176,46,0.18)"; g.fillRect(x + 12, y + 12, w - 24, 8);
+      g.fillStyle = frac < 0.2 ? COLORS.red : COLORS.fuel; g.fillRect(x + 12, y + 12, (w - 24) * frac, 8);
+      g.font = `11px ${FONT}`; g.fillStyle = COLORS.text;
+      g.fillText(`FUEL ${s.fuelSum}/${s.fuelMax}`, x + 12, y + 35);
+      g.textAlign = "right"; g.fillStyle = COLORS.dim;
+      const sp = Math.hypot(s.vx, s.vy);
+      g.fillText(`SPD ${sp.toFixed(0)} · PWR ${s.power} · TRN ${s.turnspeed}`, x + w - 12, y + 35); g.textAlign = "left";
+      if (f.shieldTime) { g.fillStyle = "rgba(120,170,255,0.9)"; g.fillRect(x + 12, y + 22, (w - 24) * f.shieldTime[0] / Math.max(1, f.shieldTime[1]), 2); }
+    }
+    // centre notices
+    g.textAlign = "center"; g.textBaseline = "middle";
+    if (f && (f.destruct > 0 || f.shutdown)) {
+      g.font = `600 18px ${FONT}`; g.fillStyle = COLORS.red;
+      g.fillText(f.destruct > 0 ? `SELF DESTRUCT IN ${f.destruct}` : `SERVER SHUTDOWN IN ${f.shutdown!.count}`, W / 2, H * 0.3);
+    }
+    if (hud.hint) { g.font = `13px ${FONT}`; const tw = g.measureText(hud.hint).width; this.panel(W / 2 - tw / 2 - 12, 104, tw + 24, 26); g.fillStyle = "rgba(214,236,255,0.85)"; g.fillText(hud.hint, W / 2, 118); }
+    // messages (bottom-left)
+    g.textAlign = "left"; g.textBaseline = "alphabetic"; g.font = `12px ${FONT}`;
+    const nowMs = performance.now(); const msgs = hud.messages.filter(mm => nowMs - mm.t < 30000).slice(-7);
+    msgs.forEach((mm, i) => {
+      const age = (nowMs - mm.t) / 30000, y = H - 20 - (msgs.length - 1 - i) * 17 - (hud.talk !== null ? 26 : 0);
+      g.fillStyle = `rgba(214,236,255,${Math.max(0.15, 1 - age * age)})`;
+      const isTalk = /\[[^\]]+\]$/.test(mm.text); if (isTalk) g.fillStyle = `rgba(124,255,107,${Math.max(0.2, 1 - age * age)})`;
+      g.fillText(mm.text.slice(0, 110), 16, y);
+    });
+    if (hud.talk !== null) { this.panel(12, H - 38, Math.min(620, W - 24), 26); g.fillStyle = COLORS.accent; g.fillText("say › " + hud.talk + (Math.floor(nowMs / 500) % 2 ? "▏" : ""), 22, H - 20); }
+  }
+}

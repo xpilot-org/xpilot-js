@@ -1,0 +1,25 @@
+# play.xpilot.org/native/ — runs next to the xpilot-play stack on the droplet and joins its Docker network,
+# so xpilot-play's Caddy can route /native/* and /native-ws to it (see deploy/Caddyfile.snippet).
+#   cd /opt/xpilot/webapp/deploy && docker compose up -d --build
+name: xpilot-webapp
+services:
+  native-gw:
+    build: { context: .. }
+    image: xpilot-webapp:${TAG:-latest}
+    restart: unless-stopped
+    environment:
+      PORT: "8095"
+      ALLOWED_ORIGINS: https://play.xpilot.org,https://www.xpilot.org
+      TRUST_PROXY: 172.31.0.10                  # xpilot-play's Caddy; X-Forwarded-For is believed from it only
+      META: ${META:-meta.xpilot.org:4401}
+      STATIC_HOSTS: ${STATIC_HOSTS:-game1.xpilot.org}
+      DNS_OVERRIDE: ${DNS_OVERRIDE:-}           # e.g. meta.xpilot.org=<droplet IP> to avoid hairpinning
+      REFRESH_SECS: "60"
+      MAX_PER_IP: "4"
+      MAX_SESSIONS: "200"
+    networks:
+      front: { ipv4_address: 172.31.0.20, aliases: [native-gw] }
+    mem_limit: 96m
+    cpus: 0.5
+networks:
+  front: { external: true, name: xpilot-play_front }

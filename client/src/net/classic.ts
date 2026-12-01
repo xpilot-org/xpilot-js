@@ -1,0 +1,438 @@
+// XPilot Classic 4.5.5 client protocol engine (port of client/netclient.c + client/textinterface.c join flow).
+// Transport-agnostic: give it a function that sends a UDP payload to (serverHost, port) and feed it
+// every datagram the server sends back (with its source port). Works in browsers (via the WS gateway)
+// and in Node (direct dgram), which is how the protocol tests run.
+import { Reader, Writer, Incomplete } from "./buf";
+import { PKT, MAGIC, magicVersion, CONTACT_pack, ENTER_QUEUE_pack, ENTER_GAME_pack, CONTACT_STATUS, KEYBOARD_SIZE,
+  DEBRIS_TYPES, DEFAULT_SHIP, MIN_VIEW_SIZE, MAX_VIEW_SIZE } from "./proto";
+import { GameMap, Setup, uncompressMap } from "./map";
+
+export interface Self {
+  x: number; y: number; vx: number; vy: number; heading: number; power: number; turnspeed: number; turnresistance: number;
+  lockId: number; lockDist: number; lockDir: number; nextCheckPoint: number; currentTank: number; fuelSum: number; fuelMax: number;
+  viewW: number; viewH: number; debrisColors: number; stat: number; autopilot: number;
+}
+export interface ShipObj { x: number; y: number; id: number; dir: number; shield: boolean; cloak: boolean; eshield: boolean; phased: boolean; deflector: boolean }
+export interface Frame {
+  loops: number; recvAt: number;
+  self: Self | null;
+  ships: ShipObj[];
+  fastshots: { type: number; pts: Uint8Array }[];
+  debris: { type: number; pts: Uint8Array }[];
+  radar: { x: number; y: number; size: number }[];   // x, y normalised 0..1 (world space, y up)
+  refuel: number[][]; connector: number[][]; lasers: { color: number; x: number; y: number; len: number; dir: number }[];
+  missiles: { x: number; y: number; len: number; dir: number }[]; balls: { x: number; y: number; id: number }[];
+  mines: { x: number; y: number; team: number; id: number }[]; items: { x: number; y: number; type: number }[];
+  ecm: { x: number; y: number; size: number }[]; trans: number[][]; paused: { x: number; y: number; count: number }[];
+  wreckage: { x: number; y: number; type: number; size: number; rot: number }[];
+  asteroids: { x: number; y: number; type: number; size: number; rot: number }[]; wormholes: { x: number; y: number }[];
+  damaged: number; destruct: number; shutdown: { count: number; delay: number } | null;
+  thrustTime: number[] | null; shieldTime: number[] | null; phasingTime: number[] | null; roundDelay: number[] | null;
+  timeLeft: number; eyes: number; modifiers: string;
+}
+export interface Player { id: number; team: number; char: string; name: string; real: string; host: string; shape: string;
+  score: number; life: number; alliance: string; }
+
+export interface ClassicOptions {
+  nick: string; real?: string; host?: string; display?: string; team?: number; contactPort?: number;
+  view?: { w: number; h: number }; fps?: number;
+  /** ms to wait for the verify reply before resending / re-joining; how many re-joins to try. */
+  verifyTimeoutMs?: number; maxRejoins?: number;
+}
+export type Send = (port: number, data: Uint8Array) => void;
+
+const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+const emptyFrame = (loops: number): Frame => ({ loops, recvAt: now(), self: null, ships: [], fastshots: [], debris: [], radar: [],
+  refuel: [], connector: [], lasers: [], missiles: [], balls: [], mines: [], items: [], ecm: [], trans: [], paused: [], wreckage: [],
+  asteroids: [], wormholes: [], damaged: 0, destruct: 0, shutdown: null, thrustTime: null, shieldTime: null, phasingTime: null,
+  roundDelay: null, timeLeft: -1, eyes: -1, modifiers: "" });
+
+type Phase = "contact" | "queue" | "verify" | "setup" | "play" | "playing" | "closed";
+
+export class ClassicClient {
+  phase: Phase = "contact";
+  version = 0x4501;               // server version from the contact reply magic
+  loginPort = 0; queuePos = -1;
+  map: GameMap | null = null; setup: Setup | null = null;
+  players = new Map<number, Player>(); teamScores = new Map<number, number>();
+  selfId = -1; nick: string; private baseNick: string; rejoins = 0;
+  frame: Frame | null = null;      // frame being received
+  lastFrame: Frame | null = null;  // last complete frame
+  stats = { frames: 0, dropped: 0, bytesIn: 0, bytesOut: 0, pktsIn: 0, pktsOut: 0, lagMs: 0, keyRtt: 0 };
+  // reliable stream
+  private cbuf = new Uint8Array(0); private relOffset = 0;
+  private w = new Writer();
+  private lastLoops = 0;
+  // keyboard
+  keyv = new Uint8Array(KEYBOARD_SIZE);
+  private keyChange = 0; private keyAck = 0; private keyUpdateLoops = 0; private keySentAt = new Map<number, number>();
+  private lastSendAt = 0;
+  // talk
+  private talkPending = 0; private talkSeq = 0; private talkStr = ""; private talkLast = -99;
+  private timer: ReturnType<typeof setInterval> | null = null; private tries = 0; private lastTry = 0;
+  private opts: Required<ClassicOptions>;
+  viewW = 1024; viewH = 768;
+
+  onStatus: (s: string) => void = () => {};
+  onFrame: (f: Frame) => void = () => {};
+  onMessage: (m: string) => void = () => {};
+  onPlayers: () => void = () => {};
+  onMap: (m: GameMap) => void = () => {};
+  onClose: (reason: string) => void = () => {};
+
+  /** Optional: ask the transport for a new local UDP socket (new NAT flows) before a re-join. */
+  rebind: (() => void) | null = null;
+
+  constructor(private send: Send, opts: ClassicOptions) {
+    this.opts = { real: "web", host: "xpilot.org", display: "web:0", team: -1, contactPort: 15345, view: { w: 1024, h: 768 }, fps: 0, verifyTimeoutMs: 900, maxRejoins: 12, ...opts } as Required<ClassicOptions>;
+    this.nick = this.baseNick = this.opts.nick.slice(0, 15);
+    this.setView(this.opts.view.w, this.opts.view.h, false);
+  }
+
+  start() {
+    this.phase = "contact"; this.tries = 0;
+    this.status(`contacting server…`);
+    this.sendContact();
+    this.timer = setInterval(() => this.tick(), 250);
+  }
+  close(reason = "client quit") {
+    if (this.phase === "closed") return;
+    if (this.loginPort) { const q = new Uint8Array([PKT.QUIT]); this.out(q); this.out(q); }
+    this.finish(reason);
+  }
+  private finish(reason: string) {
+    this.phase = "closed"; if (this.timer) clearInterval(this.timer); this.timer = null; this.onClose(reason);
+  }
+  private status(s: string) { this.onStatus(s); }
+  private out(d: Uint8Array) { this.stats.bytesOut += d.length; this.stats.pktsOut++; this.lastSendAt = now(); this.send(this.loginPort, d); }
+
+  // ---- contact port (UDP 15345): CONTACT_pack, then ENTER_QUEUE_pack -> ENTER_GAME_pack(login port) ----
+  private contactHeader(w: Writer, magic = MAGIC) { return w.l(magic).s(this.opts.real).h(0); }
+  private sendContact() { const w = new Writer(); this.contactHeader(w).c(CONTACT_pack); this.send(this.opts.contactPort, w.take()); }
+  private sendEnter() {
+    const w = new Writer();
+    const type = this.version < 0x3430 ? ENTER_GAME_pack : ENTER_QUEUE_pack;
+    this.contactHeader(w).c(type).s(this.nick).s(this.opts.display).s(this.opts.host).l(this.opts.team < 0 ? 0xffff : this.opts.team);
+    this.send(this.opts.contactPort, w.take());
+  }
+
+  private tick() {
+    const t = now();
+    if (this.phase === "contact" || this.phase === "queue") {
+      const every = this.phase === "queue" && this.queuePos > 0 ? 10000 : 1000;
+      if (t - this.lastTry > every) {
+        if (++this.tries > 15 && this.phase === "contact") return this.finish("no answer from server");
+        this.lastTry = t; this.phase === "contact" ? this.sendContact() : this.sendEnter();
+      }
+    } else if (this.phase === "verify") {
+      // No verify reply. Either it was lost (resend), or our NAT gave the login-port flow a different public
+      // IP than the contact flow (seen on multi-egress cloud NATs): the server then answers an address that
+      // never reaches us. Re-join under a fresh nick suffix so a new flow is tried (stale slot expires in 15 s).
+      if (t - this.lastTry > this.opts.verifyTimeoutMs) {
+        if (this.rejoins < this.opts.maxRejoins && this.tries >= 1) {
+          this.rejoins++; this.loginPort = 0; this.queuePos = -1; this.tries = 0; this.lastTry = t;
+          this.nick = this.baseNick.slice(0, 13) + (this.rejoins + 1);
+          this.status(`no verify reply; retrying with a fresh socket as ${this.nick} (${this.rejoins}/${this.opts.maxRejoins})…`);
+          if (this.rebind) { this.rebind(); this.phase = "contact"; this.sendContact(); }
+          else { this.phase = "queue"; this.sendEnter(); }
+          return;
+        }
+        if (++this.tries > 6) return this.finish("server did not verify us"); this.lastTry = t; this.sendVerify();
+      }
+    } else if (this.phase === "play") {
+      if (t - this.lastTry > 1500) { if (++this.tries > 10) return this.finish("server did not start play"); this.lastTry = t; this.sendPlay(); }
+    } else if (this.phase === "playing") {
+      // keep-alive / resend unacked keyboard (server drops idle clients; netclient.c resends every frame)
+      if (this.keyAck < this.keyChange && t - this.lastSendAt > 120) this.sendKeyboard();
+      else if (t - this.lastSendAt > 1000) this.sendKeyboard();
+      else if (this.talkPending && t - this.lastSendAt > 200) this.flush();
+    }
+  }
+
+  /** Feed one datagram from the server (srcPort = the UDP source port). */
+  input(srcPort: number, data: Uint8Array) {
+    this.stats.bytesIn += data.length; this.stats.pktsIn++;
+    if (srcPort === this.opts.contactPort && (this.phase === "contact" || this.phase === "queue" || !this.loginPort)) return this.contactReply(data);
+    if (srcPort !== this.loginPort || this.phase === "closed") return;
+    try { this.gamePacket(data); }
+    catch (e) { if (!(e instanceof Incomplete)) { console.error(e); this.finish("protocol error: " + (e as Error).message); } }
+  }
+
+  private contactReply(data: Uint8Array) {
+    const r = new Reader(data);
+    if (r.left < 6) return;
+    const magic = r.u32(); if ((magic & 0xffff) !== (MAGIC & 0xffff)) return;
+    const replyTo = r.u8(), status = r.u8();
+    if (replyTo === CONTACT_pack) {
+      if (this.phase !== "contact") return;
+      if (status !== 0) return this.finish(`server refused contact: ${CONTACT_STATUS[status] || status}`);
+      this.version = magicVersion(magic);
+      this.phase = "queue"; this.tries = 0; this.lastTry = now();
+      this.status(`server version ${this.version.toString(16)}; joining as ${this.nick}…`);
+      this.sendEnter();
+    } else if (replyTo === ENTER_QUEUE_pack || replyTo === ENTER_GAME_pack) {
+      if (status === 0x08 && this.phase === "queue" && this.tries < 5) {   // name in use: add a digit and retry
+        this.nick = this.nick.replace(/\d*$/, "").slice(0, 13) + (this.tries + 2); this.tries++; this.sendEnter(); return;
+      }
+      if (status !== 0) return this.finish(`server refused join: ${CONTACT_STATUS[status] || status}`);
+      const v = r.left >= 2 ? r.u16() : 0;
+      if (replyTo === ENTER_QUEUE_pack) {
+        if (this.queuePos !== v) this.status(v > 0 ? `queued at position ${v}…` : "entering game…");
+        this.queuePos = v; return;
+      }
+      if (this.phase !== "queue" || !v) return;
+      this.loginPort = v; this.phase = "verify"; this.tries = 0; this.lastTry = now();
+      this.status(`login port ${v}; verifying…`);
+      this.sendVerify();
+    }
+  }
+
+  private sendVerify() { this.w.c(PKT.VERIFY).s(this.opts.real).s(this.nick).s(this.opts.display); this.flush(); }
+  private sendPlay() {
+    const w = this.w;
+    if (this.tries < 5) { w.c(PKT.SHAPE).S(DEFAULT_SHIP); if (this.version > 0x3200) w.S(""); }
+    w.c(PKT.PLAY);
+    // Client_power(): power/turnspeed/turnresistance (+alt bank) * 256, display, modifier banks
+    for (const [t, v] of [[PKT.POWER, 45], [PKT.POWER_S, 35], [PKT.TURNSPEED, 35], [PKT.TURNSPEED_S, 25],
+      [PKT.TURNRESISTANCE, 0.12], [PKT.TURNRESISTANCE_S, 0.12]] as const) w.c(t).h(Math.trunc(v * 256));
+    this.writeDisplay();
+    for (let b = 0; b < 4; b++) w.c(PKT.MODIFIERBANK).c(b).s("");
+    if (this.version >= 0x3250) w.c(PKT.REQUEST_AUDIO).c(0);
+    if (this.version >= 0x3280) w.c(PKT.ASYNC_FPS).c(this.opts.fps || this.setup?.fps || 20);
+    this.flush();
+  }
+  private writeDisplay() { this.w.c(PKT.DISPLAY).h(this.viewW).h(this.viewH).c(4).c(64); }
+  /** Ask the server for a new view size (pixels of world shown; the server clamps to 384..1024). */
+  setView(w: number, h: number, send = true) {
+    const cw = Math.max(MIN_VIEW_SIZE, Math.min(MAX_VIEW_SIZE, Math.round(w))), ch = Math.max(MIN_VIEW_SIZE, Math.min(MAX_VIEW_SIZE, Math.round(h)));
+    if (cw === this.viewW && ch === this.viewH) return;
+    this.viewW = cw; this.viewH = ch;
+    if (send && this.phase === "playing") { this.writeDisplay(); this.flush(); }
+  }
+  private flush() {
+    if (this.talkPending && this.lastLoops - this.talkLast >= 2) { this.w.c(PKT.TALK).l(this.talkPending).s(this.talkStr); this.talkLast = this.lastLoops; }
+    if (this.w.length) this.out(this.w.take());
+  }
+
+  // ---- keyboard / talk ----
+  setKey(bit: number, down: boolean) {
+    const i = bit >> 3, m = 1 << (bit & 7), old = this.keyv[i];
+    this.keyv[i] = down ? old | m : old & ~m;
+    if (this.keyv[i] !== old) { this.keyChange++; if (this.phase === "playing") this.sendKeyboard(); }
+  }
+  clearKeys() { if (this.keyv.some(b => b)) { this.keyv.fill(0); this.keyChange++; if (this.phase === "playing") this.sendKeyboard(); } }
+  private sendKeyboard() {
+    const size = this.version < 0x3800 ? KEYBOARD_SIZE - 1 : KEYBOARD_SIZE;
+    this.w.c(PKT.KEYBOARD).l(this.keyChange).raw(this.keyv.subarray(0, size));   // at most ONE per datagram ("no macros")
+    if (!this.keySentAt.has(this.keyChange)) this.keySentAt.set(this.keyChange, now());
+    this.keyUpdateLoops = this.lastLoops;
+    this.flush();
+  }
+  talk(msg: string) { this.talkStr = msg.slice(0, 79); this.talkPending = ++this.talkSeq; this.talkLast = this.lastLoops - 2; this.flush(); }
+
+  // ---- game port ----
+  private gamePacket(data: Uint8Array) {
+    const r = new Reader(data);
+    let dropRest = false;
+    while (r.left > 0 && !dropRest) {
+      const type = data[r.p];
+      const start = r.p;
+      try {
+        dropRest = !this.receive(type, r);
+      } catch (e) {
+        if (e instanceof Incomplete) { r.p = start; break; }
+        throw e;
+      }
+    }
+    this.processReliable();
+    if (this.phase === "playing") {
+      if (this.keyAck < this.keyChange && this.keyUpdateLoops < this.lastLoops) this.sendKeyboard();
+      else this.flush();
+    } else this.flush();
+  }
+
+  /** returns false to drop the rest of the datagram (unknown packet / stale frame) */
+  private receive(type: number, r: Reader): boolean {
+    const f = this.frame;
+    const F = () => this.frame ?? (this.frame = emptyFrame(this.lastLoops));
+    if (type >= PKT.DEBRIS) { r.u8(); const n = r.u8(); F().debris.push({ type: type - PKT.DEBRIS, pts: r.bytes(n * 2).slice() }); return true; }
+    switch (type) {
+      case PKT.RELIABLE: {
+        r.u8(); const len = r.i16(), rel = r.i32(), relLoops = r.i32();
+        if (len <= 0) throw new Error("bad reliable length " + len);
+        const payload = r.bytes(Math.min(len, r.left));
+        if (payload.length < len) throw new Error("truncated reliable data");
+        if (rel <= this.relOffset && rel + len > this.relOffset) {
+          const fresh = payload.subarray(this.relOffset - rel);
+          const nb = new Uint8Array(this.cbuf.length + fresh.length); nb.set(this.cbuf); nb.set(fresh, this.cbuf.length);
+          this.cbuf = nb; this.relOffset += fresh.length;
+        }
+        this.w.c(PKT.ACK).l(this.relOffset).l(relLoops);
+        return true;
+      }
+      case PKT.START: {
+        r.u8(); const loops = r.i32(), keyAck = r.i32();
+        if (loops <= this.lastLoops) { this.stats.dropped++; return false; }
+        this.lastLoops = loops;
+        if (keyAck > this.keyAck && keyAck <= this.keyChange) {
+          this.keyAck = keyAck;
+          const t0 = this.keySentAt.get(keyAck); if (t0 !== undefined) this.stats.keyRtt = now() - t0;
+          for (const k of this.keySentAt.keys()) if (k <= keyAck) this.keySentAt.delete(k);
+        }
+        this.frame = emptyFrame(loops);
+        return true;
+      }
+      case PKT.END: {
+        r.u8(); r.i32();
+        if (f) { f.recvAt = now(); this.lastFrame = f; this.stats.frames++; this.frame = null; if (this.map) this.onFrame(f); }
+        return true;
+      }
+      case PKT.SELF: {
+        r.u8();
+        const s: Self = { x: r.i16(), y: r.i16(), vx: r.i16(), vy: r.i16(), heading: r.u8(), power: r.u8(), turnspeed: r.u8(),
+          turnresistance: r.u8() / 255, lockId: r.i16(), lockDist: r.i16(), lockDir: r.u8(), nextCheckPoint: r.u8(),
+          currentTank: 0, fuelSum: 0, fuelMax: 0, viewW: 0, viewH: 0, debrisColors: 0, stat: 0, autopilot: 0 };
+        if (this.version < 0x4203) r.bytes(14);
+        s.currentTank = r.u8(); s.fuelSum = r.i16(); s.fuelMax = r.i16(); s.viewW = r.i16(); s.viewH = r.i16();
+        s.debrisColors = r.u8(); s.stat = r.u8(); s.autopilot = r.u8();
+        if (this.version < 0x4203) { if (this.version >= 0x3720) { r.bytes(4); if (this.version >= 0x4100) { r.u8(); if (this.version >= 0x4201) r.u8(); } } else if (this.version >= 0x3200) r.u8(); }
+        F().self = s; return true;
+      }
+      case PKT.SELF_ITEMS: { r.u8(); let mask = r.u32(); for (let i = 0; mask; i++) if (mask & (1 << i)) { mask &= ~(1 << i); if (r.left) r.u8(); } return true; }
+      case PKT.SHIP: { r.u8(); const x = r.i16(), y = r.i16(), id = r.i16(), dir = r.u8(), fl = r.u8();
+        F().ships.push({ x, y, id, dir, shield: !!(fl & 1), cloak: !!(fl & 2), eshield: !!(fl & 4), phased: !!(fl & 8), deflector: !!(fl & 16) }); return true; }
+      case PKT.FASTSHOT: { r.u8(); const t = r.u8(), n = r.u8(); F().fastshots.push({ type: t, pts: r.bytes(n * 2).slice() }); return true; }
+      case PKT.RADAR: { r.u8(); const x = r.i16(), y = r.i16(), size = r.u8(); const s = this.setup;
+        if (s) F().radar.push({ x: x / s.width, y: y / s.height, size }); return true; }
+      case PKT.FASTRADAR: {
+        r.u8(); const n = r.u8(); const b = r.bytes(n * 3); const s = this.setup; if (!s) return true;
+        const rh = Math.max(1, Math.floor((256 * s.y) / s.x));
+        for (let i = 0; i < n; i++) { const x = b[i * 3], c = b[i * 3 + 2], y = b[i * 3 + 1] | ((c & 0xc0) << 2);
+          let size = c & 7; if (c & 0x20) size |= 0x80; F().radar.push({ x: x / 256, y: y / rh, size }); }
+        return true;
+      }
+      case PKT.DAMAGED: r.u8(); F().damaged = r.u8(); return true;
+      case PKT.REFUEL: r.u8(); F().refuel.push([r.i16(), r.i16(), r.i16(), r.i16()]); return true;
+      case PKT.CONNECTOR: r.u8(); F().connector.push([r.i16(), r.i16(), r.i16(), r.i16(), r.u8()]); return true;
+      case PKT.LASER: { r.u8(); const color = r.u8(); F().lasers.push({ color, x: r.i16(), y: r.i16(), len: r.i16(), dir: r.u8() }); return true; }
+      case PKT.MISSILE: { r.u8(); const x = r.i16(), y = r.i16(), len = r.u8(), dir = r.u8(); F().missiles.push({ x, y, len, dir }); return true; }
+      case PKT.BALL: r.u8(); F().balls.push({ x: r.i16(), y: r.i16(), id: r.i16() }); return true;
+      case PKT.MINE: { r.u8(); const x = r.i16(), y = r.i16(), team = r.u8(), id = r.i16(); F().mines.push({ x, y, team, id }); return true; }
+      case PKT.ITEM: r.u8(); F().items.push({ x: r.i16(), y: r.i16(), type: r.u8() }); return true;
+      case PKT.ECM: r.u8(); F().ecm.push({ x: r.i16(), y: r.i16(), size: r.i16() }); return true;
+      case PKT.TRANS: r.u8(); F().trans.push([r.i16(), r.i16(), r.i16(), r.i16()]); return true;
+      case PKT.PAUSED: r.u8(); F().paused.push({ x: r.i16(), y: r.i16(), count: r.i16() }); return true;
+      case PKT.WRECKAGE: { r.u8(); const x = r.i16(), y = r.i16(); let t = r.u8(); const size = r.u8(), rot = r.u8(); if (this.version < 0x4202) t &= 0x7f;
+        F().wreckage.push({ x, y, type: t, size, rot }); return true; }
+      case PKT.ASTEROID: { r.u8(); const x = r.i16(), y = r.i16(), ts = r.u8(), rot = r.u8(); F().asteroids.push({ x, y, type: ts >> 4, size: ts & 15, rot }); return true; }
+      case PKT.WORMHOLE: r.u8(); F().wormholes.push({ x: r.i16(), y: r.i16() }); return true;
+      case PKT.DESTRUCT: r.u8(); F().destruct = r.i16(); return true;
+      case PKT.SHUTDOWN: { r.u8(); const count = r.i16(), delay = r.i16(); F().shutdown = { count, delay }; return true; }
+      case PKT.THRUSTTIME: r.u8(); F().thrustTime = [r.i16(), r.i16()]; return true;
+      case PKT.SHIELDTIME: r.u8(); F().shieldTime = [r.i16(), r.i16()]; return true;
+      case PKT.PHASINGTIME: r.u8(); F().phasingTime = [r.i16(), r.i16()]; return true;
+      case PKT.ROUNDDELAY: r.u8(); F().roundDelay = [r.i16(), r.i16()]; return true;
+      case PKT.TIME_LEFT: r.u8(); F().timeLeft = r.i32(); return true;
+      case PKT.EYES: r.u8(); F().eyes = r.i16(); return true;
+      case PKT.MODIFIERS: r.u8(); F().modifiers = r.str(); return true;
+      case PKT.LOSEITEM: r.u8(); r.u8(); return true;
+      case PKT.AUDIO: r.u8(); r.u8(); r.u8(); return true;
+      case PKT.TARGET: { r.u8(); const num = r.u16(), dead = r.u16(), dmg = r.u16(); const t = this.map?.targets[num];
+        if (t) { t.deadTime = dead; t.damage = dmg; } if (this.w.length < 500) this.w.c(PKT.ACK_TARGET).l(this.lastLoops).h(num); return true; }
+      case PKT.FUEL: { r.u8(); const num = r.u16(), fuel = r.u16(); const fs = this.map?.fuels[num];
+        if (fs) fs.fuel = fuel << 8; if (this.w.length < 500) this.w.c(PKT.ACK_FUEL).l(this.lastLoops).h(num); return true; }
+      case PKT.CANNON: { r.u8(); const num = r.u16(), dead = r.u16(); const c = this.map?.cannons[num];
+        if (c) c.deadTime = dead; if (this.w.length < 500) this.w.c(PKT.ACK_CANNON).l(this.lastLoops).h(num); return true; }
+      case PKT.QUIT: { r.u8(); let reason = "server closed connection"; try { reason = r.str(); } catch {} this.finish(reason); return false; }
+      default:
+        this.stats.dropped++; return false;   // unknown packet: drop rest of datagram, like Net_packet()
+    }
+  }
+
+  // ---- reliable stream (cbuf) ----
+  private processReliable() {
+    let r = new Reader(this.cbuf);
+    for (;;) {
+      if (r.left <= 0) break;
+      const start = r.p;
+      try {
+        if (!this.reliable(r)) { r.p = start; break; }
+      } catch (e) { if (e instanceof Incomplete) { r.p = start; break; } throw e; }
+    }
+    if (r.p > 0) this.cbuf = this.cbuf.slice(r.p);
+  }
+
+  private setupHdr: Setup | null = null;
+
+  private reliable(r: Reader): boolean {
+    if (this.phase === "verify") {
+      if (r.u8() !== PKT.REPLY) throw new Error("expected verify reply");
+      const replyTo = r.u8(), result = r.u8();
+      if (replyTo !== PKT.VERIFY || result !== PKT.SUCCESS) { this.finish(`verification failed (${result})`); return false; }
+      if (r.u8() !== PKT.MAGIC) throw new Error("expected magic");
+      r.u32();
+      this.phase = "setup"; this.status("receiving map…");
+      return true;
+    }
+    if (this.phase === "setup") {
+      if (!this.setupHdr) {
+        const s: Setup = { mapDataLen: r.i32(), mode: r.i32(), lives: r.i16(), x: r.i16(), y: r.i16(), fps: r.i16(), mapOrder: r.i16(),
+          name: r.str(), author: r.str(), width: 0, height: 0 };
+        if (s.mapDataLen <= 0 || s.x <= 0 || s.y <= 0 || s.mapDataLen > s.x * s.y) throw new Error("bad map specs");
+        s.width = s.x * 35; s.height = s.y * 35; this.setupHdr = s;
+        this.status(`receiving map "${s.name}" (${s.x}×${s.y}, ${s.mapDataLen} bytes)…`);
+        return true;   // commit the header; the map bytes may arrive in later reliable chunks
+      }
+      const s = this.setupHdr;
+      if (r.left < s.mapDataLen) throw new Incomplete();
+      const raw = r.bytes(s.mapDataLen);
+      const data = s.mapOrder === 3 ? raw.slice() : uncompressMap(raw, s.mapDataLen, s.x * s.y);
+      if (s.mapOrder !== 1 && s.mapOrder !== 3) throw new Error("unknown map order " + s.mapOrder);
+      this.setup = s; this.map = new GameMap(s, data); this.onMap(this.map);
+      this.phase = "play"; this.tries = 0; this.lastTry = now(); this.status("starting play…");
+      this.sendPlay();
+      return true;
+    }
+    const type = r.p < r.end ? r.b[r.p] : -1;
+    switch (type) {
+      case PKT.REPLY: {
+        r.u8(); const replyTo = r.u8(), result = r.u8();
+        if (replyTo === PKT.PLAY && this.phase === "play") {
+          if (result !== PKT.SUCCESS) { this.finish(`start play not allowed (${result})`); return false; }
+          this.phase = "playing"; this.status("playing"); this.sendKeyboard();
+        }
+        return true;
+      }
+      case PKT.MOTD: { r.u8(); r.i32(); const len = r.i16(); r.i32(); r.bytes(len); return true; }
+      case PKT.MESSAGE: r.u8(); this.onMessage(r.str(256)); return true;
+      case PKT.TEAM_SCORE: { r.u8(); const team = r.i16(), sc = r.i32(); this.teamScores.set(team, sc / 100); this.onPlayers(); return true; }
+      case PKT.PLAYER: {
+        r.u8(); const id = r.i16(), team = r.u8(), ch = r.u8(); const name = r.str(), real = r.str(), host = r.str(); let shape = r.str(256);
+        if (this.version > 0x3200) shape += r.str(256);
+        const old = this.players.get(id);
+        this.players.set(id, { id, team, char: String.fromCharCode(ch), name, real, host, shape, score: old?.score ?? 0, life: old?.life ?? 0, alliance: " " });
+        if (name === this.nick) this.selfId = id;
+        this.onPlayers(); return true;
+      }
+      case PKT.SCORE: {
+        r.u8(); const id = r.i16(); let score: number, life: number, ch: number, al = 32;
+        if (this.version < 0x4500) { score = r.i16(); life = r.i16(); ch = r.u8(); } else { score = r.i32() / 100; life = r.i16(); ch = r.u8(); al = r.u8(); }
+        const p = this.players.get(id); if (p) { p.score = score; p.life = life; p.char = String.fromCharCode(ch); p.alliance = String.fromCharCode(al); }
+        this.onPlayers(); return true;
+      }
+      case PKT.TIMING: r.u8(); r.i16(); r.u16(); return true;
+      case PKT.LEAVE: { r.u8(); const id = r.i16(); this.players.delete(id); this.onPlayers(); return true; }
+      case PKT.WAR: r.u8(); r.i16(); r.i16(); return true;
+      case PKT.SEEK: r.u8(); r.i16(); r.i16(); r.i16(); return true;
+      case PKT.BASE: { r.u8(); const id = r.i16(), num = r.u16(); const m = this.map; if (m && m.bases[num]) { for (const b of m.bases) if (b.id === id) b.id = -1; m.bases[num].id = id; } return true; }
+      case PKT.QUIT: { r.u8(); let reason = "server closed connection"; try { reason = r.str(); } catch {} this.finish(reason); return false; }
+      case PKT.STRING: r.u8(); r.u8(); r.u16(); r.u16(); return true;
+      case PKT.SCORE_OBJECT: { r.u8(); if (this.version < 0x4500) r.i16(); else r.i32(); r.u16(); r.u16(); r.str(); return true; }
+      case PKT.TALK_ACK: { r.u8(); const ack = r.i32(); if (ack >= this.talkPending) this.talkPending = 0; return true; }
+      default:
+        throw new Error(`unknown reliable packet type ${type}`);
+    }
+  }
+  get serverLoops() { return this.lastLoops; }
+  get debrisTypes() { return DEBRIS_TYPES; }
+}

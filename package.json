@@ -1,0 +1,25 @@
+{
+  "name": "xpilot-native-web",
+  "private": true,
+  "type": "module",
+  "description": "Native browser XPilot client (TypeScript + Canvas2D) and WebSocket-to-UDP gateway speaking the real Classic 4.5.5 protocol",
+  "license": "GPL-2.0-only",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "esbuild client/src/main.ts --bundle --minify --format=esm --target=es2022 --sourcemap --outfile=client/public/app.js",
+    "typecheck": "tsc --noEmit -p client",
+    "gateway": "node gateway/server.mjs",
+    "test:unit": "node --test test/",
+    "test:e2e": "node test/e2e.mjs",
+    "test": "esbuild test/unit.ts --bundle --platform=node --format=esm --packages=external --outfile=test/.unit.mjs --log-level=warning && node --test test/.unit.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.6.0"
+  }
+}

@@ -1,0 +1,10 @@
+	# native web client (xpilot-org/xpilot-webapp): static files + WS→UDP gateway
+	@nativebare path /native
+	redir @nativebare /native/ 308
+	handle /native-ws {
+		reverse_proxy native-gw:8095
+	}
+	handle_path /native/* {
+		encode zstd gzip
+		reverse_proxy native-gw:8095
+	}

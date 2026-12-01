@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>XPilot · play in your browser</title>
+<meta name="theme-color" content="#02040a">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<canvas id="c" aria-label="XPilot game view"></canvas>
+<header id="bar">
+  <a class="back" href="https://play.xpilot.org/" title="Back to play.xpilot.org">← play</a>
+  <a class="back" href="https://www.xpilot.org/" title="xpilot.org">xpilot.org</a>
+  <span class="brand">XPILOT<span>native</span></span>
+  <span id="srv"></span>
+  <span class="sp"></span>
+  <button id="help" title="Keys (?)">?</button>
+  <button id="fs" title="Full screen (F11)">⛶</button>
+  <button id="leave" title="Leave the game">Leave</button>
+</header>
+<section id="join" class="modal">
+  <div class="card">
+    <h1>Multiplayer space action <em>since 1991</em></h1>
+    <p class="sub">Native browser client · real XPilot 4.5.5 protocol · live servers from the meta server</p>
+    <label>Pilot name <input id="name" maxlength="15" autocomplete="nickname" spellcheck="false"></label>
+    <div id="servers" class="list"><div class="empty">Loading servers…</div></div>
+    <div class="row"><button id="joinbtn" class="primary">Join game</button><span id="status"></span></div>
+    <p class="keys">Shift thrust · A/S turn · Enter fire · Space shield · F refuel · M talk · F11 full screen</p>
+  </div>
+</section>
+<section id="helpbox" class="modal hidden"><div class="card"><h2>Keys</h2><table id="keys"></table><p class="sub">Classic XPilot bindings, plus arrow keys. Click to close.</p></div></section>
+<script type="module" src="app.js"></script>
+</body>
+</html>
