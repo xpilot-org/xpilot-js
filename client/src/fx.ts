@@ -77,9 +77,10 @@ export class Fx {
       g.setTransform(dpr, 0, 0, dpr, dpr * ox, dpr * oy); g.globalAlpha = alpha; g.fillStyle = p;
       g.fillRect(-ox - tile, -oy - tile, W + 2 * tile, H + 2 * tile);
     };
-    draw(this.nebPat, 0.05, 1024, 0.55);
-    // distant stars: only the far, faint layers still drift slowly (depth); the near field is the world-locked dust below
-    draw(this.pats[0], 0.06, 512, 0.8); draw(this.pats[1], 0.12, 512, 0.55);
+    // three planes: distant stars fixed (too far for parallax), smoky nebulae with gentle parallax in between, and the
+    // world-locked dust in the ships' own plane (1:1) below
+    draw(this.pats[0], 0, 512, 0.8); draw(this.pats[1], 0, 512, 0.55);
+    draw(this.nebPat, 0.25, 1024, 0.6);
     if (this.dustPat) {   // 1:1 with the world (same plane as the ships); the tile is stretched so a whole number spans a wrap map
       const tx = MW ? MW / Math.max(1, Math.round(MW / 512)) : 512, ty = MH ? MH / Math.max(1, Math.round(MH / 512)) : 512;
       // world (wx, wy) → screen (W/2 + (wx − cam)·k, H/2 − (wy − cam)·k); pattern pixel (u, v) = world (u·tx/512, −v·ty/512)
