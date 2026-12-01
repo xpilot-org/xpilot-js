@@ -74,3 +74,7 @@ a.allsrv { color:var(--cyan); text-decoration:none; white-space:nowrap; } a.alls
 .zoom button:hover { color:var(--text); background:rgba(34,211,238,.08); } #zval { min-width:48px; font-variant-numeric:tabular-nums; }
 .tog { background:transparent; border:1px solid var(--line); color:var(--dim); border-radius:8px; padding:3px 10px; font-size:12px; cursor:pointer; height:auto; }
 .tog:hover { color:var(--text); } .tog.on { color:#04121a; background:var(--cyan); border-color:var(--cyan); box-shadow:0 0 10px rgba(34,211,238,.45); }
+#hintq { position:fixed; right:14px; bottom:14px; z-index:3; width:34px; height:34px; border-radius:50%; padding:0; font:600 15px/1 var(--mono);
+  color:var(--cyan); background:rgba(4,10,20,.8); border:1px solid rgba(34,211,238,.45); cursor:pointer; box-shadow:0 2px 12px rgba(0,0,0,.45); }
+#hintq:hover, #hintq.open { background:rgba(34,211,238,.16); } #hintq.hidden { display:none; }
+@media (max-width:900px) { #hintq { bottom:76px; } }

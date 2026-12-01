@@ -42,7 +42,8 @@ export class Renderer {
   private fuelAt = new Map<number, number>(); private cannonAt = new Map<number, number>();
   private targetAt = new Map<number, number>(); private baseAt = new Map<number, number>();
   cssW = 0; cssH = 0; dpr = 1; scale = 1; viewW = 1024; viewH = 768;
-  camX = 0; camY = 0; shipX = 0; shipY = 0; private camInit = false; private svx = 0; private svy = 0; private leadX = 0; private leadY = 0; private selfDir = 0;
+  camX = 0; camY = 0; shipX = 0; shipY = 0; private camInit = false; private svx = 0; private svy = 0; private leadX = 0; private leadY = 0; private selfDir = 0; private tickFrame: Frame | null = null; private tickMs = 0;
+  private anchor: (wx: number, wy: number) => [number, number] = (x, y) => [x, y];
   private lastSelf: Self | null = null;
   private flash = 0;
   wallStyle: WallStyle = "grid";
@@ -166,8 +167,16 @@ export class Renderer {
         const st = m.pstyles[p.style]; if (st.flags & STYLE.INVISIBLE) return;
         const pp = this.polyPaths[i];
         let didFill = false;
-        if (wallPat && !(st.flags & STYLE.FILLED)) { g.fillStyle = wallPat; g.fill(pp.fill, "evenodd"); }
-        if (fillAll && st.flags & (STYLE.FILLED | STYLE.TEXTURED)) {   // no bitmap textures: a textured wall gets its tint
+        if (wallPat) {   // Scenery: rock interior tinted by the map's own polygon colour, rim-lit edges
+          g.fillStyle = wallPat; g.fill(pp.fill, "evenodd");
+          if (st.flags & STYLE.FILLED) { g.globalCompositeOperation = "color"; g.globalAlpha = 0.55; g.fillStyle = hex(st.rgb); g.fill(pp.fill, "evenodd"); g.globalCompositeOperation = "source-over"; g.globalAlpha = 1; }
+          g.save(); g.clip(pp.fill, "evenodd"); g.lineJoin = "round";
+          g.strokeStyle = "rgba(110,150,255,0.10)"; g.lineWidth = 16; g.stroke(pp.fill);
+          g.strokeStyle = "rgba(150,185,255,0.16)"; g.lineWidth = 5; g.stroke(pp.fill);
+          g.restore();
+          didFill = true;
+        }
+        else if (fillAll && st.flags & (STYLE.FILLED | STYLE.TEXTURED)) {   // no bitmap textures: a textured wall gets its tint
           g.globalAlpha = st.flags & STYLE.FILLED ? 1 : 0.55; g.fillStyle = hex(st.rgb); g.fill(pp.fill, "evenodd"); g.globalAlpha = 1; didFill = true;
         }
         for (const e of pp.edges) {
@@ -221,27 +230,33 @@ export class Renderer {
     // per-tick velocity (self: PKT_SELF vx/vy; ships: matched by id; id-less objects: nearest match in the previous
     // frame), at most ~1 tick ahead. When a new frame lands, the camera's remaining error is blended out over ~80 ms
     // instead of snapping.
-    const fps = client.setup?.fps || 14, frameMs = 1000 / Math.max(1, fps);
-    const a = Math.max(0, Math.min(1.15, (now - f.recvAt) / frameMs));
+    // One render timeline for everything: 1-tick buffered interpolation between the previous and the latest server
+    // frame (alpha 0..1, never past the latest frame), so nothing is drawn where the server never put it: no ship
+    // poking into walls before the bounce, and ship, camera, sparks and shots stay in step.
+    // a = alpha - 1 (−1..0): objects matched to the previous frame are drawn at curr + v·a.
+    const nominal = 1000 / Math.max(1, client.setup?.fps || 14);
+    if (this.tickFrame !== f) {
+      if (this.tickFrame && f.recvAt > this.tickFrame.recvAt) { const d = f.recvAt - this.tickFrame.recvAt; this.tickMs += (Math.max(nominal * 0.4, Math.min(nominal * 2.5, d)) - this.tickMs) * 0.1; }
+      this.tickFrame = f;
+    }
+    if (!(this.tickMs > 0) || Math.abs(this.tickMs / nominal - 1) > 1.6) this.tickMs = nominal;
+    const frameMs = this.tickMs, alpha = Math.max(0, Math.min(1, (now - f.recvAt) / frameMs)), a = alpha - 1;
     const s = f.self || this.lastSelf; if (f.self) this.lastSelf = f.self;
     this.roundDelay = f.roundDelay ? f.roundDelay[0] : 0;
     const MW = m.setup.width, MH = m.setup.height, wrap = m.wrap;
     const wrapD = (d: number, M: number) => wrap ? d - M * Math.round(d / M) : d;
     if (s) {
-      // Self ship: one continuous trajectory, advanced every display frame by a smoothed velocity and pulled gently
-      // (τ 110 ms) toward where the server says it is now (latest PKT_SELF extrapolated by its velocity). 14 Hz
-      // velocity steps and uneven packet arrival are spread out instead of showing as jumps.
-      const aT = Math.max(0, Math.min(2, (now - f.recvAt) / frameMs));
-      const tx = s.x + s.vx * aT, ty = s.y + s.vy * aT, vms = 1 / frameMs;
+      // Self ship: interpolated between the previous and the latest PKT_SELF (wrap-aware), then a very light 25 ms
+      // filter that only hides uneven packet arrival. It stays within real server positions (no extrapolation).
+      const ps = prev?.self, vms = 1 / frameMs;
+      let tx = s.x, ty = s.y;
+      if (ps && f.self) { const dx = wrapD(s.x - ps.x, MW), dy = wrapD(s.y - ps.y, MH); if (Math.hypot(dx, dy) < 200) { tx = s.x + dx * a; ty = s.y + dy * a; } }
       const kv = 1 - Math.exp(-dt / 60);
       this.svx += (s.vx * vms - this.svx) * kv; this.svy += (s.vy * vms - this.svy) * kv;
       const ex = wrapD(tx - this.shipX, MW), ey = wrapD(ty - this.shipY, MH);
-      if (!this.camInit || Math.hypot(ex, ey) > 120) {   // spawn / teleport / big correction: cut
+      if (!this.camInit || Math.hypot(ex, ey) > 120) {   // spawn / teleport: cut
         this.shipX = tx; this.shipY = ty; this.svx = s.vx * vms; this.svy = s.vy * vms; this.leadX = this.leadY = 0; this.camInit = true;
-      } else {
-        const kc = 1 - Math.exp(-dt / 110);
-        this.shipX += this.svx * dt + ex * kc; this.shipY += this.svy * dt + ey * kc;
-      }
+      } else { const kc = 1 - Math.exp(-dt / 25); this.shipX += ex * kc; this.shipY += ey * kc; }
       if (wrap) { this.shipX = ((this.shipX % MW) + MW) % MW; this.shipY = ((this.shipY % MH) + MH) % MH; }
       // Camera = that same smoothed ship position + a slowly eased look-ahead, so the ship never jitters against the
       // background; only the lead (τ 350 ms) moves the view relative to the ship.
@@ -280,8 +295,9 @@ export class Renderer {
     // ---- walls + map objects (only blocks on screen) ----
     const bx0 = Math.floor((camX - cx / k) / B) - 1, bx1 = Math.ceil((camX + cx / k) / B) + 1;
     const by0 = Math.floor((camY - cy / k) / B) - 1, by1 = Math.ceil((camY + cy / k) / B) + 1;
-    const grid = this.wallStyle === "grid", filled = this.wallStyle === "filled";
     const wallPat = this.fx.wallFill(cx - camX * k, cy + camY * k, k), sceneryFill = !!wallPat;
+    // Scenery: solid rock with only its outer outline (the classic boxed grid would tile the rock)
+    const grid = this.wallStyle === "grid" && !sceneryFill, filled = this.wallStyle === "filled";
     const fill = new Path2D(), line = new Path2D(), dots = new Path2D();
     const objs: [number, number, number, number, number][] = [];   // type, screen x (left), y (top), mx, my
     const L = (x1: number, y1: number, x2: number, y2: number) => { line.moveTo(x1, y1); line.lineTo(x2, y2); };
@@ -306,16 +322,24 @@ export class Renderer {
         default: objs.push([t, x0, y0, mx, my]);
       }
     }
-    if (filled) { g.fillStyle = COLORS.wallFill; g.fill(fill); } else if (wallPat) { g.fillStyle = wallPat; g.fill(fill); }
+    if (filled) { g.fillStyle = COLORS.wallFill; g.fill(fill); }
+    else if (wallPat) {   // rock, darker deep inside, rim-lit along the faces that meet open space
+      g.fillStyle = wallPat; g.fill(fill);
+      g.save(); g.clip(fill); g.lineJoin = "round";
+      g.strokeStyle = "rgba(110,150,255,0.10)"; g.lineWidth = 16 * k; g.stroke(line);
+      g.strokeStyle = "rgba(150,185,255,0.16)"; g.lineWidth = 5 * k; g.stroke(line);
+      g.restore();
+    }
     // classic: crisp 1-device-pixel-ish blue lines on black (wallColor = colour 2, #4E7CFF); no fill, no glow
     g.lineCap = "square"; g.lineJoin = "miter"; g.strokeStyle = COLORS.wall;
     g.lineWidth = grid ? Math.max(1 / this.dpr, Math.min(1.6, k)) : lw;
-    if (!grid) { g.shadowColor = "rgba(78,124,255,0.55)"; g.shadowBlur = 6 * k; }
+    if (!grid && !sceneryFill) { g.shadowColor = "rgba(78,124,255,0.55)"; g.shadowBlur = 6 * k; }
     g.stroke(line); g.shadowBlur = 0;
     g.fillStyle = "rgba(160,180,255,0.35)"; g.fill(dots);
     for (const [t, x0, y0, mx, my] of objs) this.drawBlockObject(client, t, x0, y0, s35, mx * m.Y + my, now);
     }
 
+    this.anchor = (x, y) => [x, y];
     // ---- debris / sparks and shots (area-encoded, relative to the frame's view origin) ----
     const fs = f.self || s;
     if (fs) {
@@ -333,13 +357,20 @@ export class Renderer {
           for (let j = 0; j < d.pts.length; j += 2) out.push(pox + (area % pxa) * 256 + d.pts[j], poy + (Math.floor(area / pxa) % pya) * 256 + d.pts[j + 1]); }
         return out;
       };
-      const pDeb = prevPts(prev?.debris, prev), pShot = prevPts(prev?.fastshots, prev);
+      const pShot = prevPts(prev?.fastshots, prev);
       const r = Math.max(1, 2 * k);
+      // Sparks/debris carry their emitter's velocity (thrust sparks: ship velocity + ejection, NG Make_thrust_sparks)
+      // and are re-randomised every frame (spark_rand), so frame-to-frame matching is noise. Draw them from the
+      // latest frame shifted by the self ship's offset on the render timeline (render pos − latest PKT_SELF pos),
+      // fully near our ship and fading out by 220 px: the exhaust stays attached to the engine, far-away debris stays put.
+      const offX = wrapD(this.shipX - fs.x, MW), offY = wrapD(this.shipY - fs.y, MH);
+      const anchorW = (wx: number, wy: number) => { const d = Math.hypot(wrapD(wx - fs.x, MW), wrapD(wy - fs.y, MH)); return d < 130 ? 1 : d < 220 ? (220 - d) / 90 : 0; };
+      this.anchor = (wx, wy) => { const w = anchorW(wx, wy); return [wx + offX * w, wy + offY * w]; };
       for (const d of f.debris) {
         g.fillStyle = SPARK[Math.min(SPARK.length - 1, Math.floor(d.type / areas))];
         if (d.pts.length >= 2) { const [wx, wy] = at(d.type, d.pts[0], d.pts[1]); this.fx.light(X(wx), Y(wy), Math.min(90, 18 + d.pts.length) * k, "255,140,40", Math.min(0.5, 0.12 + d.pts.length / 200)); }
-        for (let j = 0; j < d.pts.length; j += 2) { const [wx, wy] = at(d.type, d.pts[j], d.pts[j + 1]); const [vx, vy] = vel(wx, wy, pDeb, 24);
-          g.fillRect(Math.round(X(wx + vx * a) - r / 2), Math.round(Y(wy + vy * a) - r / 2), r, r); }
+        for (let j = 0; j < d.pts.length; j += 2) { const [wx, wy] = this.anchor(...at(d.type, d.pts[j], d.pts[j + 1]));
+          g.fillRect(Math.round(X(wx) - r / 2), Math.round(Y(wy) - r / 2), r, r); }
       }
       for (const sh of f.fastshots) {
         const team = sh.type >= DEBRIS_TYPES, t = team ? sh.type - DEBRIS_TYPES : sh.type, col = Math.floor(t / areas);
@@ -355,15 +386,15 @@ export class Renderer {
     const ex = <T extends { x: number; y: number }>(list: T[], pl: T[] | undefined, maxD: number) => {
       const pp = flat(pl); return list.map(o => { const [vx, vy] = vel(o.x, o.y, pp, maxD); return { o, x: o.x + vx * a, y: o.y + vy * a }; }); };
     for (const { x, y } of ex(f.balls, prev?.balls, 40)) { g.strokeStyle = "#ffffff"; g.lineWidth = Math.max(1, k); g.beginPath(); g.arc(X(x), Y(y), 10 * k, 0, 7); g.stroke(); }   // classic: white BALL_RADIUS circle
-    for (const c of f.connector) { g.strokeStyle = c[4] ? "#7cff6b" : "#ffd23f"; g.beginPath(); g.moveTo(X(c[0]), Y(c[1])); g.lineTo(X(c[2]), Y(c[3])); g.stroke(); }
-    for (const r of f.refuel) { g.strokeStyle = COLORS.fuel; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(X(r[0]), Y(r[1])); g.lineTo(X(r[2]), Y(r[3])); g.stroke(); g.setLineDash([]); }
+    for (const c of f.connector) { const [x0, y0] = this.anchor(c[0], c[1]), [x1, y1] = this.anchor(c[2], c[3]); g.strokeStyle = c[4] ? "#7cff6b" : "#ffd23f"; g.beginPath(); g.moveTo(X(x0), Y(y0)); g.lineTo(X(x1), Y(y1)); g.stroke(); }
+    for (const r of f.refuel) { const [x0, y0] = this.anchor(r[0], r[1]), [x1, y1] = this.anchor(r[2], r[3]); g.strokeStyle = COLORS.fuel; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(X(x0), Y(y0)); g.lineTo(X(x1), Y(y1)); g.stroke(); g.setLineDash([]); }
     for (const t of f.trans) { g.strokeStyle = "#c084fc"; g.beginPath(); g.moveTo(X(t[0]), Y(t[1])); g.lineTo(X(t[2]), Y(t[3])); g.stroke(); }
     for (const { o: mi, x, y } of ex(f.mines, prev?.mines, 30)) { g.strokeStyle = mi.team ? "#22d3ee" : "#ff9f43"; g.beginPath(); g.arc(X(x), Y(y), 4 * k, 0, 7); g.stroke(); }
     for (const { o: it, x: ix, y: iy } of ex(f.items, prev?.items, 30)) { const x = X(ix), y = Y(iy), z = 8 * k; g.strokeStyle = "#7cff6b"; g.strokeRect(x - z, y - z, 2 * z, 2 * z);
       g.fillStyle = "#7cff6b"; g.font = `bold ${Math.round(10 * k)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(ITEM_LETTERS[it.type] || "?", x, y + 0.5); }
     for (const { o: ms, x, y } of ex(f.missiles, prev?.missiles, 60)) { const ang = ms.dir * 2 * Math.PI / RES; g.strokeStyle = "#ffe066"; g.beginPath(); g.moveTo(X(x), Y(y));
       g.lineTo(X(x - Math.cos(ang) * ms.len), Y(y - Math.sin(ang) * ms.len)); g.stroke(); }
-    for (const la of f.lasers) { const ang = la.dir * 2 * Math.PI / RES; g.strokeStyle = COLORS.red; g.lineWidth = lw * 1.5; g.beginPath(); g.moveTo(X(la.x), Y(la.y));
+    for (const la0 of f.lasers) { const [lx0, ly0] = this.anchor(la0.x, la0.y), la = { ...la0, x: lx0, y: ly0 }; const ang = la.dir * 2 * Math.PI / RES; g.strokeStyle = COLORS.red; g.lineWidth = lw * 1.5; g.beginPath(); g.moveTo(X(la.x), Y(la.y));
       g.lineTo(X(la.x + Math.cos(ang) * la.len), Y(la.y + Math.sin(ang) * la.len)); g.stroke(); g.lineWidth = lw;
       this.fx.light(X(la.x + Math.cos(ang) * la.len), Y(la.y + Math.sin(ang) * la.len), 30 * k, "255,40,60", 0.45); }
     for (const e of f.ecm) { g.strokeStyle = "rgba(192,132,252,0.7)"; g.beginPath(); g.arc(X(e.x), Y(e.y), e.size * k, 0, 7); g.stroke(); }

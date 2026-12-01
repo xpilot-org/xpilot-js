@@ -26,7 +26,7 @@ for (const [id, key] of [["neon", "neon"], ["scenery", "scenery"]] as const) {
 let client: ClassicClient | null = null, transport: GatewayTransport | null = null;
 let frame: Frame | null = null, prev: Frame | null = null;
 const hud: Hud = { fps: 0, serverFps: 0, ping: 0, kbps: 0, server: "", thrusting: false, messages: [], talk: null, hint: null };
-let joinedAt = 0;
+let joinedAt = 0, hintShown = false;
 const held = new Set<string>();
 const stats = { rafFrames: 0, errors: 0, serverFrames: 0 };
 const dbg = (window as any).__xp = { phase: "idle", fps: 0, serverFps: 0, ping: 0, frames: 0, self: null as any, map: "", players: 0, status: "", errors: 0, kbps: 0, drawMs: 0 };
@@ -98,12 +98,24 @@ function overlay(mode: "connecting" | "error" | null, msg = "") {
 $("retry").onclick = () => join();
 $("back").onclick = () => { if (underLobby) location.href = LOBBY; else join(); };
 $("leave").onclick = () => { leave(); if (underLobby) location.href = LOBBY; else overlay("error", "Left the game"); };
-$("help").onclick = () => $("helpbox").classList.toggle("hidden");
+$("help").onclick = () => { $("helpbox").classList.toggle("hidden"); syncHint(); };
 $("helpbox").onclick = () => closeOverlays();
 $("keys").innerHTML = HELP.map(([k, v]) => `<tr><td>${keycaps(k)}</td><td>${v}</td></tr>`).join("");
 // bottom-right starter-key card; "More" opens the full list (Esc / click closes it)
 $("hintkeys").innerHTML = STARTER.map(([k, v]) => `<li>${keycaps(k)}<span>${v}</span></li>`).join("");
-$("hintmore").onclick = e => { e.stopPropagation(); $("helpbox").classList.remove("hidden"); ($("hintmore") as HTMLButtonElement).blur(); };
+// Hint states: "starter" card (first time) → "?" collapses it to a round "?" button for good; from then on "?"
+// (button or key) toggles the full key list, and Esc / Close / a click outside closes it again.
+let hintMode: "starter" | "mini" = (() => { try { return localStorage.getItem("xp.hint") === "mini" ? "mini" : "starter"; } catch { return "starter"; } })();
+function collapseHint() { hintMode = "mini"; try { localStorage.setItem("xp.hint", "mini"); } catch {} syncHint(); }
+function toggleKeys() { if (hintMode === "starter") { collapseHint(); return; } $("helpbox").classList.toggle("hidden"); syncHint(); }
+function syncHint() {
+  const playing = client?.phase === "playing";
+  $("keyhint").classList.toggle("hidden", !playing || hintMode !== "starter");
+  $("hintq").classList.toggle("hidden", !playing || hintMode !== "mini");
+  $("hintq").classList.toggle("open", !$("helpbox").classList.contains("hidden"));
+}
+$("hintmore").onclick = e => { e.stopPropagation(); collapseHint(); canvas.focus({ preventScroll: true }); };
+$("hintq").onclick = e => { e.stopPropagation(); $("helpbox").classList.toggle("hidden"); syncHint(); ($("hintq") as HTMLButtonElement).blur(); };
 $("helpbox").querySelector(".card")!.addEventListener("click", e => { if ((e.target as HTMLElement).id !== "keysclose") e.stopPropagation(); });
 $("keysclose").onclick = () => closeOverlays();
 
@@ -121,6 +133,8 @@ $("fs").onclick = toggleFullscreen;
 function closeOverlays(): boolean {
   let closed = false;
   if (!$("helpbox").classList.contains("hidden")) { $("helpbox").classList.add("hidden"); closed = true; }
+  else if (hintMode === "starter" && client?.phase === "playing") { collapseHint(); closed = true; }
+  syncHint();
 
   if (closed) { (document.activeElement as HTMLElement | null)?.blur?.(); canvas.focus({ preventScroll: true }); }
   return closed;
@@ -138,7 +152,7 @@ addEventListener("keydown", e => {
     return;
   }
   if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); hud.talk = ""; return; }
-  if (e.code === "Slash" && e.shiftKey) { $("helpbox").classList.toggle("hidden"); return; }
+  if (e.code === "Slash" && e.shiftKey) { toggleKeys(); return; }
   if (e.key === "+" || e.code === "NumpadAdd") { e.preventDefault(); tune(e.shiftKey && e.code === "NumpadAdd" ? 0 : 4, e.shiftKey && e.code === "NumpadAdd" ? 5 : 0); return; }
   if (e.code === "Minus" || e.code === "NumpadSubtract") { e.preventDefault(); e.shiftKey ? tune(0, -5) : tune(-4, 0); return; }
   if (!e.ctrlKey && !e.metaKey && (e.code === "Digit9" || e.code === "Digit0" || e.code === "Digit8")) {
@@ -208,8 +222,7 @@ function loop(now: number) {
   hud.thrusting = !!client && (client.keyv[30 >> 3] & (1 << (30 & 7))) !== 0 && !!frame?.self && frame.self.fuelSum > 0;
   hud.hint = null;
   const playing = client?.phase === "playing";
-  $("keyhint").classList.toggle("hidden", !playing);
-  $("keyhint").classList.toggle("quiet", playing && now - joinedAt > 14000);
+  if (playing !== hintShown) { hintShown = playing; syncHint(); }
   const t0 = performance.now(); R.draw(client, client ? frame : null, prev, now, hud);
   syncView(now);
   drawMs = drawMs * 0.95 + (performance.now() - t0) * 0.05; dbg.drawMs = drawMs;

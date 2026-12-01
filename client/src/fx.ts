@@ -31,7 +31,7 @@ export class Fx {
     this.stars = [0, 1, 2].map(layer => {
       const S = 512, c = mk(S, S), s = c.getContext("2d")!, n = [140, 60, 22][layer];
       for (let i = 0; i < n; i++) {
-        const x = R() * S, y = R() * S, b = [0.35, 0.55, 0.85][layer] * (0.5 + R() * 0.5), z = [0.8, 1.1, 1.6][layer] * (0.7 + R() * 0.6);
+        const x = R() * S, y = R() * S, b = [0.22, 0.34, 0.55][layer] * (0.5 + R() * 0.5), z = [0.8, 1.1, 1.6][layer] * (0.7 + R() * 0.6);
         const tint = R(); s.fillStyle = tint < 0.15 ? `rgba(255,214,170,${b})` : tint < 0.35 ? `rgba(170,200,255,${b})` : `rgba(235,240,255,${b})`;
         s.beginPath(); s.arc(x, y, z / 2, 0, 7); s.fill();
       }
@@ -44,15 +44,13 @@ export class Fx {
       const [r, gg, b] = hues[(base + (i % 2 ? 1 : 0) + (i > 6 ? 2 : 0)) % hues.length], x = R() * N, y = R() * N, rad = 140 + R() * 260;
       for (const [dx, dy] of [[0, 0], [N, 0], [-N, 0], [0, N], [0, -N]]) {   // wrap so the tile seams vanish
         const gr = s.createRadialGradient(x + dx, y + dy, 0, x + dx, y + dy, rad);
-        gr.addColorStop(0, `rgba(${r},${gg},${b},0.16)`); gr.addColorStop(0.5, `rgba(${r},${gg},${b},0.06)`); gr.addColorStop(1, `rgba(${r},${gg},${b},0)`);
+        gr.addColorStop(0, `rgba(${r},${gg},${b},0.07)`); gr.addColorStop(0.5, `rgba(${r},${gg},${b},0.025)`); gr.addColorStop(1, `rgba(${r},${gg},${b},0)`);
         s.fillStyle = gr; s.fillRect(0, 0, N, N);
       }
     }
     this.pats = this.stars.map(t => g.createPattern(t, "repeat")); this.nebPat = g.createPattern(c, "repeat");
-    // wall interior: faint fill + fine diagonal hatching
-    const w = mk(14, 14), ws = w.getContext("2d")!;
-    ws.fillStyle = "rgba(40,70,170,0.10)"; ws.fillRect(0, 0, 14, 14);
-    ws.strokeStyle = "rgba(110,150,255,0.13)"; ws.lineWidth = 1; ws.beginPath(); ws.moveTo(-2, 16); ws.lineTo(16, -2); ws.stroke();
+    // wall interior: procedural rock (tileable value-noise fBm, ridges, strata, craters, mineral veins), rendered once
+    const w = rockTile(seed);
     this.wallPat = g.createPattern(w, "repeat");
   }
 
@@ -65,7 +63,7 @@ export class Fx {
       g.setTransform(dpr, 0, 0, dpr, dpr * ox, dpr * oy); g.globalAlpha = alpha; g.fillStyle = p;
       g.fillRect(-ox - tile, -oy - tile, W + 2 * tile, H + 2 * tile);
     };
-    draw(this.nebPat, 0.05, 1024, 0.9);
+    draw(this.nebPat, 0.05, 1024, 0.55);
     draw(this.pats[0], 0.08, 512, 1); draw(this.pats[1], 0.18, 512, 1); draw(this.pats[2], 0.32, 512, 1);
     g.globalAlpha = 1; g.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
@@ -99,8 +97,41 @@ export class Fx {
       const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, `rgba(${rgb},${a})`); gr.addColorStop(0.4, `rgba(${rgb},${a * 0.35})`); gr.addColorStop(1, `rgba(${rgb},0)`);
       g.fillStyle = gr; g.fillRect(x - r, y - r, 2 * r, 2 * r);
     }
-    g.imageSmoothingEnabled = true; g.globalAlpha = 0.95; g.drawImage(this.glow!, 0, 0, W, H);
-    g.globalAlpha = 0.45; g.drawImage(this.glow!, -2, -2, W + 4, H + 4);
+    g.imageSmoothingEnabled = true; g.globalAlpha = 0.7; g.drawImage(this.glow!, 0, 0, W, H);
+    g.globalAlpha = 0.25; g.drawImage(this.glow!, -2, -2, W + 4, H + 4);
     g.restore();
   }
+}
+
+/** 256×256 seamless rock texture: dark blue-grey stone with ridged fBm grain, bent strata, a few craters and thin veins. */
+function rockTile(seed: number): HTMLCanvasElement {
+  const S = 256, R = rng(seed ^ 0x9e3779b9);
+  const grids = [4, 8, 16, 32, 64].map(n => { const a = new Float32Array(n * n); for (let i = 0; i < a.length; i++) a[i] = R(); return { n, a }; });
+  const vn = (x: number, y: number, gi: number) => {   // tileable value noise, x,y in 0..1
+    const { n, a } = grids[gi], fx = x * n, fy = y * n, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+    const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty), i = (X: number, Y: number) => a[((Y % n + n) % n) * n + ((X % n + n) % n)];
+    const top = i(x0, y0) + (i(x0 + 1, y0) - i(x0, y0)) * sx, bot = i(x0, y0 + 1) + (i(x0 + 1, y0 + 1) - i(x0, y0 + 1)) * sx;
+    return top + (bot - top) * sy;
+  };
+  const craters = Array.from({ length: 5 }, () => ({ x: R() * S, y: R() * S, r: 6 + R() * 18 }));
+  const veinPhase = R() * 10, strataTilt = (R() - 0.5) * 0.6;
+  const c = mk(S, S), g = c.getContext("2d")!, img = g.createImageData(S, S), d = img.data;
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const u = x / S, v = y / S;
+    const fbm = vn(u, v, 0) * 0.45 + vn(u, v, 1) * 0.27 + vn(u, v, 2) * 0.15 + vn(u, v, 3) * 0.09 + vn(u, v, 4) * 0.04;
+    const ridge = 1 - Math.abs(2 * vn(u, v, 2) - 1);
+    const strata = Math.sin((v + u * strataTilt + fbm * 0.35) * Math.PI * 2 * 6);   // 6 bands per tile keeps it seamless
+    let L = 0.085 + 0.09 * fbm + 0.05 * ridge * ridge * ridge + 0.018 * strata + 0.02 * (vn(u, v, 4) - 0.5);
+    for (const cr of craters) {   // wrap-aware distance
+      let dx = Math.abs(x - cr.x), dy = Math.abs(y - cr.y); dx = Math.min(dx, S - dx); dy = Math.min(dy, S - dy);
+      const q = Math.hypot(dx, dy) / cr.r;
+      if (q < 1) L *= 0.62 + 0.25 * q * q; else if (q < 1.25) L += 0.03 * (1.25 - q) * 4 * ((x - cr.x + y - cr.y) < 0 ? 1 : 0.3);
+    }
+    const vein = Math.abs(vn(u, v, 1) + 0.5 * vn(u, v, 3) - 0.75 + 0.02 * Math.sin(veinPhase));
+    const vv = vein < 0.012 ? (0.012 - vein) / 0.012 : 0;
+    const o = (y * S + x) * 4;
+    d[o] = Math.min(255, (L * 0.62 + vv * 0.10) * 255); d[o + 1] = Math.min(255, (L * 0.72 + vv * 0.20) * 255); d[o + 2] = Math.min(255, (L * 1.0 + vv * 0.30) * 255); d[o + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  return c;
 }
