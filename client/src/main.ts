@@ -95,7 +95,8 @@ function setStatus(s: string, stop = false, error = false) {
   if (last && last.classList.contains("cur") && !error && stepKey(last.textContent || "") === stepKey(s)) { last.textContent = s; return; }
   if (last && last.classList.contains("cur")) { last.classList.remove("cur"); last.classList.add(error ? "stop" : "done"); }
   const li = document.createElement("li"); li.textContent = s; li.className = error ? "err" : "cur"; statusEl.appendChild(li);
-  while (statusEl.children.length > 6 || (statusEl.children.length > 1 && statusEl.scrollHeight > statusEl.clientHeight)) statusEl.firstElementChild!.remove();
+  while (statusEl.children.length > 60) statusEl.firstElementChild!.remove();
+  statusEl.scrollTop = statusEl.scrollHeight;   // only actually scrolls once the log is full
 }
 function clearLog() { statusEl.textContent = ""; }
 function join() {
@@ -136,6 +137,7 @@ function leave() {
 function overlay(mode: "connecting" | "error" | null, msg = "") {
   $("join").classList.toggle("hidden", !mode); $("join").dataset.mode = mode || "";
   if (mode) { $("bar").classList.remove("auto"); if (msg) setStatus(msg, mode === "error", mode === "error"); }
+  statusEl.scrollTop = statusEl.scrollHeight;
   $("retry").hidden = $("back").hidden = mode !== "error";
 }
 $("retry").onclick = () => join();
