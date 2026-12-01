@@ -390,7 +390,9 @@ export async function connectTransport(opts: ConnectOpts): Promise<DatagramTrans
     try { return await openIws(opts, url, timeoutMs); }
     catch (e) {
       if (opts.signal?.aborted) throw new Error("cancelled");
-      throw new DirectConnectError(`Could not join the XPilot Infinity server at ${url}: ${e instanceof Error ? e.message : e}. ${iwsHelp()}`);
+      const why = String(e instanceof Error ? e.message : e).replace(/[.\s]+$/, "");
+      // mixed content already says what to do; anything else gets the operator checklist (Origin, TLS)
+      throw new DirectConnectError(`Could not join the XPilot Infinity server at ${url}: ${why}.${e instanceof InfinityError && e.mixed ? "" : ` ${iwsHelp()}`}`);
     }
   }
 

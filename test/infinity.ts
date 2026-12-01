@@ -251,6 +251,12 @@ test("connectTransport: explicit Infinity target opens only that endpoint (no me
     (e: Error) => e instanceof DirectConnectError && /-webOrigin https:\/\/play\.xpilot\.org/.test(e.message) && /wss:\/\//.test(e.message));
 });
 
+test("connectTransport: mixed content is explained once, without the operator checklist", async () => {
+  await assert.rejects(connectTransport({ ...base, port: 15347, infinityUrl: "ws://88.90.223.79:15347/xpilot", openRelay: () => { throw new Error("no"); },
+    openInfinity: (url, q, ms) => openInfinitySession(url, q, { port: 15347, timeoutMs: ms, pageProtocol: "https:", WebSocketImpl: WS }) }),
+    (e: Error) => /ws:\/\/ connection from an https:\/\/ page/.test(e.message) && /instead\.$/.test(e.message) && !/-webOrigin/.test(e.message));
+});
+
 test("connectTransport: a listed server advertising Infinity WS uses it; failure falls back to the relay; refusal does not", async () => {
   const listing = async () => ({ state: "listed" as const, transports: { websocket: "wss://ken.example:15347/xpilot" } });
   const opened: string[] = [];

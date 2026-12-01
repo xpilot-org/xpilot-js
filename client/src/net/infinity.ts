@@ -176,13 +176,13 @@ export function mixedContentProblem(url: string, pageProtocol = currentPageProto
   let u: URL; try { u = new URL(url); } catch { return `${url} is not a WebSocket URL.`; }
   if (u.protocol === "ws:" && pageProtocol === "https:" && !isLoopbackHost(u.hostname))
     return `browsers do not allow an unencrypted ws:// connection from an https:// page. The server needs a TLS frontend for wss://${u.host}${u.pathname} ` +
-      `(see XPilot Infinity doc/BROWSER.md, "HTTPS and WSS"), or open the server's own page at http://${u.host}/ instead.`;
+      `(see XPilot Infinity doc/BROWSER.md, "HTTPS and WSS"), or open the server's own page at http://${u.host}/ instead`;
   return null;
 }
 
 /** An error whose text is meant for the player (the game was reached but said no, or the socket could not be opened). */
 export class InfinityError extends Error {
-  constructor(message: string, readonly refused = false) { super(message); }
+  constructor(message: string, readonly refused = false, readonly mixed = false) { super(message); }
 }
 
 // ---- transport ----
@@ -375,7 +375,7 @@ export type OpenInfinityOpts = {
 /** Open + admit, retrying a taken nick. Throws InfinityError with a player-facing reason. */
 export async function openInfinitySession(url: string, q: GameRequest, o: OpenInfinityOpts): Promise<InfinityWebSocketTransport> {
   const mixed = mixedContentProblem(url, o.pageProtocol);
-  if (mixed) throw new InfinityError(mixed);
+  if (mixed) throw new InfinityError(mixed, false, true);
   const timeoutMs = o.timeoutMs ?? 5000, retries = o.nickRetries ?? 4;
   let nick = q.nick;
   for (let i = 0; ; i++) {
