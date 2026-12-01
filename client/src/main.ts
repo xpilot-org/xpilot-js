@@ -11,6 +11,7 @@ const R = new Renderer(canvas);
 { const w = qs.get("walls"); if (w === "outline" || w === "filled" || w === "grid") R.wallStyle = w; }   // default: classic boxed grid
 try { const z = parseFloat(localStorage.getItem("xp.zoom") || "1"); R.zoom = R.zoomTarget = z > 0 ? z : 1; } catch {}
 let view = R.resize();
+(window as any).__xpR = R;   // debug / e2e: camera and smoothed ship state
 // ---------------------------------------------------------------- look toggles: Neon (bloom + light) and Scenery (stars, nebula, wall texture)
 for (const [id, key] of [["neon", "neon"], ["scenery", "scenery"]] as const) {
   const q = new URLSearchParams(location.search).get(key);

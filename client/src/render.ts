@@ -42,13 +42,12 @@ export class Renderer {
   private fuelAt = new Map<number, number>(); private cannonAt = new Map<number, number>();
   private targetAt = new Map<number, number>(); private baseAt = new Map<number, number>();
   cssW = 0; cssH = 0; dpr = 1; scale = 1; viewW = 1024; viewH = 768;
-  camX = 0; camY = 0; shipX = 0; shipY = 0; private camInit = false;
+  camX = 0; camY = 0; shipX = 0; shipY = 0; private camInit = false; private svx = 0; private svy = 0; private leadX = 0; private leadY = 0; private selfDir = 0;
   private lastSelf: Self | null = null;
   private flash = 0;
   wallStyle: WallStyle = "grid";
   fx = new Fx();
   private roundDelay = 0;
-  private camErrX = 0; private camErrY = 0; private camFrame: Frame | null = null; private lastCamX = NaN; private lastCamY = NaN;
 
   constructor(public canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true })!;
@@ -229,27 +228,31 @@ export class Renderer {
     const MW = m.setup.width, MH = m.setup.height, wrap = m.wrap;
     const wrapD = (d: number, M: number) => wrap ? d - M * Math.round(d / M) : d;
     if (s) {
-      const tx = s.x + s.vx * a, ty = s.y + s.vy * a;
-      if (this.camFrame !== f) {
-        this.camFrame = f;
-        if (Number.isFinite(this.lastCamX)) { const ex = wrapD(this.lastCamX - tx, MW), ey = wrapD(this.lastCamY - ty, MH);
-          if (Math.hypot(ex, ey) < 60) { this.camErrX = ex; this.camErrY = ey; } else this.camErrX = this.camErrY = 0; }
+      // Self ship: one continuous trajectory, advanced every display frame by a smoothed velocity and pulled gently
+      // (τ 110 ms) toward where the server says it is now (latest PKT_SELF extrapolated by its velocity). 14 Hz
+      // velocity steps and uneven packet arrival are spread out instead of showing as jumps.
+      const aT = Math.max(0, Math.min(2, (now - f.recvAt) / frameMs));
+      const tx = s.x + s.vx * aT, ty = s.y + s.vy * aT, vms = 1 / frameMs;
+      const kv = 1 - Math.exp(-dt / 60);
+      this.svx += (s.vx * vms - this.svx) * kv; this.svy += (s.vy * vms - this.svy) * kv;
+      const ex = wrapD(tx - this.shipX, MW), ey = wrapD(ty - this.shipY, MH);
+      if (!this.camInit || Math.hypot(ex, ey) > 120) {   // spawn / teleport / big correction: cut
+        this.shipX = tx; this.shipY = ty; this.svx = s.vx * vms; this.svy = s.vy * vms; this.leadX = this.leadY = 0; this.camInit = true;
+      } else {
+        const kc = 1 - Math.exp(-dt / 110);
+        this.shipX += this.svx * dt + ex * kc; this.shipY += this.svy * dt + ey * kc;
       }
-      const decay = Math.exp(-(now - f.recvAt) / 45);
-      this.shipX = tx + this.camErrX * decay; this.shipY = ty + this.camErrY * decay;
-      this.lastCamX = this.shipX; this.lastCamY = this.shipY;
-      // Camera: eases toward the ship plus a gentle look-ahead (xpilot.io-style), every display frame, wrap-aware.
-      // The lead includes the easing lag (v·τ), so at a steady speed the ship sits LEAD_MS ahead of centre rather than
-      // trailing it; velocity steps at 14 Hz are absorbed by the easing instead of jerking the view.
-      const TAU = 95, LEAD_MS = 110, vms = 1 / frameMs;
-      const maxLead = Math.min(W, H) / k * 0.16;
-      const lx = Math.max(-maxLead, Math.min(maxLead, s.vx * vms * (TAU + LEAD_MS)));
-      const ly = Math.max(-maxLead, Math.min(maxLead, s.vy * vms * (TAU + LEAD_MS)));
-      const gx = this.shipX + lx, gy = this.shipY + ly;
-      const ex = wrapD(gx - this.camX, MW), ey = wrapD(gy - this.camY, MH);
-      if (!this.camInit || Math.hypot(ex, ey) > 600) { this.camX = gx; this.camY = gy; this.camInit = true; }   // spawn / teleport: cut
-      else { const t = 1 - Math.exp(-dt / TAU); this.camX += ex * t; this.camY += ey * t; }
-      if (wrap) { this.camX = ((this.camX % MW) + MW) % MW; this.camY = ((this.camY % MH) + MH) % MH; }
+      if (wrap) { this.shipX = ((this.shipX % MW) + MW) % MW; this.shipY = ((this.shipY % MH) + MH) % MH; }
+      // Camera = that same smoothed ship position + a slowly eased look-ahead, so the ship never jitters against the
+      // background; only the lead (τ 350 ms) moves the view relative to the ship.
+      const maxLead = Math.min(W, H) / k * 0.14, LEAD_MS = 260;
+      const lx = Math.max(-maxLead, Math.min(maxLead, this.svx * LEAD_MS)), ly = Math.max(-maxLead, Math.min(maxLead, this.svy * LEAD_MS));
+      const kl = 1 - Math.exp(-dt / 350); this.leadX += (lx - this.leadX) * kl; this.leadY += (ly - this.leadY) * kl;
+      this.camX = this.shipX + this.leadX; this.camY = this.shipY + this.leadY;
+      // heading: shortest-way ease over the 0..RES wrap
+      const sh = f.ships.find(q => q.id === client.selfId);
+      if (sh) { let dd = sh.dir - this.selfDir; dd -= RES * Math.round(dd / RES);
+        this.selfDir = Math.abs(dd) > RES / 4 ? sh.dir : this.selfDir + dd * (1 - Math.exp(-dt / 35)); this.selfDir = ((this.selfDir % RES) + RES) % RES; }
     }
     // id-less objects: velocity per tick from the nearest object of the same kind in the previous frame
     const nTicks = prev ? Math.max(1, f.loops - prev.loops) : 1;
@@ -385,7 +388,7 @@ export class Renderer {
       if (isSelf && f.self) { x = this.shipX; y = this.shipY; }
       else { const p = prevShips.get(sh.id); if (p && prev) { const dx = wdx(sh.x - p.x), dy = wdy(sh.y - p.y), n = Math.max(1, f.loops - prev.loops);
         if (Math.abs(dx) < 200 && Math.abs(dy) < 200) { x += (dx / n) * a; y += (dy / n) * a; } } }
-      this.drawShip(client, sh, X(x), Y(y), isSelf, isSelf && hud.thrusting, now);
+      this.drawShip(client, isSelf && f.self ? { ...sh, dir: this.selfDir } : sh, X(x), Y(y), isSelf, isSelf && hud.thrusting, now);
       this.fx.light(X(x), Y(y), 46 * k, "150,190,255", 0.16);
       if (sh.shield || sh.eshield) this.fx.light(X(x), Y(y), 70 * k, "90,150,255", 0.32);
       if (isSelf && hud.thrusting) { const ang = sh.dir * 2 * Math.PI / RES; this.fx.light(X(x - Math.cos(ang) * 22), Y(y - Math.sin(ang) * 22), 60 * k, "255,150,50", 0.45); }
