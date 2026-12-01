@@ -143,8 +143,11 @@ export function choosePath(opts: {
 
 export function findServer(dir: Directory, host: string, port: number): MetaServer | undefined {
   const h = host.toLowerCase();
-  return dir.servers.find(s => s.port === port && (s.host.toLowerCase() === h || s.ip === host));
+  return dir.servers.find(s => s.port === port && (String(s.host || "").toLowerCase() === h || s.ip === host));
 }
+
+/** Where a join target stands on the meta directory: listed (use its metadata), unlisted (direct only), or unknown (directory unreachable). */
+export type Listing = { state: "listed" | "unlisted" | "unknown"; transports: ServerTransports | null };
 
 function timeoutSignal(ms: number, parent?: AbortSignal): AbortSignal {
   const t = AbortSignal.timeout(ms);
@@ -168,6 +171,40 @@ export async function fetchDirectory(signal?: AbortSignal): Promise<Directory> {
 export async function lookupTransports(host: string, port: number, signal?: AbortSignal): Promise<ServerTransports | null> {
   try { return findServer(await fetchDirectory(signal), host, port)?.transports || null; }
   catch { return null; }
+}
+
+export async function lookupListing(host: string, port: number, signal?: AbortSignal): Promise<Listing> {
+  try {
+    const s = findServer(await fetchDirectory(signal), host, port);
+    return { state: s ? "listed" : "unlisted", transports: s?.transports || null };
+  } catch { return { state: "unknown", transports: null }; }
+}
+
+// ---- direct connect: a host that is not on the meta list ----
+// Such a target can only be reached through its own xpilot-edge (WebTransport / WSS). It must never go through the shared
+// play.xpilot.org UDP gateway, which stays limited to meta-listed, probe-verified servers (so it can't become an open UDP proxy).
+export const EDGE_PORT = 4433;
+export const INFO_TIMEOUT_MS = 3000;
+/** Where to find the edge: `host:port` of its HTTPS/WebTransport listener, plus an optional pinned certificate hash. */
+export type EdgeTarget = { host: string; port: number; hash?: Uint8Array };
+export type EdgeInfo = { service?: string; certHashSha256: string; tls?: string; gamePorts?: number[] };
+
+/** `host:port` for URLs: bare IPv6 gets brackets. */
+export const authority = (host: string, port: number) => `${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}`;
+
+/** An error whose text is meant for the player. */
+export class DirectConnectError extends Error {}
+
+/** GET https://edge/info (CORS is open on the edge; only works when the edge's HTTPS certificate is publicly trusted). */
+export async function fetchEdgeInfo(edge: { host: string; port: number }, signal?: AbortSignal): Promise<EdgeInfo> {
+  const res = await fetch(`https://${authority(edge.host, edge.port)}/info`, {
+    headers: { Accept: "application/json" }, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer",
+    signal: timeoutSignal(INFO_TIMEOUT_MS, signal),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const j = await res.json();
+  if (!j || j.service !== "xpilot-edge" || typeof j.certHashSha256 !== "string") throw new Error("not an xpilot-edge /info response");
+  return j as EdgeInfo;
 }
 
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -276,6 +313,13 @@ export type ConnectOpts = {
   openRelay: OpenRelay;
   openWt?: (url: string, hash: Uint8Array, timeoutMs: number, signal?: AbortSignal) => Promise<DatagramTransport>;
   wtSupported?: boolean;
+  /** Meta-directory status of the target. Without it the legacy behaviour applies (unknown hosts fall back to the gateway). */
+  listing?: (host: string, port: number, signal?: AbortSignal) => Promise<Listing>;
+  /** The player asked for a direct connection (Direct connect on the lobby): a target that is not listed (or whose listing can't be checked) never touches the gateway. */
+  direct?: boolean;
+  /** Edge location for a direct connection (default: `host`, port 4433). */
+  edge?: EdgeTarget;
+  fetchInfo?: typeof fetchEdgeInfo;
 };
 
 async function openWebTransport(url: string, hash: Uint8Array, timeoutMs: number, signal?: AbortSignal): Promise<WebTransportTransport> {
@@ -311,10 +355,14 @@ export async function connectTransport(opts: ConnectOpts): Promise<DatagramTrans
   const supported = opts.wtSupported ?? typeof WebTransport !== "undefined";
   const relay = () => openAndWait(opts.openRelay(opts.relayUrl, "relay"), timeoutMs * 2, opts.signal);
 
-  if (opts.force === "relay") return relay();
-
   const lookup = opts.lookup || lookupTransports;
-  let transports = await lookup(opts.host, opts.port, opts.signal);
+  let transports: ServerTransports | null, state: Listing["state"] = "unknown";
+  if (opts.listing) { const l = await opts.listing(opts.host, opts.port, opts.signal); transports = l.transports; state = l.state; }
+  else transports = opts.force === "relay" ? null : await lookup(opts.host, opts.port, opts.signal);
+
+  // Not on the meta list (or a direct connect whose listing can't be checked): only the target's own edge, never the gateway.
+  if (state === "unlisted" || (state === "unknown" && opts.direct)) return connectDirect(opts, supported, timeoutMs);
+  if (opts.force === "relay") return relay();
   const tryPath = async (p: TransportPath, allowRefresh: boolean): Promise<DatagramTransport | null> => {
     if (p.kind === "relay") return null;
     try {
@@ -343,4 +391,45 @@ export async function connectTransport(opts: ConnectOpts): Promise<DatagramTrans
     }
   }
   return relay();
+}
+
+/** Direct WebTransport / WebSocket to the target's own xpilot-edge. Never opens the play.xpilot.org gateway. */
+async function connectDirect(opts: ConnectOpts, supported: boolean, timeoutMs: number): Promise<DatagramTransport> {
+  const where = authority(opts.host, opts.port);
+  const edge = opts.edge || { host: opts.host, port: EDGE_PORT };
+  const base = authority(edge.host, edge.port);
+  const why = "Direct browser connect needs the server's xpilot-edge (WebTransport or WebSocket); play.xpilot.org only relays servers on the public meta list, so an unlisted server can't be reached through it.";
+  const fail = (m: string) => new DirectConnectError(`Could not connect to ${where} directly: ${m} ${why}`);
+  if (opts.force === "relay") throw fail("the UDP relay is not available for servers that are not on the meta list.");
+
+  let hash = edge.hash, trusted = false;
+  const reasons: string[] = [];
+  try {
+    const info = await (opts.fetchInfo || fetchEdgeInfo)(edge, opts.signal);
+    trusted = true;   // the browser fetched it over HTTPS with a publicly trusted certificate, so direct WSS will verify too
+    if (Array.isArray(info.gamePorts) && info.gamePorts.length && !info.gamePorts.includes(opts.port))
+      throw new DirectConnectError(`The xpilot-edge at ${base} only serves game port${info.gamePorts.length > 1 ? "s" : ""} ${info.gamePorts.join(", ")}, not ${opts.port}.`);
+    hash = hash || decodeCertHash(info.certHashSha256);
+  } catch (e) {
+    if (e instanceof DirectConnectError) throw e;
+    if (opts.signal?.aborted) throw new Error("cancelled");
+    if (!hash) reasons.push(`no xpilot-edge answered at https://${base}/info (${e instanceof Error ? e.message : "failed"}; a self-signed edge needs its certificate hash as &hash=… in the URL)`);
+  }
+
+  const paths: TransportPath[] = [];
+  if (hash && opts.force !== "wss") {
+    if (supported) paths.push({ kind: "wt", url: withPortQuery(`https://${base}/udp`, opts.port), hash });
+    else reasons.push("this browser has no WebTransport");
+  }
+  if ((trusted || opts.force === "wss") && opts.force !== "wt") paths.push({ kind: "wss", url: withPortQuery(`wss://${base}/udp`, opts.port) });
+  for (const p of paths) {
+    try {
+      if (p.kind === "wt") return await (opts.openWt || openWebTransport)(p.url, p.hash, timeoutMs, opts.signal);
+      if (p.kind === "wss") return await openAndWait(opts.openRelay(p.url, "wss"), timeoutMs, opts.signal);
+    } catch (e) {
+      if (opts.signal?.aborted) throw new Error("cancelled");
+      reasons.push(`${p.kind === "wt" ? "WebTransport" : "WebSocket"} to ${base} failed`);
+    }
+  }
+  throw fail(reasons.length ? `${reasons.join("; ")}.` : `nothing to try at ${base}.`);
 }

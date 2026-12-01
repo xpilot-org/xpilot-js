@@ -9,8 +9,9 @@ import { ClassicClient, decodeSelfItems, itemPickups } from "../client/src/net/c
 import {
   choosePath, connectTransport, decodeCertHash, decodeDatagram, encodeDatagram, fetchDirectory,
   findServer, isControlJson, readUniStreamBytes, withPortQuery, TRANSPORT_LABEL, WebTransportTransport,
-  type DatagramTransport, type Directory, type ServerTransports, type TransportKind,
+  DirectConnectError, type DatagramTransport, type Directory, type Listing, type ServerTransports, type TransportKind,
 } from "../client/src/net/transport";
+import { parseHostPort, parseCertHash, parseJoinTarget } from "../client/src/net/target";
 import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/util";
 import { PKT } from "../client/src/net/proto";
 import { TileCache } from "../client/src/tiles";
@@ -496,4 +497,110 @@ test("WebTransportTransport delivers uni-stream fallback packets into the same h
   assert.deepEqual(got.data, payload);
   assert.equal(t.bytesIn, frame.length);
   t.close();
+});
+
+// ---- direct connect (hosts that may not be on the meta list) ----
+test("parseHostPort: host, host:port, [v6], pasted URLs, whitespace", () => {
+  assert.deepEqual(parseHostPort("  Game1.XPilot.org \n"), { host: "game1.xpilot.org" });
+  assert.deepEqual(parseHostPort("10.0.0.5:15346"), { host: "10.0.0.5", port: 15346 });
+  assert.deepEqual(parseHostPort("[2001:db8::1]:15345"), { host: "2001:db8::1", port: 15345 });
+  assert.deepEqual(parseHostPort("[::1]"), { host: "::1" });
+  assert.deepEqual(parseHostPort("fe80::1"), { host: "fe80::1" });
+  assert.deepEqual(parseHostPort("https://Edge.example.org:4433/udp?port=1#x"), { host: "edge.example.org", port: 4433, scheme: "https" });
+  assert.deepEqual(parseHostPort("wss://user@h.example:9"), { host: "h.example", port: 9, scheme: "wss" });
+  for (const bad of ["", "   ", "host:", "host:0", "host:65536", "host:abc", "a b:c", "-x.org", "ho_st", "[abc]", "[::1", "http://", ":15345", "x:1:2"]) assert.equal(parseHostPort(bad), null, bad);
+});
+
+test("parseCertHash: base64, URL-safe, '+' turned into a space, hex with colons", () => {
+  const bytes = Uint8Array.from({ length: 32 }, (_, i) => 250 - i * 7);
+  const b64 = Buffer.from(bytes).toString("base64");
+  assert.ok(b64.includes("+") || b64.includes("/"));
+  assert.deepEqual(parseCertHash(b64), bytes);
+  assert.deepEqual(parseCertHash(b64.replace(/\+/g, " ")), bytes);
+  assert.deepEqual(parseCertHash(b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")), bytes);
+  const hex = Buffer.from(bytes).toString("hex");
+  assert.deepEqual(parseCertHash(hex.match(/../g)!.join(":").toUpperCase()), bytes);
+  assert.equal(parseCertHash("nope"), null);
+  assert.equal(parseCertHash(Buffer.from(new Uint8Array(31)).toString("base64")), null);
+});
+
+test("parseJoinTarget: direct flag, default port, edge and hash", () => {
+  const q = (s: string) => parseJoinTarget(new URLSearchParams(s));
+  assert.equal(q(""), null);
+  assert.deepEqual(q("host=Play.Example.org"), { host: "play.example.org", port: 15345, direct: false });
+  assert.deepEqual(q("host=1.2.3.4&port=15346&direct=1"), { host: "1.2.3.4", port: 15346, direct: true });
+  assert.equal(q("host=a.b&direct=0")!.direct, false);
+  assert.deepEqual(q("server=a.b:16000"), { host: "a.b", port: 16000, direct: false });
+  assert.equal(q("host=a.b&port=99999")!.port, 15345);
+  assert.deepEqual(q("host=[::1]&port=15345&direct=1"), { host: "::1", port: 15345, direct: true });
+  const e = q("host=a.b&direct=1&edge=edge.b:8443")!;
+  assert.deepEqual(e.edge, { host: "edge.b", port: 8443 });
+  const h = q("host=192.168.1.9&direct=1&hash=" + encodeURIComponent(Buffer.from(new Uint8Array(32).fill(3)).toString("base64")))!;
+  assert.equal(h.edge!.host, "192.168.1.9"); assert.equal(h.edge!.port, 4433); assert.deepEqual(h.edge!.hash, new Uint8Array(32).fill(3));
+});
+
+const direct = (over: Partial<Parameters<typeof connectTransport>[0]> & { listing: () => Promise<Listing> }) => ({
+  host: "10.0.0.5", port: 15345, relayUrl: "wss://play.xpilot.org/native-ws?host=10.0.0.5&port=15345", wtSupported: true, ...over,
+});
+const INFO = { service: "xpilot-edge", certHashSha256: Buffer.from(new Uint8Array(32).fill(7)).toString("base64"), tls: "self-signed", gamePorts: [15345, 15346] };
+
+test("direct connect: unlisted host goes to its own edge over WebTransport, never the gateway", async () => {
+  const opened: string[] = [], infos: string[] = [];
+  const t = await connectTransport(direct({
+    listing: async () => ({ state: "unlisted", transports: null }), direct: true,
+    fetchInfo: async e => { infos.push(`${e.host}:${e.port}`); return INFO; },
+    openWt: async (url, hash) => { opened.push(url); assert.deepEqual(hash, new Uint8Array(32).fill(7)); return fakeTransport("wt"); },
+    openRelay: () => { throw new Error("gateway must not be used for an unlisted host"); },
+  }));
+  assert.equal(t.kind, "wt");
+  assert.deepEqual(infos, ["10.0.0.5:4433"]);
+  assert.deepEqual(opened, ["https://10.0.0.5:4433/udp?port=15345"]);
+});
+
+test("direct connect: unlisted host without ?direct=1 is direct too; WT failure falls to WSS on the edge (trusted /info), not the gateway", async () => {
+  const relays: string[] = [];
+  const t = await connectTransport(direct({
+    host: "pilot.example.org", listing: async () => ({ state: "unlisted", transports: null }),
+    fetchInfo: async () => INFO, openWt: async () => { throw new Error("blocked"); },
+    openRelay: (url, kind) => { relays.push(`${kind}:${url}`); return fakeTransport(kind); },
+  }));
+  assert.equal(t.kind, "wss");
+  assert.deepEqual(relays, ["wss:wss://pilot.example.org:4433/udp?port=15345"]);
+});
+
+test("direct connect: pinned edge + hash skips /info; IPv6 gets brackets; --transport=relay is refused", async () => {
+  let fetched = 0; const opened: string[] = [];
+  const hash = new Uint8Array(32).fill(5);
+  const t = await connectTransport(direct({
+    host: "::1", listing: async () => ({ state: "unknown", transports: null }), direct: true, edge: { host: "::1", port: 9443, hash },
+    fetchInfo: async () => { fetched++; throw new Error("self-signed"); },
+    openWt: async url => { opened.push(url); return fakeTransport("wt"); }, openRelay: () => { throw new Error("no relay"); },
+  }));
+  assert.equal(t.kind, "wt"); assert.deepEqual(opened, ["https://[::1]:9443/udp?port=15345"]);
+  await assert.rejects(connectTransport(direct({
+    listing: async () => ({ state: "unlisted", transports: null }), force: "relay", fetchInfo: async () => INFO, openRelay: () => { throw new Error("no relay"); },
+  })), DirectConnectError);
+  assert.equal(fetched, 1);
+});
+
+test("direct connect: nothing reachable gives a clear error and never calls the gateway", async () => {
+  await assert.rejects(connectTransport(direct({
+    listing: async () => ({ state: "unlisted", transports: null }), direct: true,
+    fetchInfo: async () => { throw new TypeError("Failed to fetch"); },
+    openRelay: () => { throw new Error("gateway must not be used"); }, openWt: async () => { throw new Error("no"); },
+  })), (e: Error) => e instanceof DirectConnectError && /xpilot-edge/.test(e.message) && /&hash=/.test(e.message) && /meta list/.test(e.message) && /10\.0\.0\.5:15345/.test(e.message));
+  await assert.rejects(connectTransport(direct({
+    listing: async () => ({ state: "unlisted", transports: null }), direct: true,
+    fetchInfo: async () => ({ ...INFO, gamePorts: [15346] }), openRelay: () => { throw new Error("no"); },
+  })), (e: Error) => /only serves game port 15346, not 15345/.test(e.message));
+  // directory unreachable and not asked for direct: legacy behaviour (gateway), listed host: normal metadata path
+  const t = await connectTransport(direct({ listing: async () => ({ state: "unknown", transports: null }), openRelay: (_u, k) => fakeTransport(k) }));
+  assert.equal(t.kind, "relay");
+  const l = await connectTransport(direct({
+    host: "game1.xpilot.org", direct: true, listing: async () => ({ state: "listed", transports: T_WT }),
+    openWt: async () => fakeTransport("wt"), openRelay: () => { throw new Error("no"); }, fetchInfo: async () => { throw new Error("listed hosts are not probed"); },
+  }));
+  assert.equal(l.kind, "wt");
+  const lr = await connectTransport(direct({ direct: true, listing: async () => ({ state: "listed", transports: null }), openRelay: (_u, k) => fakeTransport(k) }));
+  assert.equal(lr.kind, "relay");   // listed without transports: the relay path is fine, the gateway verifies it
 });

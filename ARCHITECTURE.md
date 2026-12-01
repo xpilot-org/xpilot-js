@@ -32,6 +32,21 @@ The HTTPS meta directory (`https://meta.xpilot.org/v1/servers.json`, failing ove
 [HTTPS Meta API v1](https://github.com/xpilot-org/xpilot-meta/blob/main/docs/HTTPS-API.md) and
 [WebTransport & WebSocket transport](https://github.com/xpilot-org/xpilot-edge/blob/main/docs/TRANSPORT-PROTOCOL.md).
 
+### Direct connect (`/join?host=…&port=…&direct=1`)
+
+play.xpilot.org's lobby has a **Direct connect** box (`host`, `host:port`, `[v6]:port`, or a pasted `https://host:port`)
+that opens `/join?host=H&port=P&direct=1` (`P` defaults to 15345; a pasted `https://`/`wss://` URL becomes `&edge=H:EP`).
+`connectTransport()` first asks the meta directory (`lookupListing`):
+
+- **Listed** (even if flagged unreachable): its published `transports` are used as usual (WebTransport → trusted WSS →
+  gateway), exactly like a click in the lobby.
+- **Not listed** (or the directory is down and `direct=1` was asked for): only the target's own `xpilot-edge` is tried,
+  `https://H:4433/info` for the certificate hash (CORS is open; needs a publicly trusted edge certificate), then WebTransport with
+  `serverCertificateHashes`, then WSS on the same edge if `/info` was fetchable. `&edge=host:port` points at an edge elsewhere or on
+  another port; `&hash=<base64|hex>` pins a self-signed edge's certificate (LAN / personal servers) so `/info` is not needed.
+  The play.xpilot.org gateway is **never** used for such a target (it only relays meta-listed, probe-verified servers, so it
+  cannot be turned into an open UDP proxy); if no edge answers, the join fails with an explanation.
+
 
 ## Layout
 

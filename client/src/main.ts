@@ -1,7 +1,8 @@
 // XPilot native web client: UI shell, input, main loop.
 import { ClassicClient, Frame } from "./net/classic";
 import { GatewayTransport } from "./net/ws";
-import { connectTransport, type DatagramTransport, type TransportKind } from "./net/transport";
+import { authority, connectTransport, lookupListing, type DatagramTransport, type TransportKind } from "./net/transport";
+import { parseJoinTarget, type JoinTarget } from "./net/target";
 import { Renderer, Hud } from "./render";
 import { BINDINGS, HELP, STARTER, keycaps } from "./input";
 import { getPref, setPref, callsign } from "./prefs";
@@ -61,13 +62,15 @@ window.addEventListener("error", () => { dbg.errors = ++stats.errors; });
 // ---------------------------------------------------------------- what to join
 // No server picker here: play.xpilot.org's list is the only one. It links to
 //   /join?host=…&port=…   (also accepted: ?server=host[:port]; ?name=/ ?nick= honored if present, then stripped)
+//   /join?host=…&port=…&direct=1[&edge=host:port][&hash=…]   Direct connect: a host that may not be on the meta list. If it is
+//   listed, its published transports are used as usual; if not, only its own xpilot-edge is tried (WebTransport / WSS), never the gateway.
 // and anything else (no server, Leave, disconnect) goes back to "/" when served under /join (or legacy /native/).
 const underLobby = /^\/(join|native)(\/|$)/.test(location.pathname);
 const gwBase = qs.get("gw") || `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${underLobby ? "/native-ws" : "/udp"}`;
 const LOBBY = "/";
-const srvParam = (qs.get("server") || qs.get("host") || "").trim(), srvMatch = /^([A-Za-z0-9.-]+)(?::(\d{2,5}))?$/.exec(srvParam);
-const target = srvMatch ? { host: srvMatch[1].toLowerCase(), port: +(srvMatch[2] || qs.get("port") || 15345) }
-  : underLobby ? null : { host: "game1.xpilot.org", port: 15345 };   // local dev: no lobby, default to game1
+const parsed = parseJoinTarget(qs);
+const target = parsed || (underLobby ? null : { host: "game1.xpilot.org", port: 15345, direct: false } as JoinTarget);   // local dev: no lobby, default to game1
+const hostPort = target ? authority(target.host, target.port) : "";
 // pilot name: explicit ?name=/?nick= > saved override (cookie + localStorage `xpilot.prefs`, shared with play.xpilot.org) > a fresh callsign
 const cleanNick = (v: unknown) => String(v || "").replace(/[^\x20-\x7e]/g, "").trim().slice(0, 15);
 const nick = cleanNick(qs.get("name") || qs.get("nick")) || cleanNick(getPref("name")) || callsign();
@@ -118,13 +121,14 @@ async function join() {
   leave();
   const ac = joinAbort = new AbortController();
   clearLog();
-  overlay("connecting", `Connecting to ${target.host}:${target.port}…`);
-  hud.server = `${target.host}:${target.port}`; $("srv").textContent = hud.server;
+  overlay("connecting", `Connecting to ${hostPort}…`);
+  hud.server = hostPort; $("srv").textContent = hud.server;
   const relayUrl = `${gwBase}?host=${encodeURIComponent(target.host)}&port=${target.port}`;
   let t: DatagramTransport;
   try {
     t = await connectTransport({
       host: target.host, port: target.port, relayUrl, force: forceTransport, signal: ac.signal,
+      listing: lookupListing, direct: target.direct, edge: target.edge,
       openRelay: (url, kind) => new GatewayTransport(url, kind),
     });
   } catch (e) {
