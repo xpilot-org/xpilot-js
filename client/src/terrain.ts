@@ -177,7 +177,9 @@ export class Terrain {
       for (let j = 0; j < n; j++) {
         if (p.edgeStyles && p.edgeStyles[j] === 0) continue;   // internal edge
         const q = (j + 1) % n, ax = p.pts[2 * j], ay = p.pts[2 * j + 1], bx = p.pts[2 * q], by = p.pts[2 * q + 1], L = Math.hypot(bx - ax, by - ay); if (!L) continue;
-        const nx = -(by - ay) / L * sgn, ny = (bx - ax) / L * sgn;
+        let nx = -(by - ay) / L * sgn, ny = (bx - ax) / L * sgn;
+        // orientation can be unreliable (self-touching outlines, holes): make sure the normal really points inside
+        if (!inside(p.pts, (ax + bx) / 2 + nx * 2, (ay + by) / 2 + ny * 2)) { nx = -nx; ny = -ny; }
         // long edges are split so each piece lands in the chunk it decorates
         const pieces = Math.max(1, Math.ceil(L / 120));
         for (let k = 0; k < pieces; k++) {
@@ -209,4 +211,13 @@ export class Terrain {
       }
     }
   }
+}
+
+function inside(pts: Float64Array, x: number, y: number) {   // even-odd point in polygon
+  let c = false; const n = pts.length / 2;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = pts[2 * i], yi = pts[2 * i + 1], xj = pts[2 * j], yj = pts[2 * j + 1];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+  }
+  return c;
 }
