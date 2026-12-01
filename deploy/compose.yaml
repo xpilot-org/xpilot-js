@@ -1,5 +1,6 @@
-# play.xpilot.org/native/ — runs next to the xpilot-play stack on the droplet and joins its Docker network,
-# so xpilot-play's Caddy can route /native/* and /native-ws to it (see deploy/Caddyfile.snippet).
+# play.xpilot.org/join — runs next to the xpilot-play stack on the droplet and joins its Docker network,
+# so xpilot-play's Caddy can route /join, /join/* and /native-ws to it (see deploy/Caddyfile.snippet).
+# /native/ redirects to /join, preserving the query string.
 #   cd /opt/xpilot/webapp/deploy && docker compose up -d --build
 name: xpilot-webapp
 services:

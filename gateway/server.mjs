@@ -62,7 +62,10 @@ const server = http.createServer((req, res) => {
     if (e || !st.isFile()) { res.writeHead(404); return res.end("not found"); }
     if (f.endsWith(".html")) {   // stamp asset URLs with their mtime so a deploy never mixes a new page with a cached old app.js
       let html = fs.readFileSync(f, "utf8");
-      html = html.replace(/(src|href)="(app\.(?:js|css))"/g, (m, a, n) => { try { return `${a}="${n}?v=${Math.floor(fs.statSync(path.join(STATIC, n)).mtimeMs).toString(36)}"`; } catch { return m; } });
+      const base = String(req.headers["x-base-path"] || env.BASE_PATH || "").replace(/\/+$/, "");   // Caddy sets X-Base-Path: /join
+      html = html.replace(/(src|href)="(\/?(?:join\/)?)(app\.(?:js|css))"/g, (m, a, _p, n) => {
+        try { const href = `${base}/${n}`.replace(/\/\/+/g, "/"); return `${a}="${href}?v=${Math.floor(fs.statSync(path.join(STATIC, n)).mtimeMs).toString(36)}"`; } catch { return m; }
+      });
       const body = Buffer.from(html);
       res.writeHead(200, { "content-type": TYPES[".html"], "content-length": body.length, "cache-control": "no-cache", "x-content-type-options": "nosniff" });
       return res.end(body);

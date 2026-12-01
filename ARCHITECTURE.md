@@ -182,13 +182,12 @@ open http://localhost:8095/?server=game1.xpilot.org&autojoin=1
 node test/e2e.mjs                            # headless Chrome e2e (needs the gateway running), screenshots in verify/
 ```
 
-## Live deployment (play.xpilot.org/native/)
+## Live deployment (play.xpilot.org/join)
 - Repo: `xpilot-org/xpilot-webapp`, checked out on the droplet at `/opt/xpilot/webapp`. `deploy/compose.yaml` runs the
   image (`Dockerfile`: client built with esbuild, gateway on node:24-alpine, non-root, 96 MiB / 0.5 CPU) as the compose project
   `xpilot-webapp`, attached to xpilot-play's `xpilot-play_front` network as `native-gw` (172.31.0.20). It publishes no ports.
-- xpilot-play's Caddy routes `/native/*` (static + `servers.json`) and `/native-ws` (WebSocket) to it (`deploy/Caddyfile.snippet`).
-  TLS, HSTS and COOP/COEP come from that Caddy.
-- `https://play.xpilot.org/native/?server=host[:port]&name=…` joins immediately. play.xpilot.org's `Join ▾` menu links here
+- xpilot-play's Caddy routes `/join` and `/join/*` (static + `servers.json`) and `/native-ws` (WebSocket) to it (`deploy/Caddyfile.snippet`). `/native/` 308s to `/join`, preserving the query string. COEP/COOP are not applied on `/join` (they stay on the unkernel client at `/`).
+- `https://play.xpilot.org/join?host=…&port=…` joins immediately (pilot name comes from the shared `xpilot` cookie / `xpilot.prefs` localStorage). play.xpilot.org's `Join ▾` menu links here
   for classic 4.x servers.
 - Update: `cd /opt/xpilot/webapp && git pull && cd deploy && docker compose up -d --build`. Remove: `docker compose down`
   plus the Caddy snippet.

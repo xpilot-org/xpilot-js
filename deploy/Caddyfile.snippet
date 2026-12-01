@@ -1,10 +1,25 @@
-	# native web client (xpilot-org/xpilot-webapp): static files + WS→UDP gateway
-	@nativebare path /native
-	redir @nativebare /native/ 308
+	# XPilot Web client (xpilot-org/xpilot-web): static files + WS→UDP gateway
+	# Canonical URL is /join?host=&port= (no trailing slash, no player name in the query).
+	# COEP is intentionally not applied here — XPilot Web does not need SharedArrayBuffer
+	# (unlike the unkernel client at /) and must be able to fetch the HTTPS meta API and
+	# open WebTransport to xpilot-edge.
+	@nativeold path /native /native/
+	redir @nativeold /join{?query} 308
+	@joinslash path /join/
+	redir @joinslash /join{?query} 308
 	handle /native-ws {
 		reverse_proxy native-gw:8095
 	}
-	handle_path /native/* {
+	handle /join {
 		encode zstd gzip
-		reverse_proxy native-gw:8095
+		rewrite * /index.html
+		reverse_proxy native-gw:8095 {
+			header_up X-Base-Path /join
+		}
+	}
+	handle_path /join/* {
+		encode zstd gzip
+		reverse_proxy native-gw:8095 {
+			header_up X-Base-Path /join
+		}
 	}

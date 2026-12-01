@@ -60,17 +60,23 @@ window.addEventListener("error", () => { dbg.errors = ++stats.errors; });
 
 // ---------------------------------------------------------------- what to join
 // No server picker here: play.xpilot.org's list is the only one. It links to
-//   /native/?server=host[:port]&name=…   (also accepted: ?host=&port=&nick=)
-// and anything else (no server, Leave, disconnect) goes back to "/" when served under /native/.
-const gwBase = qs.get("gw") || `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${location.pathname.startsWith("/native") ? "/native-ws" : "/udp"}`;
-const LOBBY = "/", underLobby = location.pathname.startsWith("/native");
+//   /join?host=…&port=…   (also accepted: ?server=host[:port]; ?name=/ ?nick= honored if present, then stripped)
+// and anything else (no server, Leave, disconnect) goes back to "/" when served under /join (or legacy /native/).
+const underLobby = /^\/(join|native)(\/|$)/.test(location.pathname);
+const gwBase = qs.get("gw") || `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${underLobby ? "/native-ws" : "/udp"}`;
+const LOBBY = "/";
 const srvParam = (qs.get("server") || qs.get("host") || "").trim(), srvMatch = /^([A-Za-z0-9.-]+)(?::(\d{2,5}))?$/.exec(srvParam);
 const target = srvMatch ? { host: srvMatch[1].toLowerCase(), port: +(srvMatch[2] || qs.get("port") || 15345) }
   : underLobby ? null : { host: "game1.xpilot.org", port: 15345 };   // local dev: no lobby, default to game1
-// pilot name: ?name= (from the lobby) > saved override (cookie shared with play.xpilot.org) > a fresh callsign, saved at once
+// pilot name: explicit ?name=/?nick= > saved override (cookie + localStorage `xpilot.prefs`, shared with play.xpilot.org) > a fresh callsign
 const cleanNick = (v: unknown) => String(v || "").replace(/[^\x20-\x7e]/g, "").trim().slice(0, 15);
 const nick = cleanNick(qs.get("name") || qs.get("nick")) || cleanNick(getPref("name")) || callsign();
 if (nick !== getPref("name")) setPref("name", nick);
+// Keep the address bar shareable: drop name/nick once we've read them.
+if (qs.has("name") || qs.has("nick")) {
+  const u = new URL(location.href); u.searchParams.delete("name"); u.searchParams.delete("nick");
+  history.replaceState(null, "", u.pathname + u.search + u.hash);
+}
 const toLobby = () => { if (underLobby) location.replace(LOBBY); };
 const statusEl = $("status");
 
