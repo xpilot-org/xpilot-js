@@ -19,13 +19,11 @@
   <button id="fs" title="Full screen (F11)">⛶</button>
   <button id="leave" title="Leave the game">Leave</button>
 </header>
-<section id="join" class="modal">
-  <div class="card">
-    <h1>Multiplayer space action <em>since 1991</em></h1>
-    <p class="sub">Native browser client · real XPilot 4.5.5 protocol · live servers from the meta server</p>
-    <label>Pilot name <input id="name" maxlength="15" autocomplete="nickname" spellcheck="false"></label>
-    <div id="servers" class="list"><div class="empty">Loading servers…</div></div>
-    <div class="row"><a class="allsrv" href="/">← All servers</a><span id="status"></span></div>
+<section id="join" class="modal" data-mode="connecting">
+  <div class="card mini">
+    <div class="spin" aria-hidden="true"></div>
+    <p id="status" role="status" aria-live="polite">Connecting…</p>
+    <div class="row"><button id="retry" class="primary" hidden>Retry</button><button id="back" hidden>Back to servers</button></div>
   </div>
 </section>
 <section id="helpbox" class="modal hidden"><div class="card"><h2>Keys</h2><table id="keys"></table></div></section>

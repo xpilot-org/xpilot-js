@@ -43,3 +43,10 @@ kbd { color:var(--cyan); font-family:var(--mono); }
 .srv.off .jn { visibility:hidden; }
 a.allsrv { color:var(--cyan); text-decoration:none; white-space:nowrap; } a.allsrv:hover { text-decoration:underline; }
 @media (max-width:640px) { .srv { grid-template-columns: 1fr 1fr auto; } }
+.card.mini { max-width:420px; text-align:center; padding:26px 28px; }
+.card.mini #status { color:var(--text, #d6ecff); margin:10px 0 0; font-size:14px; }
+.card.mini .row { justify-content:center; gap:10px; margin-top:16px; }
+.card.mini .row:has(button:not([hidden])) { display:flex; }
+.spin { width:26px; height:26px; margin:0 auto; border-radius:50%; border:2px solid rgba(34,211,238,.25); border-top-color:var(--cyan); animation:spin .9s linear infinite; }
+#join[data-mode=error] .spin { display:none; }
+@keyframes spin { to { transform:rotate(360deg); } }

@@ -20,16 +20,21 @@ const stats = { rafFrames: 0, errors: 0, serverFrames: 0 };
 const dbg = (window as any).__xp = { phase: "idle", fps: 0, serverFps: 0, ping: 0, frames: 0, self: null as any, map: "", players: 0, status: "", errors: 0, kbps: 0, drawMs: 0 };
 window.addEventListener("error", () => { dbg.errors = ++stats.errors; });
 
-// ---------------------------------------------------------------- server list / join dialog
+// ---------------------------------------------------------------- what to join
+// No server picker here: play.xpilot.org's list is the only one. It links to
+//   /native/?server=host[:port]&name=…   (also accepted: ?host=&port=&nick=)
+// and anything else (no server, Leave, disconnect) goes back to "/" when served under /native/.
 const gwBase = qs.get("gw") || `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${location.pathname.startsWith("/native") ? "/native-ws" : "/udp"}`;
-const serversUrl = qs.get("servers") || "servers.json";
-const nameEl = $<HTMLInputElement>("name"), listEl = $("servers"), statusEl = $("status");
-nameEl.value = qs.get("name") || localStorage.getItem("xp.name") || "Pilot" + Math.floor(Math.random() * 900 + 100);
-// ?server=host[:port]&name=... joins immediately (play.xpilot.org's Join ▾ links here); ?autojoin=0 opts out
-const srvParam = (qs.get("server") || "").trim(), srvMatch = /^([A-Za-z0-9.-]+)(?::(\d{2,5}))?$/.exec(srvParam);
-let chosen = { host: srvMatch ? srvMatch[1].toLowerCase() : "game1.xpilot.org", port: +(srvMatch?.[2] || qs.get("port") || 15345) };
+const LOBBY = "/", underLobby = location.pathname.startsWith("/native");
+const srvParam = (qs.get("server") || qs.get("host") || "").trim(), srvMatch = /^([A-Za-z0-9.-]+)(?::(\d{2,5}))?$/.exec(srvParam);
+const target = srvMatch ? { host: srvMatch[1].toLowerCase(), port: +(srvMatch[2] || qs.get("port") || 15345) }
+  : underLobby ? null : { host: "game1.xpilot.org", port: 15345 };   // local dev: no lobby, default to game1
+const nick = ((qs.get("name") || qs.get("nick") || localStorage.getItem("xp.name") || "").replace(/[^\x20-\x7e]/g, "").trim().slice(0, 15))
+  || "Pilot" + Math.floor(Math.random() * 900 + 100);
+const toLobby = () => { if (underLobby) location.replace(LOBBY); };
+const statusEl = $("status");
 
-// ship handling: ?turnspeed=&power= or last used (+/- keys change turn speed, Shift +/- power)
+// ship handling: ?turnspeed=&power= or last used (+/- keys change turn speed, Shift - / Shift numpad+ power)
 const saved = (() => { try { return JSON.parse(localStorage.getItem("xp.tuning") || "{}"); } catch { return {}; } })();
 const tuning = { turnspeed: +(qs.get("turnspeed") || saved.turnspeed || 52), power: +(qs.get("power") || saved.power || 45) };
 function tune(dt: number, dp: number) {
@@ -40,63 +45,47 @@ function tune(dt: number, dp: number) {
 }
 
 function setStatus(s: string) { statusEl.textContent = s; dbg.status = s; }
-async function loadServers() {
-  try {
-    const j = await (await fetch(serversUrl, { cache: "no-store" })).json();
-    const rows = (j.servers || []).filter((s: any) => s.reachable !== false)
-      .sort((a: any, b: any) => (b.compatible - a.compatible) || (b.users - a.users) || (a.host === "game1.xpilot.org" ? -1 : 1));
-    listEl.innerHTML = "";
-    for (const s of rows) {
-      const ok = s.compatible !== false && /^4\.[0-5]/.test(s.version);
-      const row = document.createElement("div");
-      row.className = "srv" + (ok ? "" : " off");
-      row.innerHTML = `<b></b><span class="m"></span><span class="u"></span><span class="v"></span><button class="jn" type="button">Join</button>`;
-      (row.children[0] as HTMLElement).textContent = s.map || "?";
-      (row.children[1] as HTMLElement).textContent = `${s.host}:${s.port}${s.city ? " · " + s.city : ""}`;
-      (row.children[2] as HTMLElement).textContent = `${s.users} ${s.users === 1 ? "pilot" : "pilots"}`;
-      (row.children[3] as HTMLElement).textContent = ok ? s.version : `${s.version} (NG — soon)`;
-      const jb = row.children[4] as HTMLButtonElement; jb.disabled = !ok;
-      jb.setAttribute("aria-label", `Join ${s.map || s.host} (${s.host}:${s.port})`);
-      if (ok) jb.onclick = () => { chosen = { host: s.join || s.host, port: s.port }; join(); };
-      listEl.appendChild(row);
-    }
-    if (!rows.length) listEl.innerHTML = `<div class="empty">Meta server list unavailable — joining ${chosen.host}:${chosen.port}</div>`;
-  } catch { listEl.innerHTML = `<div class="empty">No server list here — joining ${chosen.host}:${chosen.port}</div>`; }
-}
-
 function join() {
-  leave(false);
-  const name = (nameEl.value.trim() || "Pilot").replace(/[^\x20-\x7e]/g, "").slice(0, 15);
-  localStorage.setItem("xp.name", name);
-  setStatus(`connecting to gateway…`);
-  const t = transport = new GatewayTransport(`${gwBase}?host=${encodeURIComponent(chosen.host)}&port=${chosen.port}`);
-  hud.server = `${chosen.host}:${chosen.port}`; $("srv").textContent = hud.server;
-  t.onClose = r => { if (transport === t) { setStatus(r); showJoin(true); } };
+  if (!target) return toLobby();
+  leave();
+  localStorage.setItem("xp.name", nick);
+  overlay("connecting", `Connecting to ${target.host}:${target.port}…`);
+  const t = transport = new GatewayTransport(`${gwBase}?host=${encodeURIComponent(target.host)}&port=${target.port}`);
+  hud.server = `${target.host}:${target.port}`; $("srv").textContent = hud.server;
+  t.onClose = r => { if (transport === t) ended(r); };
   t.onReady = () => {
-    const c = client = new ClassicClient((p, d) => t.send(p, d), { nick: name, contactPort: chosen.port, view: { w: view.viewW, h: view.viewH } });
+    const c = client = new ClassicClient((p, d) => t.send(p, d), { nick, contactPort: target.port, view: { w: view.viewW, h: view.viewH } });
     c.rebind = () => t.rebind();
     c.setTuning(tuning);
     t.onDatagram = (p, d) => c.input(p, d);
-    c.onStatus = s => { setStatus(s); dbg.phase = c.phase; if (c.phase === "playing") { showJoin(false); joinedAt = performance.now(); } };
+    c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); canvas.focus({ preventScroll: true }); } };
     c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; };
     c.onFrame = f => { prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; };
     c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
     c.onPlayers = () => { dbg.players = c.players.size; };
-    c.onClose = r => { if (client === c) { setStatus(r); hud.messages.push({ text: `*** ${r}`, t: performance.now() });
-      if (backToLobby && joinedAt) setTimeout(() => { location.href = "/"; }, 2500); else showJoin(true); } };
+    c.onClose = r => { if (client === c) { hud.messages.push({ text: `*** ${r}`, t: performance.now() }); ended(r); } };
     c.start();
   };
-  showJoin(true);
 }
-function leave(show = true) {
+/** The game ended or never started. After playing: back to the server list. Before: say why, offer Retry / Back. */
+function ended(reason: string) {
+  const played = joinedAt > 0 && client?.phase === "playing";
+  leave();
+  if (played && underLobby) { overlay("connecting", `${reason} — back to the server list…`); setTimeout(toLobby, 1200); }
+  else overlay("error", reason || "Could not connect");
+}
+function leave() {
   client?.close(); transport?.close(); client = null; transport = null; frame = prev = null; dbg.phase = "idle";
-  if (show) { setStatus("left the game"); showJoin(true); }
 }
-function showJoin(on: boolean) { $("join").classList.toggle("hidden", !on); if (on) $("bar").classList.remove("auto"); }
-nameEl.onkeydown = e => { if (e.key === "Enter") join(); e.stopPropagation(); };
-// Launched from play.xpilot.org (?server=…): Leave, or the server dropping us, goes straight back to the lobby (/).
-const backToLobby = !!srvMatch && location.pathname.startsWith("/native");
-$("leave").onclick = () => { if (backToLobby) { leave(false); location.href = "/"; } else leave(); };
+/** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
+function overlay(mode: "connecting" | "error" | null, msg = "") {
+  $("join").classList.toggle("hidden", !mode); $("join").dataset.mode = mode || "";
+  if (mode) { $("bar").classList.remove("auto"); setStatus(msg); }
+  $("retry").hidden = $("back").hidden = mode !== "error";
+}
+$("retry").onclick = () => join();
+$("back").onclick = () => { if (underLobby) location.href = LOBBY; else join(); };
+$("leave").onclick = () => { leave(); if (underLobby) location.href = LOBBY; else overlay("error", "Left the game"); };
 $("help").onclick = () => $("helpbox").classList.toggle("hidden");
 $("helpbox").onclick = () => closeOverlays();
 $("keys").innerHTML = HELP.map(([k, v]) => `<tr><td><kbd>${k}</kbd></td><td>${v}</td></tr>`).join("");
@@ -115,7 +104,7 @@ $("fs").onclick = toggleFullscreen;
 function closeOverlays(): boolean {
   let closed = false;
   if (!$("helpbox").classList.contains("hidden")) { $("helpbox").classList.add("hidden"); closed = true; }
-  if (!$("join").classList.contains("hidden") && client?.phase === "playing") { showJoin(false); closed = true; }
+
   if (closed) { (document.activeElement as HTMLElement | null)?.blur?.(); canvas.focus({ preventScroll: true }); }
   return closed;
 }
@@ -170,5 +159,4 @@ function loop(now: number) {
   drawMs = drawMs * 0.95 + (performance.now() - t0) * 0.05; dbg.drawMs = drawMs;
 }
 requestAnimationFrame(loop);
-loadServers();
-if (qs.get("autojoin") === "1" || (srvMatch && qs.get("autojoin") !== "0")) join(); else showJoin(true);
+if (target) join(); else toLobby();
