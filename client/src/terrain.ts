@@ -92,6 +92,7 @@ const FEAT = [   // per biome: fill, stroke, glow colours
   { fill: "rgba(140,110,30,0.85)", stroke: "rgba(250,220,90,0.5)", glow: "rgba(255,230,90,0.55)" },       // sulfur crusts
 ];
 const CH = 256;
+export const MASK_RES = 3;   // biome mask pixels per block (bilinear-smoothed when drawn)
 
 /** Decorate one crust segment p→q (world px, y up); n = inward unit normal. Depth stays ≤ 7 px inside the wall. */
 function decorate(art: ChunkArt, b: Biome, px: number, py: number, qx: number, qy: number, nx: number, ny: number, seed: number) {
@@ -144,11 +145,15 @@ export class Terrain {
   blockBiome: Uint8Array | null = null; polyBiome: Uint8Array | null = null;
   private chunks = new Map<number, ChunkArt>(); private NX = 1; private NY = 1; private MW = 1; private MH = 1;
   biomesUsed = new Set<number>();
+  /** block maps: continents (island ids), per-block biome bits present (for culling layers), biome layer order + alpha masks
+   *  (MASK_RES px per block, row 0 = world y 0) used to cross-fade provinces */
+  continents = new Set<number>(); islandId: Int32Array | null = null; blockBits: Uint8Array | null = null;
+  layerOrder: number[] = []; masks: HTMLCanvasElement[] = [];
 
   build(m: GameMap | PolyMap, g: CanvasRenderingContext2D) {
     const key = m.setup.name + "|" + m.setup.width + "x" + m.setup.height + "|" + (m instanceof PolyMap ? "p" : "b");
     if (key === this.key) return; this.key = key;
-    this.seed = hashStr(m.setup.name || "xpilot"); this.chunks.clear(); this.biomesUsed.clear(); this.tiles = [];
+    this.seed = hashStr(m.setup.name || "xpilot"); this.chunks.clear(); this.biomesUsed.clear(); this.tiles = []; this.continents.clear(); this.masks = []; this.blend.clear(); this.layerOrder = []; this.blockBits = null;
     this.MW = m.setup.width; this.MH = m.setup.height; this.NX = Math.ceil(this.MW / CH); this.NY = Math.ceil(this.MH / CH);
     if (m instanceof PolyMap) this.buildPoly(m); else this.buildBlocks(m);
     for (let b = 0; b < BIOMES.length; b++) this.tiles.push(this.biomesUsed.has(b) ? g.createPattern(biomeTile(this.seed, b), "repeat") : null);
@@ -181,12 +186,62 @@ export class Terrain {
       }
       let sx = 0, sy = 0; for (const c of cells) { sx += Math.floor(c / Y); sy += c % Y; }
       if (cells.length <= 160) { const b = this.biomeFor(n, (sx / cells.length) * B, (sy / cells.length) * B); for (const c of cells) biome[c] = b; this.biomesUsed.add(b); }
-      else for (const c of cells) {   // a continent (The Globe): its own biome per ~14×14-block province, so crossing it varies
-        const x = Math.floor(c / Y), y = c % Y, b = hash2(this.seed ^ n, Math.floor(x / 14) * 977 + Math.floor(y / 14)) % BIOMES.length;
-        biome[c] = b; this.biomesUsed.add(b);
-      }
+      else this.continents.add(n);   // a continent (The Globe): organic soft-Voronoi provinces, below
       n++;
     }
+    this.islandId = id;
+    // ---- continents: domain-warped soft Voronoi. Province seeds sit on a jittered 12-block grid (brass plating never: it
+    // stays on whole small islands); each sample point is warped by low-frequency noise so borders curve, and weights
+    // are a soft-min over seed distances so neighbouring provinces cross-fade over ~3 blocks instead of a straight cut.
+    const R = MASK_RES, MWd = X * R, MHd = Y * R, nb = BIOMES.length, Wt = new Float32Array(nb * MWd * MHd);
+    const seedB = (isl: number, gx: number, gy: number) => { const h = hash2(this.seed ^ (isl * 0x9e37), gx * 977 + gy * 131); let b = h % (nb - 1); if (b >= 6) b++; return b; };
+    const seedP = (gx: number, gy: number) => { const h = hash2(this.seed, gx * 7331 + gy * 3119); return [(gx + 0.2 + 0.6 * ((h & 1023) / 1023)) * 12, (gy + 0.2 + 0.6 * (((h >> 10) & 1023) / 1023)) * 12]; };
+    const vnoise = (x: number, y: number, o: number) => { const x0 = Math.floor(x), y0 = Math.floor(y), tx = x - x0, ty = y - y0, sx2 = tx * tx * (3 - 2 * tx), sy2 = ty * ty * (3 - 2 * ty);
+      const h = (a: number, b: number) => (hash2(this.seed + o, a * 1619 + b * 31337) & 0xffff) / 0xffff;
+      const t = h(x0, y0) + (h(x0 + 1, y0) - h(x0, y0)) * sx2, u = h(x0, y0 + 1) + (h(x0 + 1, y0 + 1) - h(x0, y0 + 1)) * sx2; return t + (u - t) * sy2; };
+    const tmp = new Float32Array(nb);
+    const islandNear = (x: number, y: number) => {   // own island, or a neighbour's for the empty blocks right next to a wall
+      for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) {
+        let nx = x + dx, ny = y + dy; if (m.wrap) { nx = (nx + X) % X; ny = (ny + Y) % Y; } else if (nx < 0 || nx >= X || ny < 0 || ny >= Y) continue;
+        const j = nx * Y + ny; if (id[j] >= 0) return j; }
+      return -1; };
+    const blockBits = new Uint8Array(X * Y);
+    for (let x = 0; x < X; x++) for (let y = 0; y < Y; y++) {
+      const j = islandNear(x, y); if (j < 0) continue; const isl = id[j];
+      for (let sy = 0; sy < R; sy++) for (let sx = 0; sx < R; sx++) {
+        const o = (y * R + sy) * MWd + (x * R + sx);
+        if (!this.continents.has(isl)) { Wt[biome[j] * MWd * MHd + o] = 1; blockBits[x * Y + y] |= 1 << biome[j]; continue; }
+        const px = x + (sx + 0.5) / R, py = y + (sy + 0.5) / R;
+        const wx = px + 5 * (vnoise(px / 9, py / 9, 1) - 0.5) + 2 * (vnoise(px / 3.5, py / 3.5, 3) - 0.5);
+        const wy = py + 5 * (vnoise(px / 9, py / 9, 2) - 0.5) + 2 * (vnoise(px / 3.5, py / 3.5, 4) - 0.5);
+        const gx = Math.floor(wx / 12), gy = Math.floor(wy / 12); let dmin = 1e9; const ds: [number, number][] = [];
+        for (let a = -1; a <= 1; a++) for (let b2 = -1; b2 <= 1; b2++) { const [qx, qy] = seedP(gx + a, gy + b2), d = Math.hypot(wx - qx, wy - qy); ds.push([d, seedB(isl, gx + a, gy + b2)]); if (d < dmin) dmin = d; }
+        tmp.fill(0); let tot = 0;
+        for (const [d, b] of ds) { const w = Math.exp(-(d - dmin) / 0.9); tmp[b] += w; tot += w; }
+        for (let b = 0; b < nb; b++) if (tmp[b] > 0) { const w = tmp[b] / tot; Wt[b * MWd * MHd + o] = w; if (w > 0.01) blockBits[x * Y + y] |= 1 << b; }
+      }
+      if (this.continents.has(isl) && id[x * Y + y] >= 0) {   // primary biome (rim colour + surface features) = strongest at the block centre
+        let best = 0, bw = -1; const o0 = (y * R + (R >> 1)) * MWd + (x * R + (R >> 1));
+        for (let b = 0; b < nb; b++) { const w = Wt[b * MWd * MHd + o0]; if (w > bw) { bw = w; best = b; } }
+        biome[x * Y + y] = best; this.biomesUsed.add(best);
+      }
+    }
+    for (let i = 0; i < X * Y; i++) for (let b = 0; b < nb; b++) if (blockBits[i] & (1 << b)) this.biomesUsed.add(b);
+    // layers: the first used biome is the base (drawn opaque); every later one is laid over it with
+    // alpha_k = w_k / (w_1 + … + w_k), which composites to exactly the weighted mix of all of them
+    const order = [...this.biomesUsed].sort((a, b) => a - b); this.layerOrder = order; this.masks = [];
+    const cum = new Float32Array(MWd * MHd);
+    order.forEach((b, li) => {
+      const c = mk(MWd, MHd), g2 = c.getContext("2d")!, img = g2.createImageData(MWd, MHd), d = img.data, base = b * MWd * MHd;
+      for (let o = 0; o < MWd * MHd; o++) {
+        const w = Wt[base + o]; cum[o] += w;
+        const a = li === 0 ? 1 : cum[o] > 0 ? w / cum[o] : 0;
+        // image row 0 = world y 0 (drawn with a y-flipped transform)
+        d[4 * o] = d[4 * o + 1] = d[4 * o + 2] = 255; d[4 * o + 3] = Math.round(a * 255);
+      }
+      g2.putImageData(img, 0, 0); this.masks.push(c);
+    });
+    this.blockBits = blockBits;
     this.blockBiome = biome;
     // crust segments: outline edges facing open space (edges bits: 1 up, 2 right, 4 down, 8 left) and slope diagonals
     for (let x = 0; x < X; x++) for (let y = 0; y < Y; y++) {
@@ -229,6 +284,33 @@ export class Terrain {
     this.polyBiome = pb;
   }
   /** rock pattern for a biome, anchored to world space by the given matrix values */
+  /** Pre-blended rock for one 256×256 world chunk of a block map (continent provinces cross-faded through their masks).
+   *  Built lazily the first time it is in view, kept in a small LRU; drawn with one drawImage per chunk per frame. */
+  private blend = new Map<number, HTMLCanvasElement>(); private bscr: HTMLCanvasElement | null = null;
+  blendChunk(m: GameMap, cx: number, cy: number): HTMLCanvasElement | null {
+    if (!this.masks.length || !this.blockBits) return null;
+    const NX = Math.ceil(this.MW / CH), NY = Math.ceil(this.MH / CH);
+    cx = ((cx % NX) + NX) % NX; cy = ((cy % NY) + NY) % NY;
+    const key = cy * NX + cx; let c = this.blend.get(key);
+    if (c) { this.blend.delete(key); this.blend.set(key, c); return c; }
+    let bits = 0; const bx0 = Math.floor(cx * CH / B), bx1 = Math.min(m.X - 1, Math.floor(((cx + 1) * CH - 1) / B)), by0 = Math.floor(cy * CH / B), by1 = Math.min(m.Y - 1, Math.floor(((cy + 1) * CH - 1) / B));
+    for (let x = Math.max(0, bx0 - 1); x <= Math.min(m.X - 1, bx1 + 1); x++) for (let y = Math.max(0, by0 - 1); y <= Math.min(m.Y - 1, by1 + 1); y++) bits |= this.blockBits[x * m.Y + y];
+    c = mk(CH, CH); const g = c.getContext("2d")!, x0 = cx * CH, y0 = cy * CH;
+    const sc = this.bscr || (this.bscr = mk(CH, CH)), sg = sc.getContext("2d")!, q = B / MASK_RES;
+    const W = m.X * B, H = m.Y * B;
+    this.layerOrder.forEach((b, li) => {
+      const pat = this.tiles[b]; if (!pat || (li > 0 && !(bits & (1 << b)))) return;
+      pat.setTransform(new DOMMatrix([1, 0, 0, -1, -x0, y0 + CH]));
+      if (li === 0) { g.fillStyle = pat; g.fillRect(0, 0, CH, CH); return; }
+      sg.setTransform(1, 0, 0, 1, 0, 0); sg.globalCompositeOperation = "source-over"; sg.clearRect(0, 0, CH, CH); sg.imageSmoothingEnabled = true; sg.imageSmoothingQuality = "high";
+      for (const ax of m.wrap ? [-1, 0, 1] : [0]) for (const ay of m.wrap ? [-1, 0, 1] : [0]) {
+        sg.setTransform(q, 0, 0, -q, ax * W - x0, y0 + CH - ay * H); sg.drawImage(this.masks[li], 0, 0); }
+      sg.setTransform(1, 0, 0, 1, 0, 0); sg.globalCompositeOperation = "source-in"; sg.fillStyle = pat; sg.fillRect(0, 0, CH, CH);
+      g.drawImage(sc, 0, 0);
+    });
+    this.blend.set(key, c); if (this.blend.size > 96) this.blend.delete(this.blend.keys().next().value!);
+    return c;
+  }
   pattern(b: number, a: number, d: number, e: number, f: number): CanvasPattern | null {
     const p = this.tiles[b]; if (!p) return null; p.setTransform(new DOMMatrix([a, 0, 0, d, e, f])); return p;
   }

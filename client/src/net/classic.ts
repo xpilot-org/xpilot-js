@@ -227,7 +227,7 @@ export class ClassicClient {
   /** Ship handling sent on PLAY and whenever it changes (Client_power / Send_power etc. in the C client). Classic
    *  defaults are power 45 / turnSpeed 35; on a 14 fps 4.5.x server (turning is per server tick) 35 feels sluggish,
    *  so the native client defaults to a snappier 52 (server range 4..64) and lets you change it (+/- keys). */
-  tuning = { power: 45, powerS: 35, turnspeed: 52, turnspeedS: 35, turnresistance: 0.12, turnresistanceS: 0.12 };
+  tuning = { power: 45, powerS: 35, turnspeed: 30, turnspeedS: 35, turnresistance: 0.12, turnresistanceS: 0.12 };
   setTuning(t: Partial<ClassicClient["tuning"]>) {
     const T = this.tuning; Object.assign(T, t);
     T.power = Math.max(5, Math.min(55, T.power)); T.powerS = Math.max(5, Math.min(55, T.powerS));

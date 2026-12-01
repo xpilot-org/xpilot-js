@@ -66,9 +66,9 @@ kbd { display:inline-block; min-width:1.9em; padding:2px 7px 3px; margin:0 2px; 
 a.allsrv { color:var(--cyan); text-decoration:none; white-space:nowrap; } a.allsrv:hover { text-decoration:underline; }
 @media (max-width:640px) { .srv { grid-template-columns: 1fr 1fr auto; } }
 .card.mini { width:400px; max-width:92vw; box-sizing:border-box; padding:24px 26px; display:flex; flex-direction:column; align-items:stretch; }
-/* connection log: fixed 6-line window, newest at the bottom, older lines fade out at the top; never resizes */
-.clog { list-style:none; margin:0; padding:0; height:126px; overflow:hidden; display:flex; flex-direction:column; justify-content:flex-end;
-  font-size:13px; line-height:21px; text-align:left; -webkit-mask-image:linear-gradient(to bottom, transparent 0, #000 34px); mask-image:linear-gradient(to bottom, transparent 0, #000 34px); }
+/* connection log: fixed 6-line window; lines start at the top and flow down (oldest dropped when full); never resizes */
+.clog { list-style:none; margin:0; padding:0; height:126px; overflow:hidden; display:flex; flex-direction:column; justify-content:flex-start;
+  font-size:13px; line-height:21px; text-align:left; }
 .clog li { position:relative; padding-left:22px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:none; color:var(--text, #d6ecff); }
 .clog li::before { position:absolute; left:2px; top:0; width:14px; text-align:center; }
 .clog li.done, .clog li.stop { color:var(--dim); }
@@ -77,7 +77,7 @@ a.allsrv { color:var(--cyan); text-decoration:none; white-space:nowrap; } a.alls
 .clog li.err { color:#ffb4a8; white-space:normal; }
 .clog li.err::before { content:"✕"; color:#ff6b5a; }
 .clog li.cur::before { content:""; left:3px; top:5px; width:9px; height:9px; border-radius:50%; border:2px solid rgba(34,211,238,.25); border-top-color:var(--cyan); animation:spin .9s linear infinite; }
-.card.mini .row { justify-content:center; gap:10px; margin-top:16px; min-height:36px; }
+.card.mini .row { justify-content:center; gap:10px; margin-top:auto; padding-top:16px; min-height:36px; }
 #join[data-mode=connecting] .card.mini .row { visibility:hidden; }
 .card.mini .row button { box-sizing:border-box; height:36px; min-width:112px; padding:0 18px; display:inline-flex; align-items:center; justify-content:center;
   font-size:13px; line-height:1; border-radius:8px; font-weight:600; }

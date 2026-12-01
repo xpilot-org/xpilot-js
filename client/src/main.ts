@@ -70,10 +70,13 @@ const statusEl = $("status");
 
 // ship handling: ?turnspeed=&power= or last used (+/- keys change turn speed, Shift - / Shift numpad+ power)
 const saved = (() => { try { return JSON.parse(localStorage.getItem("xp.tuning") || "{}"); } catch { return {}; } })();
-const tuning = { turnspeed: +(qs.get("turnspeed") || saved.turnspeed || 52), power: +(qs.get("power") || saved.power || 45) };
+// default turn speed 30 (classic default 35 with turnResistance 0.12; 52 was too twitchy at 50 Hz). A stored value only
+// counts if the pilot chose it with +/− (older builds stored the 52 default without the "user" flag).
+const DEF_TURN = 30, DEF_POWER = 45;
+const tuning = { turnspeed: +(qs.get("turnspeed") || (saved.user ? saved.turnspeed : 0) || DEF_TURN), power: +(qs.get("power") || (saved.user ? saved.power : 0) || DEF_POWER) };
 function tune(dt: number, dp: number) {
   tuning.turnspeed = Math.max(4, Math.min(64, tuning.turnspeed + dt)); tuning.power = Math.max(5, Math.min(55, tuning.power + dp));
-  localStorage.setItem("xp.tuning", JSON.stringify(tuning));
+  localStorage.setItem("xp.tuning", JSON.stringify({ ...tuning, user: true }));
   client?.setTuning(dt ? { turnspeed: tuning.turnspeed } : { power: tuning.power });
   hud.messages.push({ text: dt ? `Turn speed ${tuning.turnspeed}` : `Power ${tuning.power}`, t: performance.now() });
 }
@@ -92,7 +95,7 @@ function setStatus(s: string, stop = false, error = false) {
   if (last && last.classList.contains("cur") && !error && stepKey(last.textContent || "") === stepKey(s)) { last.textContent = s; return; }
   if (last && last.classList.contains("cur")) { last.classList.remove("cur"); last.classList.add(error ? "stop" : "done"); }
   const li = document.createElement("li"); li.textContent = s; li.className = error ? "err" : "cur"; statusEl.appendChild(li);
-  while (statusEl.children.length > 12) statusEl.firstElementChild!.remove();
+  while (statusEl.children.length > 6 || (statusEl.children.length > 1 && statusEl.scrollHeight > statusEl.clientHeight)) statusEl.firstElementChild!.remove();
 }
 function clearLog() { statusEl.textContent = ""; }
 function join() {
