@@ -138,7 +138,7 @@ function session(ws, ip, host, addr, contactPort) {
     up += data.length - 2;
     udp.send(data.subarray(2), port, addr);
   });
-  const idle = setInterval(() => { if (Date.now() - last > IDLE_MS) ws.close(4408, "idle"); }, 5000);
+  const idle = setInterval(() => { if (Date.now() - last > IDLE_MS) ws.close(4408, "Disconnected after being idle."); }, 5000);
   ws.on("close", () => {
     clearInterval(idle); try { udp.close(); } catch {}
     sessions.delete(ws); const n = (perIp.get(ip) || 1) - 1; n ? perIp.set(ip, n) : perIp.delete(ip);

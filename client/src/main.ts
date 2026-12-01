@@ -75,10 +75,15 @@ function tune(dt: number, dp: number) {
   tuning.turnspeed = Math.max(4, Math.min(64, tuning.turnspeed + dt)); tuning.power = Math.max(5, Math.min(55, tuning.power + dp));
   localStorage.setItem("xp.tuning", JSON.stringify(tuning));
   client?.setTuning(dt ? { turnspeed: tuning.turnspeed } : { power: tuning.power });
-  hud.messages.push({ text: dt ? `turn speed ${tuning.turnspeed}` : `power ${tuning.power}`, t: performance.now() });
+  hud.messages.push({ text: dt ? `Turn speed ${tuning.turnspeed}` : `Power ${tuning.power}`, t: performance.now() });
 }
 
-function setStatus(s: string) { statusEl.textContent = s; dbg.status = s; }
+/** Sentence case for everything shown (server QUIT reasons arrive lower-case too); finished errors end with a full stop. */
+function sentence(s: string, stop = false) {
+  s = s.trim(); if (!s) return s; s = s[0].toUpperCase() + s.slice(1);
+  return stop && !/[.!?…)]$/.test(s) ? s + "." : s;
+}
+function setStatus(s: string, stop = false) { s = sentence(s, stop); statusEl.textContent = s; dbg.status = s; }
 function join() {
   if (!target) return toLobby();
   leave();
@@ -97,7 +102,7 @@ function join() {
     c.onFrame = f => { prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f); };
     c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
     c.onPlayers = () => { dbg.players = c.players.size; };
-    c.onClose = r => { if (client === c) { hud.messages.push({ text: `*** ${r}`, t: performance.now() }); ended(r); } };
+    c.onClose = r => { if (client === c) { hud.messages.push({ text: `*** ${sentence(r, true)}`, t: performance.now() }); ended(r); } };
     c.start();
   };
 }
@@ -105,8 +110,8 @@ function join() {
 function ended(reason: string) {
   const played = joinedAt > 0 && client?.phase === "playing";
   leave();
-  if (played && underLobby) { overlay("connecting", `${reason} — back to the server list…`); setTimeout(toLobby, 1200); }
-  else overlay("error", reason || "Could not connect");
+  if (played && underLobby) { overlay("connecting", `${sentence(reason).replace(/[.!]$/, "")} — back to the server list…`); setTimeout(toLobby, 1200); }
+  else overlay("error", reason || "Could not connect.");
 }
 function leave() {
   client?.close(); transport?.close(); client = null; transport = null; frame = prev = null; hist.length = 0; lastTs = 0; tickEst = 0; dbg.phase = "idle";
@@ -114,12 +119,12 @@ function leave() {
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
 function overlay(mode: "connecting" | "error" | null, msg = "") {
   $("join").classList.toggle("hidden", !mode); $("join").dataset.mode = mode || "";
-  if (mode) { $("bar").classList.remove("auto"); setStatus(msg); }
+  if (mode) { $("bar").classList.remove("auto"); setStatus(msg, mode === "error"); }
   $("retry").hidden = $("back").hidden = mode !== "error";
 }
 $("retry").onclick = () => join();
 $("back").onclick = () => { if (underLobby) location.href = LOBBY; else join(); };
-$("leave").onclick = () => { leave(); if (underLobby) location.href = LOBBY; else overlay("error", "Left the game"); };
+$("leave").onclick = () => { leave(); if (underLobby) location.href = LOBBY; else overlay("error", "You left the game."); };
 $("help").onclick = () => { $("helpbox").classList.toggle("hidden"); syncHint(); };
 $("helpbox").onclick = () => closeOverlays();
 $("keys").innerHTML = HELP.map(([k, v]) => `<tr><td>${keycaps(k)}</td><td>${v}</td></tr>`).join("");

@@ -19,7 +19,7 @@ export class GatewayTransport {
       this.bytesIn += b.length;
       this.onDatagram((b[0] << 8) | b[1], b.subarray(2));
     };
-    ws.onclose = e => this.onClose(e.reason || (this.ready ? "gateway connection closed" : "cannot reach gateway"));
+    ws.onclose = e => this.onClose(e.reason || (this.ready ? "Gateway connection closed." : "Cannot reach the gateway."));
     ws.onerror = () => {};
   }
   send(port: number, data: Uint8Array) {

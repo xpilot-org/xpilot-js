@@ -97,7 +97,7 @@ export class ClassicClient {
 
   start() {
     this.phase = "contact"; this.tries = 0;
-    this.status(`contacting server…`);
+    this.status(`Contacting server…`);
     this.sendContact();
     this.timer = setInterval(() => this.tick(), 250);
   }
@@ -131,7 +131,7 @@ export class ClassicClient {
     if (this.phase === "contact" || this.phase === "queue") {
       const every = this.phase === "queue" && this.queuePos > 0 ? 10000 : 1000;
       if (t - this.lastTry > every) {
-        if (++this.tries > 15 && this.phase === "contact") return this.finish("no answer from server");
+        if (++this.tries > 15 && this.phase === "contact") return this.finish("No answer from server.");
         this.lastTry = t; this.phase === "contact" ? this.sendContact() : this.sendEnter();
       }
     } else if (this.phase === "verify") {
@@ -142,15 +142,15 @@ export class ClassicClient {
         if (this.rejoins < this.opts.maxRejoins && this.tries >= 1) {
           this.rejoins++; this.loginPort = 0; this.queuePos = -1; this.tries = 0; this.lastTry = t;
           this.nick = this.baseNick.slice(0, 13) + (this.rejoins + 1);
-          this.status(`no verify reply; retrying with a fresh socket as ${this.nick} (${this.rejoins}/${this.opts.maxRejoins})…`);
+          this.status(`No verify reply; retrying with a fresh socket as ${this.nick} (${this.rejoins}/${this.opts.maxRejoins})…`);
           if (this.rebind) { this.rebind(); this.phase = "contact"; this.sendContact(); }
           else { this.phase = "queue"; this.sendEnter(); }
           return;
         }
-        if (++this.tries > 6) return this.finish("server did not verify us"); this.lastTry = t; this.sendVerify();
+        if (++this.tries > 6) return this.finish("Server did not verify us."); this.lastTry = t; this.sendVerify();
       }
     } else if (this.phase === "play") {
-      if (t - this.lastTry > 1500) { if (++this.tries > 10) return this.finish("server did not start play"); this.lastTry = t; this.sendPlay(); }
+      if (t - this.lastTry > 1500) { if (++this.tries > 10) return this.finish("Server did not start play."); this.lastTry = t; this.sendPlay(); }
     } else if (this.phase === "playing") {
       // keep-alive / resend unacked keyboard (server drops idle clients; netclient.c resends every frame)
       if (this.keyAck < this.keyChange && t - this.lastSendAt > 120) this.sendKeyboard();
@@ -165,7 +165,7 @@ export class ClassicClient {
     if (srcPort === this.opts.contactPort && (this.phase === "contact" || this.phase === "queue" || !this.loginPort)) return this.contactReply(data);
     if (srcPort !== this.loginPort || this.phase === "closed") return;
     try { this.gamePacket(data); }
-    catch (e) { if (!(e instanceof Incomplete)) { console.error(e); this.finish("protocol error: " + (e as Error).message); } }
+    catch (e) { if (!(e instanceof Incomplete)) { console.error(e); this.finish("Protocol error: " + (e as Error).message); } }
   }
 
   private contactReply(data: Uint8Array) {
@@ -178,13 +178,13 @@ export class ClassicClient {
       if (status === E_VERSION && this.clientVersion !== 0x4501) {   // speak classic instead
         this.clientVersion = 0x4501; this.tries = 0; this.lastTry = now(); this.sendContact(); return;
       }
-      if (status !== 0) return this.finish(`server refused contact: ${CONTACT_STATUS[status] || status}`);
+      if (status !== 0) return this.finish(`Server refused contact: ${CONTACT_STATUS[status] || status}`);
       this.serverVersion = magicVersion(magic);
       this.version = Math.min(this.clientVersion, this.serverVersion);   // the server talks to us in our version
       this.clientVersion = this.version;   // and every later packet (enter, verify) must carry that same magic
       // (a classic 4.5.x server answers our 0x4F15 contact with its own 0x4501 magic instead of E_VERSION)
       this.phase = "queue"; this.tries = 0; this.lastTry = now();
-      this.status(`server ${this.serverVersion.toString(16)} · protocol ${this.version.toString(16)}${this.isPoly ? " (NG polygon)" : ""}; joining as ${this.nick}…`);
+      this.status(`Server ${this.serverVersion.toString(16)} · protocol ${this.version.toString(16)}${this.isPoly ? " (NG polygon)" : ""}; joining as ${this.nick}…`);
       this.sendEnter();
     } else if (replyTo === ENTER_QUEUE_pack || replyTo === ENTER_GAME_pack) {
       if (status === 0x08 && this.phase === "queue" && this.tries < 5) {   // name in use: add a digit and retry
@@ -193,15 +193,15 @@ export class ClassicClient {
       if (status === E_VERSION && this.clientVersion !== 0x4501 && this.phase === "queue") {   // start over speaking classic
         this.clientVersion = this.version = 0x4501; this.phase = "contact"; this.tries = 0; this.lastTry = now(); this.sendContact(); return;
       }
-      if (status !== 0) return this.finish(`server refused join: ${CONTACT_STATUS[status] || status}`);
+      if (status !== 0) return this.finish(`Server refused join: ${CONTACT_STATUS[status] || status}`);
       const v = r.left >= 2 ? r.u16() : 0;
       if (replyTo === ENTER_QUEUE_pack) {
-        if (this.queuePos !== v) this.status(v > 0 ? `queued at position ${v}…` : "entering game…");
+        if (this.queuePos !== v) this.status(v > 0 ? `Queued at position ${v}…` : "Entering game…");
         this.queuePos = v; return;
       }
       if (this.phase !== "queue" || !v) return;
       this.loginPort = v; this.phase = "verify"; this.tries = 0; this.lastTry = now();
-      this.status(`login port ${v}; verifying…`);
+      this.status(`Login port ${v}; verifying…`);
       this.sendVerify();
     }
   }
@@ -387,7 +387,7 @@ export class ClassicClient {
         if (fs) fs.fuel = fuel << 8; if (this.w.length < 500) this.w.c(PKT.ACK_FUEL).l(this.lastLoops).h(num); return true; }
       case PKT.CANNON: { r.u8(); const num = r.u16(), dead = r.u16(); const c = this.map?.cannons[num];
         if (c) c.deadTime = dead; if (this.w.length < 500) this.w.c(PKT.ACK_CANNON).l(this.lastLoops).h(num); return true; }
-      case PKT.QUIT: { r.u8(); let reason = "server closed connection"; try { reason = r.str(); } catch {} this.finish(reason); return false; }
+      case PKT.QUIT: { r.u8(); let reason = "Server closed the connection."; try { reason = r.str(); } catch {} this.finish(reason); return false; }
       default:
         this.stats.dropped++; return false;   // unknown packet: drop rest of datagram, like Net_packet()
     }
@@ -412,10 +412,10 @@ export class ClassicClient {
     if (this.phase === "verify") {
       if (r.u8() !== PKT.REPLY) throw new Error("expected verify reply");
       const replyTo = r.u8(), result = r.u8();
-      if (replyTo !== PKT.VERIFY || result !== PKT.SUCCESS) { this.finish(`verification failed (${result})`); return false; }
+      if (replyTo !== PKT.VERIFY || result !== PKT.SUCCESS) { this.finish(`Verification failed (${result})`); return false; }
       if (r.u8() !== PKT.MAGIC) throw new Error("expected magic");
       r.u32();
-      this.phase = "setup"; this.status("receiving map…");
+      this.phase = "setup"; this.status("Receiving map…");
       return true;
     }
     if (this.phase === "setup") {
@@ -425,7 +425,7 @@ export class ClassicClient {
         s.dataUrl = r.str(4096);
         if (s.mapDataLen <= 0 || s.width <= 0 || s.height <= 0) throw new Error("bad map specs");
         s.x = Math.ceil(s.width / 35); s.y = Math.ceil(s.height / 35); this.setupHdr = s;
-        this.status(`receiving polygon map "${s.name}" (${s.width}×${s.height} px, ${s.mapDataLen} bytes)…`);
+        this.status(`Receiving polygon map "${s.name}" (${s.width}×${s.height} px, ${s.mapDataLen} bytes)…`);
         return true;
       }
       if (!this.setupHdr) {
@@ -433,7 +433,7 @@ export class ClassicClient {
           name: r.str(), author: r.str(), width: 0, height: 0 };
         if (s.mapDataLen <= 0 || s.x <= 0 || s.y <= 0 || s.mapDataLen > s.x * s.y) throw new Error("bad map specs");
         s.width = s.x * 35; s.height = s.y * 35; this.setupHdr = s;
-        this.status(`receiving map "${s.name}" (${s.x}×${s.y}, ${s.mapDataLen} bytes)…`);
+        this.status(`Receiving map "${s.name}" (${s.x}×${s.y}, ${s.mapDataLen} bytes)…`);
         return true;   // commit the header; the map bytes may arrive in later reliable chunks
       }
       const s = this.setupHdr;
@@ -441,14 +441,14 @@ export class ClassicClient {
       const raw = r.bytes(s.mapDataLen);
       if (this.isPoly) {
         this.setup = s; this.map = new PolyMap(s, raw.slice()); this.onMap(this.map);
-        this.phase = "play"; this.tries = 0; this.lastTry = now(); this.status("starting play…");
+        this.phase = "play"; this.tries = 0; this.lastTry = now(); this.status("Starting play…");
         this.sendPlay();
         return true;
       }
       const data = s.mapOrder === 3 ? raw.slice() : uncompressMap(raw, s.mapDataLen, s.x * s.y);
       if (s.mapOrder !== 1 && s.mapOrder !== 3) throw new Error("unknown map order " + s.mapOrder);
       this.setup = s; this.map = new GameMap(s, data); this.onMap(this.map);
-      this.phase = "play"; this.tries = 0; this.lastTry = now(); this.status("starting play…");
+      this.phase = "play"; this.tries = 0; this.lastTry = now(); this.status("Starting play…");
       this.sendPlay();
       return true;
     }
@@ -457,8 +457,8 @@ export class ClassicClient {
       case PKT.REPLY: {
         r.u8(); const replyTo = r.u8(), result = r.u8();
         if (replyTo === PKT.PLAY && this.phase === "play") {
-          if (result !== PKT.SUCCESS) { this.finish(`start play not allowed (${result})`); return false; }
-          this.phase = "playing"; this.status("playing"); this.sendKeyboard();
+          if (result !== PKT.SUCCESS) { this.finish(`Start play not allowed (${result})`); return false; }
+          this.phase = "playing"; this.status("Playing"); this.sendKeyboard();
         }
         return true;
       }
@@ -486,7 +486,7 @@ export class ClassicClient {
       case PKT.WAR: r.u8(); r.i16(); r.i16(); return true;
       case PKT.SEEK: r.u8(); r.i16(); r.i16(); r.i16(); return true;
       case PKT.BASE: { r.u8(); const id = r.i16(), num = r.u16(); const m = this.map; if (m && m.bases[num]) { for (const b of m.bases) if (b.id === id) b.id = -1; m.bases[num].id = id; } return true; }
-      case PKT.QUIT: { r.u8(); let reason = "server closed connection"; try { reason = r.str(); } catch {} this.finish(reason); return false; }
+      case PKT.QUIT: { r.u8(); let reason = "Server closed the connection."; try { reason = r.str(); } catch {} this.finish(reason); return false; }
       case PKT.STRING: r.u8(); r.u8(); r.u16(); r.u16(); return true;
       case PKT.SCORE_OBJECT: { r.u8(); if (this.version < 0x4500) r.i16(); else r.i32(); r.u16(); r.u16(); r.str(); return true; }
       case PKT.TALK_ACK: { r.u8(); const ack = r.i32(); if (ack >= this.talkPending) this.talkPending = 0; return true; }
