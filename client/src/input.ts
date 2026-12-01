@@ -16,12 +16,31 @@ export const BINDINGS: Record<string, number[]> = {
   KeyJ: [K.EMERGENCY_THRUST], KeyG: [K.EMERGENCY_SHIELD], Comma: [K.TRACTOR_BEAM], Period: [K.PRESSOR_BEAM],
   KeyK: [K.CLEAR_MODIFIERS], Pause: [K.PAUSE], Backquote: [K.REPROGRAM],
 };
-export const HELP: [string, string][] = [
-  ["A / ←", "turn left"], ["S / →", "turn right"], ["Shift / ↑", "thrust"], ["Enter", "fire"], ["Space", "shield"],
-  ["F / Ctrl", "refuel · repair · connect ball"], ["Tab", "drop mine"], ["\\ ' ; /", "missile · torpedo · heat · laser"],
-  ["PgDn / PgUp / ↓", "lock next / prev / closest"], ["D", "drop ball"], ["Del", "cloak"], ["[", "ECM"],
-  ["T · O · Q · P", "transporter · deflector · hyperjump · phasing"], ["J · G", "emergency thrust · shield"],
-  ["H / Home", "change home base"], ["+ / −", "turn speed faster / slower"], ["Shift −", "less power"], ["Esc", "close this · swap settings in game"], ["End", "self destruct"], ["Pause", "pause"], ["M", "talk"], ["F11 / ⛶", "full screen"], ["0 · 9 · 8", "zoom in · out · reset (or mouse wheel / pinch)"],
+export type HelpSection = { title: string; rows: [string, string][] };
+/** Grouped key list for the Keys overlay. Every label matches a real binding in BINDINGS or main.ts. */
+export const HELP: HelpSection[] = [
+  { title: "Flight & Combat", rows: [
+    ["A / ←", "turn left"], ["S / →", "turn right"], ["Shift / ↑", "thrust"],
+    ["Enter", "fire"], ["Space", "shield"], ["F / Ctrl", "refuel, repair, connect ball"],
+    ["Tab", "drop mine"], ["D", "drop ball"], ["\\", "missile"], ["'", "torpedo"],
+    [";", "heat seeker"], ["/", "laser"], ["Del", "cloak"],
+    ["PgDn / PgUp / ↓", "lock next / prev / closest"],
+  ]},
+  { title: "Specials & Items", rows: [
+    ["[", "ECM"], ["]", "detach mine"], ["Ctrl =", "detonate mines"],
+    ["T", "transporter"], ["O", "deflector"], ["Q", "hyperjump"], ["P", "phasing"],
+    ["J", "emergency thrust"], ["G", "emergency shield"], ["H / Home", "change home base"],
+  ]},
+  { title: "Ship Tuning", rows: [
+    ["= / −", "turn speed faster / slower"],
+    ["Shift = / Shift −", "power more / less"],
+  ]},
+  { title: "View & Game", rows: [
+    ["0 / 9 / 8", "zoom in / out / reset"],
+    ["Wheel / pinch", "zoom"],
+    ["F11 / ⛶", "full screen"], ["M", "talk"],
+    ["Esc", "close this · swap settings"], ["End", "self destruct"], ["Pause", "pause"],
+  ]},
 ];
 
 /** Starter keys for the bottom-right hint card. */
@@ -34,4 +53,24 @@ export function keycaps(keys: string): string {
     const sep = part.trim(); if (sep === "/" || sep === "·") return `<i class="ksep">${sep === "/" ? "or" : "·"}</i>`;
     return part.split(/\s+/).filter(Boolean).map(k => `<kbd>${esc(k)}</kbd>`).join("");
   }).join("");
+}
+
+/** Ship tuning from a keyboard event: [Δturnspeed, Δpower], or null if this key is not a tuning key.
+ *  Laptop (no numpad):  = / −  turn faster / slower;  Shift = / Shift −  power more / less.
+ *  Numpad (classic):  + / −  turn;  * / ÷  power;  Shift + / Shift −  also power.
+ *  Ctrl/Meta/Alt are left alone so Ctrl = can still detonate mines. */
+export function tuneKey(e: { key: string; code: string; shiftKey: boolean; altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean }): [number, number] | null {
+  if (e.ctrlKey || e.metaKey || e.altKey) return null;
+  const sh = e.shiftKey, c = e.code, k = e.key;
+  if (c === "NumpadMultiply" || (sh && (c === "Equal" || c === "NumpadAdd" || k === "+"))) return [0, 5];
+  if (c === "NumpadDivide" || (sh && (c === "Minus" || c === "NumpadSubtract"))) return [0, -5];
+  if (c === "Equal" || c === "NumpadAdd" || k === "+") return [4, 0];
+  if (c === "Minus" || c === "NumpadSubtract") return [-4, 0];
+  return null;
+}
+
+/** Markup for the Keys overlay: sectioned two-column list of keycaps + descriptions. */
+export function helpHTML(): string {
+  return HELP.map(sec => `<section><h3>${esc(sec.title)}</h3><ul>${sec.rows.map(([k, v]) =>
+    `<li><span class="kc">${keycaps(k)}</span><span class="kd">${esc(v)}</span></li>`).join("")}</ul></section>`).join("");
 }

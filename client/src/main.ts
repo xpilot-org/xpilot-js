@@ -5,7 +5,7 @@ import { authority, connectTransport, lookupListing, type DatagramTransport, typ
 import { parseJoinTarget, type JoinTarget } from "./net/target";
 import type { InfinityWebSocketTransport } from "./net/infinity";
 import { Renderer, Hud } from "./render";
-import { BINDINGS, HELP, STARTER, keycaps } from "./input";
+import { BINDINGS, STARTER, helpHTML, keycaps, tuneKey } from "./input";
 import { getPref, setPref, callsign } from "./prefs";
 import { KEY } from "./net/proto";
 import { clamp } from "./util";
@@ -80,7 +80,7 @@ if (qs.has("name") || qs.has("nick")) {
 const toLobby = () => { if (underLobby) location.replace(LOBBY); };
 const statusEl = $("status");
 
-// ship handling: ?turnspeed=&power= or last used (+/- keys change turn speed, Shift - / Shift numpad+ power)
+// ship handling: ?turnspeed=&power= or last used (=/− turn speed, Shift = / Shift − power; numpad +/− and */÷ too)
 
 // default turn speed 40 with turnresistance 0.22 (classic 0.12 lets the spin coast after A/S is released, which is what
 // overshot at 52; 30 felt slow). Only values the pilot chose with +/− are saved (older builds' xp.tuning is ignored).
@@ -183,7 +183,7 @@ $("back").onclick = () => { if (underLobby) location.href = LOBBY; else join(); 
 $("leave").onclick = () => { leave(); if (underLobby) location.href = LOBBY; else overlay("error", "You left the game."); };
 $("help").onclick = () => { $("helpbox").classList.toggle("hidden"); syncHint(); };
 $("helpbox").onclick = () => closeOverlays();
-$("keys").innerHTML = HELP.map(([k, v]) => `<tr><td>${keycaps(k)}</td><td>${v}</td></tr>`).join("");
+$("keys").innerHTML = helpHTML();
 // bottom-right starter-key card; "More" opens the full list (Esc / click closes it)
 $("hintkeys").innerHTML = STARTER.map(([k, v]) => `<li>${keycaps(k)}<span>${v}</span></li>`).join("");
 // Hint states: "starter" card (first time) → "?" collapses it to a round "?" button for good; from then on "?"
@@ -235,8 +235,8 @@ addEventListener("keydown", e => {
   }
   if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); hud.talk = ""; return; }
   if (e.code === "Slash" && e.shiftKey) { toggleKeys(); return; }
-  if (e.key === "+" || e.code === "NumpadAdd") { e.preventDefault(); tune(e.shiftKey && e.code === "NumpadAdd" ? 0 : 4, e.shiftKey && e.code === "NumpadAdd" ? 5 : 0); return; }
-  if (e.code === "Minus" || e.code === "NumpadSubtract") { e.preventDefault(); e.shiftKey ? tune(0, -5) : tune(-4, 0); return; }
+  const adj = tuneKey(e);
+  if (adj) { e.preventDefault(); tune(adj[0], adj[1]); return; }
   if (!e.ctrlKey && !e.metaKey && (e.code === "Digit9" || e.code === "Digit0" || e.code === "Digit8")) {
     e.preventDefault(); if (e.code === "Digit8") { R.setZoom(1); showZoom(); } else zoomBy(e.code === "Digit0" ? 1.2 : 1 / 1.2); return; }
   const b = BINDINGS[e.code]; if (!b || e.metaKey) return;

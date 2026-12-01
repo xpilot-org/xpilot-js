@@ -53,6 +53,24 @@ export function starHash(i: number, j: number, seed: number) {
 }
 export type WallStyle = "grid" | "outline" | "filled";
 const FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+const NAME_FONT = '"Inter", system-ui, -apple-system, "Segoe UI", sans-serif';
+/** In-world ship and home-base names: bold sans-serif with a dark outline that holds up on terrain and space. */
+function drawWorldName(g: CanvasRenderingContext2D, text: string, x: number, y: number, fill: string, px: number, baseline: CanvasTextBaseline) {
+  if (!text) return;
+  const size = Math.max(9, Math.round(px));
+  g.save();
+  g.font = `700 ${size}px ${NAME_FONT}`;
+  g.textAlign = "center";
+  g.textBaseline = baseline;
+  g.lineJoin = "round";
+  g.miterLimit = 2;
+  g.lineWidth = Math.max(2.4, size * 0.28);
+  g.strokeStyle = "rgba(4, 8, 16, 0.88)";
+  g.strokeText(text, x, y);
+  g.fillStyle = fill;
+  g.fillText(text, x, y);
+  g.restore();
+}
 /** HUD fonts (fixed CSS px; built once instead of a template string per draw call) */
 const F = { b11: `600 11px ${FONT}`, n11: `11px ${FONT}`, n12: `12px ${FONT}`, b12: `600 12px ${FONT}`, pill: `700 11px ${FONT}`, key: `600 10px ${FONT}`,
   b13: `600 13px ${FONT}`, n13: `13px ${FONT}`, b18: `600 18px ${FONT}` } as const;
@@ -855,8 +873,8 @@ export class Renderer {
     else if (d === 1) { g.moveTo(x0, y0); g.lineTo(x0, y0 + z); } else { g.moveTo(x0 + z, y0); g.lineTo(x0 + z, y0 + z); }
     g.stroke();
     const p = b && b.id >= 0 ? client.players.get(b.id) : null;
-    g.fillStyle = p ? col : "rgba(150,170,200,0.45)"; g.font = `${Math.round(9 * k)}px ${FONT}`; g.textAlign = "center";
-    g.textBaseline = d === 2 ? "bottom" : "top"; g.fillText(p ? p.name : b && mode & 256 ? String(b.team) : "", cxb, d === 2 ? y0 - 2 : y0 + z + 2);
+    drawWorldName(g, p ? p.name : b && mode & 256 ? String(b.team) : "", cxb, d === 2 ? y0 - 2 : y0 + z + 2,
+      p ? col : "rgba(150,170,200,0.45)", 9 * k, d === 2 ? "bottom" : "top");
   }
 
   private drawBlockObject(client: ClassicClient, t: number, x0: number, y0: number, z: number, pos: number, now: number) {
@@ -963,7 +981,7 @@ export class Renderer {
     if (sh.shield || sh.eshield) { g.strokeStyle = sh.eshield ? "rgba(255,210,63,0.9)" : "rgba(120,170,255,0.9)"; g.lineWidth = 1.5;
       g.beginPath(); g.arc(x, y, 23 * k, 0, 7); g.stroke(); }
     if (sh.deflector) { g.strokeStyle = "rgba(124,255,107,0.6)"; g.beginPath(); g.arc(x, y, 27 * k, now / 200, now / 200 + 4); g.stroke(); }
-    if (p && !isSelf && !sh.cloak) { g.fillStyle = team || COLORS.dim; g.font = `${Math.round(10 * Math.min(k, 1.4))}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "top"; g.fillText(p.name, x, y + 20 * k); }
+    if (p && !isSelf && !sh.cloak) drawWorldName(g, p.name, x, y + 20 * k, team || COLORS.dim, 10 * Math.min(k, 1.4), "top");
   }
 
   /** one player chat line: the sender (→ target) as an inverse pill in the sender's own colour, then the text in

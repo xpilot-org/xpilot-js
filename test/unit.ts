@@ -16,6 +16,8 @@ import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/ut
 import { PKT } from "../client/src/net/proto";
 import { TileCache } from "../client/src/tiles";
 import { ballTethers } from "../client/src/render";
+import { BINDINGS, HELP, helpHTML, tuneKey } from "../client/src/input";
+import { KEY } from "../client/src/net/proto";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -660,4 +662,39 @@ test("direct connect: nothing reachable gives a clear error and never calls the 
   const lr = await connectTransport(direct({ direct: true, listing: async () => ({ state: "listed", transports: null }), openRelay: (_u, k) => fakeTransport(k) }));
   assert.equal(lr.kind, "relay");   // listed without transports: the relay path is fine, the gateway verifies it
 });
+
+test("tuneKey: laptop =/− turn, Shift =/− power; numpad */÷; Nordic +; Ctrl = left for detonate", () => {
+  const ev = (p: { key?: string; code: string; shiftKey?: boolean; ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean }) =>
+    ({ key: "", shiftKey: false, ...p });
+  assert.deepEqual(tuneKey(ev({ key: "=", code: "Equal" })), [4, 0]);
+  assert.deepEqual(tuneKey(ev({ key: "+", code: "Equal", shiftKey: true })), [0, 5]);
+  assert.deepEqual(tuneKey(ev({ key: "-", code: "Minus" })), [-4, 0]);
+  assert.deepEqual(tuneKey(ev({ key: "_", code: "Minus", shiftKey: true })), [0, -5]);
+  assert.deepEqual(tuneKey(ev({ key: "+", code: "NumpadAdd" })), [4, 0]);
+  assert.deepEqual(tuneKey(ev({ key: "+", code: "NumpadAdd", shiftKey: true })), [0, 5]);
+  assert.deepEqual(tuneKey(ev({ key: "-", code: "NumpadSubtract" })), [-4, 0]);
+  assert.deepEqual(tuneKey(ev({ key: "-", code: "NumpadSubtract", shiftKey: true })), [0, -5]);
+  assert.deepEqual(tuneKey(ev({ key: "*", code: "NumpadMultiply" })), [0, 5]);
+  assert.deepEqual(tuneKey(ev({ key: "/", code: "NumpadDivide" })), [0, -5]);
+  assert.deepEqual(tuneKey(ev({ key: "+", code: "Minus" })), [4, 0]);   // Nordic unshifted +
+  assert.equal(tuneKey(ev({ key: "=", code: "Equal", ctrlKey: true })), null);
+  assert.equal(tuneKey(ev({ key: "=", code: "Equal", metaKey: true })), null);
+  assert.equal(tuneKey(ev({ key: "a", code: "KeyA" })), null);
+  assert.ok(BINDINGS.Equal.includes(KEY.DETONATE_MINES));
+});
+
+test("HELP lists both power directions and helpHTML is a sectioned two-column overlay", () => {
+  const text = HELP.flatMap(s => s.rows.map(([k, v]) => `${k} ${v}`)).join("\n");
+  assert.match(text, /power more \/ less/);
+  assert.match(text, /turn speed faster \/ slower/);
+  assert.match(text, /detonate mines/);
+  const html = helpHTML();
+  for (const title of ["Flight &amp; Combat", "Specials &amp; Items", "Ship Tuning", "View &amp; Game"]) {
+    assert.match(html, new RegExp(`<h3>${title}</h3>`));
+  }
+  assert.match(html, /<kbd>Shift<\/kbd><kbd>=<\/kbd>/);
+  assert.match(html, /<kbd>Ctrl<\/kbd><kbd>=<\/kbd>/);
+  assert.equal((html.match(/<section>/g) || []).length, 4);
+});
+
 import "./smooth";

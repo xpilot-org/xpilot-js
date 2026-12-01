@@ -1,7 +1,7 @@
 // Render clock (loops-driven playout, bounded extrapolation), turn prediction, robot tags, nav lights, item glyphs.
 import test from "node:test"; import assert from "node:assert/strict";
 import { PlayoutClock, TurnPredictor, softcap, lerpDir, EXTRAP_MAX } from "../client/src/clock";
-import { scale2x, itemMask16, itemMask64, itemCoverage, NUM_ITEMS } from "../client/src/items";
+import { scale2x, itemMask16, itemMask64, itemCoverage, drawItemIcon, NUM_ITEMS } from "../client/src/items";
 import { wrapDelta } from "../client/src/util";
 
 /** deterministic jittery arrivals: server ticks every `ms`, one-way delay base + jitter (seeded) */
@@ -182,6 +182,42 @@ test("item glyphs: Scale2x keeps every block, smooths diagonals; HiDPI coverage 
     assert.ok(c32.some(v => v === 255) && c32.every(v => v >= 0 && v <= 255));
   }
 });
+
+test("item icons: every classic item has a vector drawer; mine is an ellipse; ships are paths", () => {
+  const ops: string[] = [];
+  const rec = (name: string) => (..._a: unknown[]) => { ops.push(name); };
+  const g = {
+    save: rec("save"), restore: rec("restore"),
+    beginPath: rec("beginPath"), closePath: rec("closePath"),
+    moveTo: rec("moveTo"), lineTo: rec("lineTo"),
+    quadraticCurveTo: rec("quadraticCurveTo"), bezierCurveTo: rec("bezierCurveTo"),
+    arc: rec("arc"), ellipse: rec("ellipse"), arcTo: rec("arcTo"),
+    rect: rec("rect"), fillRect: rec("fillRect"), roundRect: rec("roundRect"),
+    fill: rec("fill"), stroke: rec("stroke"),
+    setLineDash: rec("setLineDash"), scale: rec("scale"), translate: rec("translate"), rotate: rec("rotate"),
+    set fillStyle(_v: string) { ops.push("fillStyle"); },
+    set strokeStyle(_v: string) { ops.push("strokeStyle"); },
+    set lineWidth(_v: number) { ops.push("lineWidth"); },
+    set lineCap(_v: string) { ops.push("lineCap"); },
+    set lineJoin(_v: string) { ops.push("lineJoin"); },
+    set miterLimit(_v: number) { ops.push("miterLimit"); },
+    set globalAlpha(_v: number) { ops.push("globalAlpha"); },
+    set globalCompositeOperation(_v: string) { ops.push("globalCompositeOperation"); },
+  } as unknown as CanvasRenderingContext2D;
+  for (let i = 0; i < NUM_ITEMS; i++) {
+    ops.length = 0;
+    assert.equal(drawItemIcon(g, i, "#ff3a27"), true, `item ${i} has a vector icon`);
+    assert.ok(ops.includes("fill") || ops.includes("stroke"), `item ${i} paints`);
+  }
+  ops.length = 0; drawItemIcon(g, 8, "#fff");
+  assert.ok(ops.includes("ellipse"), "mine is a smooth oval");
+  for (const i of [12, 14, 15]) {
+    ops.length = 0; drawItemIcon(g, i, "#fff");
+    assert.ok(ops.includes("moveTo") && ops.includes("lineTo") && ops.includes("closePath"), `item ${i} draws a ship path`);
+  }
+  assert.equal(drawItemIcon(g, 99, "#fff"), false);
+});
+
 
 test("chat name badges: deterministic per name, varied, and high contrast against the dark ink", async () => {
   const { nameColor, NAME_PALETTE } = await import("../client/src/render");
