@@ -76,17 +76,18 @@ export function itemCoverage(i: number, n: number): Uint8Array | null {
   return o;
 }
 
-/** Items whose classic 16×16 XBM has a mine oval or a ship silhouette: those parts are traced
- *  as HiDPI vectors (same composition as the bitmap, stairs smoothed). Everything else is the
- *  authentic classic pixels, nearest-neighbour, integer-aligned. */
+/** Icons drawn as HiDPI vectors (true triangles / a smooth mine oval), not 16×16 pixel traces.
+ *  Neighbouring classic details (thrust sparks, beam dots, wideangle ticks) stay crisp pixels.
+ *  Everything else is the authentic 16×16 XBM, nearest-neighbour, integer-aligned. */
 export const SMOOTH_ITEMS: ReadonlySet<number> = new Set([
-  1,   // Wideangle: outlined ship-V
-  8,   // Mine
-  11,  // Laser: outlined ship-V
-  12,  // Emergency thrust: ship + exhaust
-  13,  // Tractor beam: ship pulling a target (the "transporter, thrust, etc." family)
-  14,  // Autopilot: ship in a circle
-  15,  // Emergency shield: ship in a shield
+  1,   // Wideangle: outlined triangle ship + shot ticks
+  4,   // Cloaking: diagonally-striped triangle ship
+  8,   // Mine: smooth ellipse
+  11,  // Laser: beam + outlined triangle ship
+  12,  // Emergency thrust: filled triangle + exhaust sparks
+  13,  // Tractor beam: two triangle ships and a dotted beam
+  14,  // Autopilot: triangle ship in a circle
+  15,  // Emergency shield: outlined triangle in a shield
 ]);
 
 const TAU = Math.PI * 2;
@@ -171,39 +172,6 @@ export function cutStairs(loop: [number, number][]): [number, number][] {
   }
   return out.length >= 3 ? out : loop;
 }
-/** One Chaikin pass: lightly rounds corners without collapsing 1-px holes. */
-function chaikin(loop: [number, number][]): [number, number][] {
-  const n = loop.length, out: [number, number][] = [];
-  for (let i = 0; i < n; i++) {
-    const a = loop[i], b = loop[(i + 1) % n];
-    out.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]]);
-    out.push([0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]]);
-  }
-  return out;
-}
-
-
-function loopArea(loop: [number, number][]) {
-  let a = 0;
-  for (let i = 0, n = loop.length; i < n; i++) {
-    const [x0, y0] = loop[i], [x1, y1] = loop[(i + 1) % n]; a += x0 * y1 - x1 * y0;
-  }
-  return a / 2;
-}
-function pathLoops(g: CanvasRenderingContext2D, loops: [number, number][][], mode: "stairs" | "chaikin" | "none" = "stairs") {
-  // the outer silhouette has the largest |area| (a hole can have more vertices)
-  let best = 0;
-  for (const l of loops) { const a = Math.abs(loopArea(l)); if (a > best) best = a; }
-  g.beginPath();
-  for (const raw of loops) {
-    const isOuter = Math.abs(loopArea(raw)) === best && best > 0;
-    const loop = !isOuter || mode === "none" ? raw : mode === "chaikin" ? chaikin(raw) : cutStairs(raw);
-    g.moveTo(loop[0][0], loop[0][1]);
-    for (let i = 1; i < loop.length; i++) g.lineTo(loop[i][0], loop[i][1]);
-    g.closePath();
-  }
-}
-
 function dotsOf(g: CanvasRenderingContext2D, m: Uint8Array) {
   g.beginPath();
   for (let i = 0; i < 256; i++) if (m[i]) {
@@ -215,64 +183,38 @@ function dotsOf(g: CanvasRenderingContext2D, m: Uint8Array) {
 
 function componentSize(m: Uint8Array) { let n = 0; for (const v of m) n += v; return n; }
 
-/** Filled pixels 4-adjacent to the exterior (the outer ring of a circle, etc.). */
-function outerRing(m: Uint8Array): { ring: Uint8Array; inner: Uint8Array } {
-  const ext = new Uint8Array(256), q: number[] = [];
-  const pushEmpty = (x: number, y: number) => {
-    if (x < 0 || y < 0 || x > 15 || y > 15) return;
-    const j = y * 16 + x; if (m[j] || ext[j]) return; ext[j] = 1; q.push(j);
-  };
-  for (let i = 0; i < 16; i++) { pushEmpty(i, 0); pushEmpty(i, 15); pushEmpty(0, i); pushEmpty(15, i); }
-  while (q.length) {
-    const p = q.pop()!, x = p % 16, y = p >> 4;
-    pushEmpty(x + 1, y); pushEmpty(x - 1, y); pushEmpty(x, y + 1); pushEmpty(x, y - 1);
-  }
-  const ring = new Uint8Array(256), inner = new Uint8Array(256);
-  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-    const i = y * 16 + x; if (!m[i]) continue;
-    let extN = false;
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as [number, number][]) {
-      const nx = x + dx, ny = y + dy;
-      if (nx < 0 || ny < 0 || nx > 15 || ny > 15 || ext[ny * 16 + nx]) { extN = true; break; }
-    }
-    (extN ? ring : inner)[i] = 1;
-  }
-  return { ring, inner };
+function leftoverDots(g: CanvasRenderingContext2D, m: Uint8Array, used: Uint8Array) {
+  const rest = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) if (m[i] && !used[i]) rest[i] = 1;
+  dotsOf(g, rest);
 }
 
-function fillMask(g: CanvasRenderingContext2D, m: Uint8Array) {
-  const loops = maskContours(m);
-  // solid silhouettes: cut stair jaggies into diagonals. Holed shapes (autopilot ship): a light
-  // Chaikin on the outer only — omitting stair vertices collapses the 1-px cockpit/wing slots.
-  pathLoops(g, loops, loops.length === 1 ? "stairs" : "chaikin");
-  g.fill("evenodd");
+function tri(g: CanvasRenderingContext2D, a: [number, number], b: [number, number], c: [number, number], mode: "fill" | "stroke", lw = 1.15) {
+  g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.lineTo(c[0], c[1]); g.closePath();
+  if (mode === "fill") g.fill();
+  else { g.lineJoin = "miter"; g.miterLimit = 4; g.lineWidth = lw; g.stroke(); }
 }
 
-/** Trace a classic 16×16 mask into smooth filled paths (large shapes) and small circles (1–4 px exhaust/dots). */
-function drawTraced(g: CanvasRenderingContext2D, m: Uint8Array, minShape = 6) {
+/** Mark every 8-connected component of `m` at least `min` pixels as used. */
+function markLarge(m: Uint8Array, min: number): Uint8Array {
+  const used = new Uint8Array(256);
   for (const c of maskComponents(m, true)) {
-    if (componentSize(c) < minShape) dotsOf(g, c);
-    else fillMask(g, c);
+    if (componentSize(c) >= min) for (let i = 0; i < 256; i++) if (c[i]) used[i] = 1;
   }
+  return used;
 }
 
 function drawMine(g: CanvasRenderingContext2D) {
-  // Classic itemMinePack: a 16×6 disc (rows 5–10, full width in the middle). Bounding ellipse.
+  // Classic itemMinePack: a 16×6 disc (rows 5–10, full width in the middle).
   g.beginPath(); g.ellipse(8, 8, 8, 3, 0, 0, TAU); g.fill();
 }
 
 function drawAutopilot(g: CanvasRenderingContext2D) {
-  const m = itemMask16(14)!;
-  const { ring, inner } = outerRing(m);
-  // Fitted to the classic pixel circle (touches x=0..16, y=0..16).
   g.beginPath(); g.arc(8, 8, 7.15, 0, TAU); g.lineWidth = 1.25; g.stroke();
-  void ring;
-  fillMask(g, inner);
+  tri(g, [8, 2.5], [4.3, 12.9], [11.7, 12.9], "fill");
 }
 
 function drawShield(g: CanvasRenderingContext2D) {
-  // Classic emergency-shield XBM is a sparse octagonal outline + a hollow ship. Stroke the intended
-  // shapes (a heater shield and an outlined dart) so they stay sharp and smooth at 16–20 CSS px.
   g.lineWidth = 1.15;
   g.beginPath();
   g.moveTo(8, 1.2);
@@ -281,96 +223,99 @@ function drawShield(g: CanvasRenderingContext2D) {
   g.bezierCurveTo(3.8, 13.35, 1.45, 11.0, 1.45, 7.6);
   g.bezierCurveTo(1.45, 4.1, 3.6, 1.35, 8, 1.2);
   g.closePath(); g.stroke();
-  g.beginPath();
-  g.moveTo(8, 3.05); g.lineTo(5.15, 10.7); g.lineTo(10.85, 10.7); g.closePath();
-  g.stroke();
+  tri(g, [8, 3.0], [5.2, 10.7], [10.8, 10.7], "stroke");
 }
 
+function drawThrust(g: CanvasRenderingContext2D) {
+  const m = itemMask16(12)!;
+  // Filled dart pointing NE (nose at the top-right corner), classic exhaust sparks around it.
+  tri(g, [15.65, 0.2], [4.25, 8.05], [7.95, 11.71], "fill");
+  leftoverDots(g, m, markLarge(m, 6));
+}
 
-function largest4(m: Uint8Array): Uint8Array {
-  let best = new Uint8Array(256), nBest = 0;
-  for (const c of maskComponents(m, false)) {
-    const n = componentSize(c); if (n > nBest) { best = new Uint8Array(c); nBest = n; }
-  }
-  return best;
-}
-function leftoverDots(g: CanvasRenderingContext2D, m: Uint8Array, used: Uint8Array) {
-  const rest = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) if (m[i] && !used[i]) rest[i] = 1;
-  dotsOf(g, rest);
-}
 function drawTractor(g: CanvasRenderingContext2D) {
   const m = itemMask16(13)!;
-  // classic: a hollow box in the top-right, a solid ship lower-left, a dotted beam between
-  g.lineWidth = 1.15;
-  g.beginPath(); g.roundRect(9.2, 0.35, 6.45, 5.25, 0.4); g.stroke();
-  const ship = largest4(m);
-  fillMask(g, ship);
-  const used = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) if (ship[i]) used[i] = 1;
-  // don't also paint the box pixels as dots
-  for (let y = 0; y <= 6; y++) for (let x = 9; x < 16; x++) used[y * 16 + x] = 1;
-  leftoverDots(g, m, used);
+  // Classic XBM: a solid triangle ship at the lower left (nose up) and a triangle ship at the
+  // top-right (base along the top, nose pointing down toward the beam) — not a square.
+  tri(g, [4.4, 6.2], [0.2, 14.85], [7.0, 14.85], "fill");
+  tri(g, [12.5, 7.55], [9.05, 0.15], [15.95, 0.15], "fill");
+  leftoverDots(g, m, markLarge(m, 8));
 }
-function drawWideangle(g: CanvasRenderingContext2D) {
-  const m = itemMask16(1)!;
-  // ticks: every 4-connected piece except the lower ship-V
-  const comps = maskComponents(m, false);
-  const v = comps.reduce((a, b) => componentSize(b) > componentSize(a) ? b : a);
-  for (const c of comps) if (c !== v) {
-    // exact pixel rectangles, slightly rounded so they don't look harsher than the V
+
+function pixelTicks(g: CanvasRenderingContext2D, comps: Uint8Array[]) {
+  for (const c of comps) {
     let x0 = 16, y0 = 16, x1 = 0, y1 = 0;
     for (let i = 0; i < 256; i++) if (c[i]) {
       const x = i % 16, y = i >> 4; if (x < x0) x0 = x; if (y < y0) y0 = y; if (x + 1 > x1) x1 = x + 1; if (y + 1 > y1) y1 = y + 1;
     }
-    g.beginPath(); g.roundRect(x0 + 0.1, y0 + 0.1, x1 - x0 - 0.2, y1 - y0 - 0.2, 0.35); g.fill();
+    g.fillRect(x0, y0, x1 - x0, y1 - y0);
   }
-  // outlined ship-V, open at the stern — same pose as the XBM
-  g.lineWidth = 1.15;
-  g.beginPath(); g.moveTo(5.15, 15.6); g.lineTo(8, 9.15); g.lineTo(10.85, 15.6); g.stroke();
-}
-function drawLaser(g: CanvasRenderingContext2D) {
-  // 2-px beam with a 1-px gap, then the same outlined ship-V as wideangle, smaller
-  g.lineWidth = 1.7; g.lineCap = "butt";
-  g.beginPath(); g.moveTo(8, 0.3); g.lineTo(8, 9.85); g.stroke();
-  g.beginPath(); g.moveTo(8, 11.15); g.lineTo(8, 12.0); g.stroke();
-  g.lineWidth = 1.15; g.lineCap = "round";
-  g.beginPath(); g.moveTo(5.4, 15.6); g.lineTo(8, 11.35); g.lineTo(10.6, 15.6); g.stroke();
 }
 
-/** Draw a smoothed classic icon in 16×16 design space, or return false to use the 16×16 bitmap. */
+function drawWideangle(g: CanvasRenderingContext2D) {
+  const comps = maskComponents(itemMask16(1)!, false);
+  const v = comps.reduce((a, b) => componentSize(b) > componentSize(a) ? b : a);
+  pixelTicks(g, comps.filter(c => c !== v));
+  tri(g, [8, 9.25], [4.85, 15.15], [11.15, 15.15], "stroke");
+}
+
+function drawLaser(g: CanvasRenderingContext2D) {
+  g.lineWidth = 1.7; g.lineCap = "butt";
+  g.beginPath(); g.moveTo(8, 0.3); g.lineTo(8, 9.85); g.stroke();
+  g.beginPath(); g.moveTo(8, 11.15); g.lineTo(8, 12.05); g.stroke();
+  g.lineCap = "round";
+  tri(g, [8, 11.4], [5.55, 15.15], [10.45, 15.15], "stroke");
+}
+
+function drawCloaking(g: CanvasRenderingContext2D) {
+  // Diagonally-striped triangle ship. Clip to the triangle (safe on the game canvas; not
+  // destination-out) so the stripes cannot leak into a hashed square.
+  g.save();
+  g.beginPath();
+  g.moveTo(8, 1.15); g.lineTo(2.7, 14.35); g.lineTo(13.3, 14.35); g.closePath();
+  g.clip();
+  g.beginPath();
+  for (let s = -20; s < 36; s += 3.2) {
+    const a = s, b = s + 1.6;
+    g.moveTo(a, -2); g.lineTo(b, -2); g.lineTo(b + 22, 20); g.lineTo(a + 22, 20); g.closePath();
+  }
+  g.fill();
+  g.restore();
+}
+
+/** Draw a HiDPI vector icon in 16×16 design space, or return false to use the 16×16 bitmap. */
 export function drawItemIcon(g: CanvasRenderingContext2D, i: number, color: string): boolean {
   if (!SMOOTH_ITEMS.has(i)) return false;
   g.save();
   g.fillStyle = g.strokeStyle = color;
-  g.lineCap = "round"; g.lineJoin = "round"; g.miterLimit = 2;
+  g.lineCap = "round"; g.lineJoin = "round"; g.miterLimit = 4;
   if (i === 8) drawMine(g);
   else if (i === 14) drawAutopilot(g);
   else if (i === 15) drawShield(g);
   else if (i === 13) drawTractor(g);
+  else if (i === 12) drawThrust(g);
   else if (i === 1) drawWideangle(g);
   else if (i === 11) drawLaser(g);
-  else {
-    const m = itemMask16(i);
-    if (!m) { g.restore(); return false; }
-    drawTraced(g, m);
-  }
+  else if (i === 4) drawCloaking(g);
+  else { g.restore(); return false; }
   g.restore();
   return true;
 }
 
 const cache = new Map<string, HTMLCanvasElement>();
-/** Sprite of item `i` in `color` ("#rrggbb"), `px` device pixels square (cached). Bitmap icons are the authentic
- *  16×16 XBM, nearest-neighbour (no smoothing). Mine / ship icons are HiDPI vector traces of those same XBMs.
- *  Draw at CSS size (px / devicePixelRatio) on an integer device-pixel, with imageSmoothingEnabled = false. */
+/** Sprite of item `i` in `color` ("#rrggbb"), `px` device pixels square (cached).
+ *  Vector icons (triangles, mine) are never rasterized below 64 device px — blitItem draws them
+ *  directly on the main canvas so they stay crisp at any CSS size. Bitmap icons are the authentic
+ *  16×16 XBM, nearest-neighbour, integer-aligned, with imageSmoothingEnabled = false. */
 export function itemSprite(i: number, color: string, px = 16): HTMLCanvasElement | null {
   if (i < 0 || i >= NUM_ITEMS) return null;
-  px = Math.max(8, Math.min(256, Math.round(px)));
-  const key = `${SMOOTH_ITEMS.has(i) ? "s" : "b"}|${i}|${color}|${px}`;
+  const vector = SMOOTH_ITEMS.has(i);
+  px = Math.max(vector ? 64 : 8, Math.min(256, Math.round(px)));
+  const key = `${vector ? "s" : "b"}|${i}|${color}|${px}`;
   let c = cache.get(key); if (c) return c;
   c = document.createElement("canvas"); c.width = c.height = px; const g = c.getContext("2d")!;
-  g.imageSmoothingEnabled = false;
-  if (SMOOTH_ITEMS.has(i)) {
+  g.imageSmoothingEnabled = !vector;
+  if (vector) {
     g.scale(px / 16, px / 16);
     if (!drawItemIcon(g, i, color)) return null;
   } else {
@@ -388,10 +333,17 @@ export function itemSprite(i: number, color: string, px = 16): HTMLCanvasElement
   cache.set(key, c); return c;
 }
 
-/** Blit item `i` at CSS top-left (`x`,`y`) and CSS size `size`, snapped to device pixels, unsmoothed. */
+/** Paint item `i` at CSS top-left (`x`,`y`) and CSS size `size`. Vector icons (triangles, mine) are
+ *  drawn directly into `g` (the main, already-DPR-scaled canvas) — never via a 16×16 bitmap.
+ *  Classic bitmaps are snapped to device pixels with imageSmoothingEnabled = false. */
 export function blitItem(g: CanvasRenderingContext2D, i: number, color: string, x: number, y: number, size: number, dpr: number): boolean {
+  const ax = Math.round(x * dpr) / dpr, ay = Math.round(y * dpr) / dpr;
+  if (SMOOTH_ITEMS.has(i)) {
+    g.save(); g.translate(ax, ay); g.scale(size / 16, size / 16);
+    const ok = drawItemIcon(g, i, color); g.restore(); return ok;
+  }
   const sp = itemSprite(i, color, Math.max(1, Math.round(size * dpr))); if (!sp) return false;
   const prev = g.imageSmoothingEnabled; g.imageSmoothingEnabled = false;
-  g.drawImage(sp, Math.round(x * dpr) / dpr, Math.round(y * dpr) / dpr, sp.width / dpr, sp.height / dpr);
+  g.drawImage(sp, ax, ay, sp.width / dpr, sp.height / dpr);
   g.imageSmoothingEnabled = prev; return true;
 }
