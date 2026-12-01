@@ -1,12 +1,14 @@
-# xpilot-web
+# xpilot-js
 
-**XPilot Web**: a native TypeScript + Canvas2D browser client for XPilot (Classic 4.5.5, NG/TNG and Infinity), plus a
+**XPilot JS**: a native TypeScript + Canvas2D browser client for XPilot (Classic 4.5.5, NG/TNG and Infinity), plus a
 WS→UDP gateway with a strict allowlist. It connects over WebTransport, WebSocket or the UDP relay, and powers the default
 *Join* on [play.xpilot.org](https://play.xpilot.org).
 
-Part of the 2026 modern XPilot stack: [www.xpilot.org/modern/](https://www.xpilot.org/modern/) ·
-[xpilot-play](https://github.com/xpilot-org/xpilot-play) (lobby) · [xpilot-edge](https://github.com/xpilot-org/xpilot-edge) ·
-[xpilot-meta](https://github.com/xpilot-org/xpilot-meta) · [xpilot-classic](https://github.com/xpilot-org/xpilot-classic).
+Part of bringing XPilot to the web era ([www.xpilot.org/modern/](https://www.xpilot.org/modern/)):
+[xpilot-web](https://github.com/xpilot-org/xpilot-web) (umbrella: protocol specs, the xpilot-edge sidecar, server patches) ·
+[xpilot-play](https://github.com/xpilot-org/xpilot-play) (the play.xpilot.org lobby) ·
+[xpilot-meta](https://github.com/xpilot-org/xpilot-meta) (HTTPS meta server) · [xpilot-classic](https://github.com/xpilot-org/xpilot-classic).
+This repo was called `xpilot-web` until December 2026.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md).
 

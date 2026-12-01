@@ -1,5 +1,5 @@
 // Game datagram transports: direct WebTransport (serverCertificateHashes), direct WSS, or the play.xpilot.org gateway.
-// Specs: xpilot-meta HTTPS-API.md (meta failover + transports) and xpilot-edge TRANSPORT-PROTOCOL.md (framing + fallback).
+// Specs: xpilot-web protocols/HTTPS-API.md (meta failover + transports) and protocols/TRANSPORT-PROTOCOL.md (framing + fallback).
 // XPilot Infinity servers with a WebSocket listener are joined natively over xpilot-infinity-v1 (./infinity.ts).
 import {
   defaultInfinityScheme, infinityFromTransports, infinityUrl, InfinityError, INFINITY_WS_PORT, openInfinitySession,

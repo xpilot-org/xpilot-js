@@ -1,4 +1,4 @@
-# XPilot Web — architecture
+# XPilot JS — architecture
 
 A playable, full-screen, high-framerate XPilot in the browser that speaks the real protocols to the real
 servers (no VNC or emulator). **Live** as the default *Join* at [play.xpilot.org/join](https://play.xpilot.org/join):
@@ -28,9 +28,9 @@ Classic 4.5.x, NG 4.7 / TNG 5.x and XPilot Infinity, over WebTransport, direct W
 
 The HTTPS meta directory (`https://meta.xpilot.org/v1/servers.json`, failing over to
 `https://meta2.xpilot.org`) advertises `transports` (`webtransport`, `certHashSha256`,
-`websocket`) for servers that run `xpilot-edge`. See
-[HTTPS Meta API v1](https://github.com/xpilot-org/xpilot-meta/blob/main/docs/HTTPS-API.md) and
-[WebTransport & WebSocket transport](https://github.com/xpilot-org/xpilot-edge/blob/main/docs/TRANSPORT-PROTOCOL.md).
+`websocket`) for servers that run the [`xpilot-edge` sidecar](https://github.com/xpilot-org/xpilot-web/tree/main/sidecar). See
+[HTTPS Meta API v1](https://github.com/xpilot-org/xpilot-web/blob/main/protocols/HTTPS-API.md) and
+[WebTransport & WebSocket transport](https://github.com/xpilot-org/xpilot-web/blob/main/protocols/TRANSPORT-PROTOCOL.md).
 
 ### Direct connect (`/join?host=…&port=…&direct=1`)
 
@@ -221,7 +221,7 @@ node test/e2e.mjs                            # headless Chrome e2e (needs the ga
 ```
 
 ## Live deployment (play.xpilot.org/join)
-- Repo: `xpilot-org/xpilot-webapp`, checked out on the droplet at `/opt/xpilot/webapp`. `deploy/compose.yaml` runs the
+- Repo: `xpilot-org/xpilot-js`, checked out on the droplet at `/opt/xpilot/webapp`. `deploy/compose.yaml` runs the
   image (`Dockerfile`: client built with esbuild, gateway on node:24-alpine, non-root, 96 MiB / 0.5 CPU) as the compose project
   `xpilot-webapp`, attached to xpilot-play's `xpilot-play_front` network as `native-gw` (172.31.0.20). It publishes no ports.
 - xpilot-play's Caddy routes `/join` and `/join/*` (static + `servers.json`) and `/native-ws` (WebSocket) to it (`deploy/Caddyfile.snippet`). `/native/` 308s to `/join`, preserving the query string. COEP/COOP are not applied on `/join` (they stay on the unkernel client at `/`).
