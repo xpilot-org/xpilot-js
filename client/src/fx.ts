@@ -55,11 +55,20 @@ export class Fx {
   }
 
   /** starfield + nebula under everything (screen space, parallax against the camera) */
-  background(g: CanvasRenderingContext2D, dpr: number, name: string, camX: number, camY: number, W: number, H: number) {
+  // parallax runs on an UNWRAPPED camera: each frame adds the shortest-wrap step, so crossing a map seam (camX 5949 → 1)
+  // is seamless (camX·parallax mod tile would otherwise jump, the tile never divides the map width × parallax)
+  private ux = 0; private uy = 0; private lastX = NaN; private lastY = NaN;
+  background(g: CanvasRenderingContext2D, dpr: number, name: string, camX0: number, camY0: number, W: number, H: number, MW = 0, MH = 0) {
     if (!this.scenery) return;
     this.build(g, name);
+    let dx = camX0 - this.lastX, dy = camY0 - this.lastY;
+    if (MW) dx -= MW * Math.round(dx / MW); if (MH) dy -= MH * Math.round(dy / MH);
+    if (!isFinite(dx) || !isFinite(dy)) { this.ux = camX0; this.uy = camY0; }
+    else { this.ux += dx; this.uy += dy; }      // respawn: a teleport is a jump on screen anyway, but stars keep their continuity
+    this.lastX = camX0; this.lastY = camY0;
+    const camX = this.ux, camY = this.uy;
     const draw = (p: CanvasPattern | null, par: number, tile: number, alpha: number) => {
-      if (!p) return; const ox = -((camX * par) % tile), oy = (camY * par) % tile;
+      if (!p) return; const ox = -(((camX * par) % tile + tile) % tile), oy = (((camY * par) % tile) + tile) % tile;
       g.setTransform(dpr, 0, 0, dpr, dpr * ox, dpr * oy); g.globalAlpha = alpha; g.fillStyle = p;
       g.fillRect(-ox - tile, -oy - tile, W + 2 * tile, H + 2 * tile);
     };

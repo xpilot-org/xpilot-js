@@ -1,3 +1,4 @@
+const utf8 = new TextDecoder("utf-8", { fatal: true });
 // Big-endian packet reader/writer matching XPilot's Packet_scanf/Packet_printf (common/net.c).
 //   %c = u8, %hd/%hu = 16-bit, %d/%u/%ld/%lu = 32-bit, %s = NUL-terminated (<= MAX_CHARS 80),
 //   %S = NUL-terminated (<= MSG_LEN 256). Strings are ISO-8859-1 on the wire.
@@ -17,14 +18,19 @@ export class Reader {
   i32() { return this.u32() | 0; }
   /** NUL-terminated string; max = MAX_CHARS (80) or MSG_LEN (256) incl. NUL, like Packet_scanf. */
   str(max = 80) {
-    let s = "", j = this.p;
+    let s = "", j = this.p, hi = false;
     for (;;) {
       if (j >= this.end) throw new Incomplete();
       const c = this.b[j++];
       if (c === 0) break;
+      if (c > 127) hi = true;
       if (s.length < max - 1) s += String.fromCharCode(c);
     }
-    this.p = j; return s;
+    const start = this.p; this.p = j;
+    if (hi) {   // modern servers (TNG) send UTF-8 ("Bjørn"); old ones Latin-1: decode as UTF-8 when it is valid UTF-8
+      try { const u = utf8.decode(this.b.subarray(start, j - 1)); return u.length > max - 1 ? u.slice(0, max - 1) : u; } catch { /* Latin-1 */ }
+    }
+    return s;
   }
   bytes(n: number) { this.need(n); const v = this.b.subarray(this.p, this.p + n); this.p += n; return v; }
 }

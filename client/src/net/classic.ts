@@ -83,6 +83,9 @@ export class ClassicClient {
   onFrame: (f: Frame) => void = () => {};
   onMessage: (m: string) => void = () => {};
   onPlayers: () => void = () => {};
+  /** an item count went up during play (item index per item.h, delta) */
+  onPickup: (item: number, n: number) => void = () => {};
+  items: number[] = new Array(32).fill(0); private itemsSeen = false;
   onMap: (m: AnyMap) => void = () => {};
   onClose: (reason: string) => void = () => {};
 
@@ -337,7 +340,13 @@ export class ClassicClient {
         if (this.version < 0x4203) { if (this.version >= 0x3720) { r.bytes(4); if (this.version >= 0x4100) { r.u8(); if (this.version >= 0x4201) r.u8(); } } else if (this.version >= 0x3200) r.u8(); }
         F().self = s; return true;
       }
-      case PKT.SELF_ITEMS: { r.u8(); let mask = r.u32(); for (let i = 0; mask; i++) if (mask & (1 << i)) { mask &= ~(1 << i); if (r.left) r.u8(); } return true; }
+      case PKT.SELF_ITEMS: { r.u8(); let mask = r.u32() >>> 0; const nv = new Array<number>(32).fill(0);
+        for (let i = 0; mask && i < 32; i++) if (mask & (1 << i)) { mask = (mask & ~(1 << i)) >>> 0; if (r.left) nv[i] = r.u8(); }
+        // pickups: counts that went up. A respawn kit (everything from zero at once) is not a pickup.
+        const ups: [number, number][] = []; nv.forEach((n, i) => { if (n > this.items[i]) ups.push([i, n - this.items[i]]); });
+        const fromZero = this.items.every(n => n === 0) && ups.length > 1;
+        if (this.itemsSeen && !fromZero && this.phase === "playing") for (const [i, d] of ups) this.onPickup(i, d);
+        this.items = nv; this.itemsSeen = true; return true; }
       case PKT.SHIP: { r.u8(); const x = r.i16(), y = r.i16(), id = r.i16(), dir = r.u8(), fl = r.u8();
         F().ships.push({ x, y, id, dir, shield: !!(fl & 1), cloak: !!(fl & 2), eshield: !!(fl & 4), phased: !!(fl & 8), deflector: !!(fl & 16) }); return true; }
       case PKT.FASTSHOT: { r.u8(); const t = r.u8(), n = r.u8(); F().fastshots.push({ type: t, pts: r.bytes(n * 2).slice() }); return true; }

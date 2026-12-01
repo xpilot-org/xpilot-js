@@ -4,7 +4,8 @@
 import { GameMap } from "./net/map";
 import { PolyMap, STYLE } from "./net/polymap";
 import { Fx } from "./fx";
-import { Terrain, BIOMES } from "./terrain";
+import { Terrain, BIOMES, BIOME_P } from "./terrain";
+import { itemSprite } from "./items";
 import type { ClassicClient, Frame, ShipObj, Self } from "./net/classic";
 import { SETUP, BLOCK_SZ as B, RES, DEBRIS_TYPES, MAX_STATION_FUEL , MAX_VIEW_SIZE } from "./net/proto";
 
@@ -23,7 +24,6 @@ const WRECK: Pt[][] = [
 ];
 export type WallStyle = "grid" | "outline" | "filled";
 const FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-const ITEM_LETTERS = "FTBERCMSWAGNHDPOLXIJKY";   // rough mnemonic per item index (fuel, tank, ecm, …)
 
 export interface Hud {
   fps: number; serverFps: number; ping: number; kbps: number; server: string; thrusting: boolean;
@@ -32,6 +32,10 @@ export interface Hud {
 
 type Pt = [number, number];
 const DEFAULT_PTS: Pt[] = [[15, 0], [-9, 8], [-9, -8]];
+
+// item.h order (classic 4.5 and NG/TNG): names as shown in pickup toasts
+const ITEM_NAMES = ["Fuel", "Wideangle", "Rearshot", "Afterburner", "Cloaking", "Sensor", "Transporter", "Tank", "Mine", "Missile", "ECM",
+  "Laser", "Emergency thrust", "Tractor beam", "Autopilot", "Emergency shield", "Deflector", "Hyperjump", "Phasing", "Mirror", "Armor"];
 
 export class Renderer {
   ctx: CanvasRenderingContext2D;
@@ -43,6 +47,7 @@ export class Renderer {
   private fuelAt = new Map<number, number>(); private cannonAt = new Map<number, number>();
   private targetAt = new Map<number, number>(); private baseAt = new Map<number, number>();
   cssW = 0; cssH = 0; dpr = 1; scale = 1; viewW = 1024; viewH = 768;
+  sparkGap = 0;   // debug: nearest drawn spark to the drawn self ship (px)
   camX = 0; camY = 0; shipX = 0; shipY = 0; private camInit = false; private svx = 0; private svy = 0; private leadX = 0; private leadY = 0; private selfDir = 0; private tickFrame: Frame | null = null; private tickMs = 0;
   private anchor: (wx: number, wy: number) => [number, number] = (x, y) => [x, y];
   private lastSelf: Self | null = null;
@@ -179,11 +184,12 @@ export class Renderer {
         const pp = this.polyPaths[i];
         let didFill = false;
         if (wallPat) {   // Scenery: the polygon's biome rock, lightly tinted by the map's own colour, rim-lit edges
-          g.fillStyle = (this.terrain.polyBiome && this.terrain.pattern(this.terrain.polyBiome[i], 1, 1, 0, 0)) || wallPat; g.fill(pp.fill, "evenodd");
-          if (st.flags & STYLE.FILLED) { g.globalCompositeOperation = "color"; g.globalAlpha = 0.3; g.fillStyle = hex(st.rgb); g.fill(pp.fill, "evenodd"); g.globalCompositeOperation = "source-over"; g.globalAlpha = 1; }
+          const pb = this.terrain.polyBiome ? this.terrain.polyBiome[i] : 0, rim = BIOME_P[pb]?.rim || "150,185,255";
+          g.fillStyle = (this.terrain.polyBiome && this.terrain.pattern(pb, 1, 1, 0, 0)) || wallPat; g.fill(pp.fill, "evenodd");
+          if (st.flags & STYLE.FILLED) { g.globalCompositeOperation = "color"; g.globalAlpha = 0.12; g.fillStyle = hex(st.rgb); g.fill(pp.fill, "evenodd"); g.globalCompositeOperation = "source-over"; g.globalAlpha = 1; }
           g.save(); g.clip(pp.fill, "evenodd"); g.lineJoin = "round";
-          g.strokeStyle = "rgba(110,150,255,0.10)"; g.lineWidth = 16; g.stroke(pp.fill);
-          g.strokeStyle = "rgba(150,185,255,0.16)"; g.lineWidth = 5; g.stroke(pp.fill);
+          g.strokeStyle = `rgba(${rim},0.08)`; g.lineWidth = 16; g.stroke(pp.fill);
+          g.strokeStyle = `rgba(${rim},0.16)`; g.lineWidth = 5; g.stroke(pp.fill);
           g.restore();
           didFill = true;
         }
@@ -306,7 +312,7 @@ export class Renderer {
     const wdy = (d: number) => wrap ? d - MH * Math.round(d / MH) : d;
     const X = (wx: number) => cx + wdx(wx - camX) * k, Y = (wy: number) => cy - wdy(wy - camY) * k;
 
-    this.fx.background(g, this.dpr, m.setup.name, camX, camY, W, H);
+    this.fx.background(g, this.dpr, m.setup.name, camX, camY, W, H, wrap ? MW : 0, wrap ? MH : 0);
     const lw = Math.max(1, Math.min(2.2, 1.25 * k));
     if (m instanceof PolyMap) this.drawPolyMap(client, m, cx, cy, camX, camY, k, now);
     else {
@@ -351,8 +357,8 @@ export class Renderer {
         const pat = this.terrain.pattern(b, k, -k, ox, oy); if (!pat) continue;
         g.fillStyle = pat; g.fill(bfill[b]);
         g.save(); g.clip(bfill[b]); g.lineJoin = "round";
-        g.strokeStyle = "rgba(120,150,210,0.07)"; g.lineWidth = 16 * k; g.stroke(line);
-        g.strokeStyle = "rgba(160,185,235,0.12)"; g.lineWidth = 5 * k; g.stroke(line);
+        g.strokeStyle = `rgba(${BIOME_P[b].rim},0.07)`; g.lineWidth = 16 * k; g.stroke(line);
+        g.strokeStyle = `rgba(${BIOME_P[b].rim},0.14)`; g.lineWidth = 5 * k; g.stroke(line);
         g.restore();
       }
       g.fillStyle = wallPat; g.fill(fill);   // anything outside a detected island (should be none)
@@ -394,10 +400,12 @@ export class Renderer {
       const offX = wrapD(this.shipX - fs.x, MW), offY = wrapD(this.shipY - fs.y, MH);
       const anchorW = (wx: number, wy: number) => { const d = Math.hypot(wrapD(wx - fs.x, MW), wrapD(wy - fs.y, MH)); return d < 130 ? 1 : d < 220 ? (220 - d) / 90 : 0; };
       this.anchor = (wx, wy) => { const w = anchorW(wx, wy); return [wx + offX * w, wy + offY * w]; };
+      this.sparkGap = 1e9;
       for (const d of f.debris) {
         g.fillStyle = SPARK[Math.min(SPARK.length - 1, Math.floor(d.type / areas))];
-        if (d.pts.length >= 2) { const [wx, wy] = at(d.type, d.pts[0], d.pts[1]); this.fx.light(X(wx), Y(wy), Math.min(90, 18 + d.pts.length) * k, "255,140,40", Math.min(0.5, 0.12 + d.pts.length / 200)); }
+        if (d.pts.length >= 2) { const [wx, wy] = this.anchor(...at(d.type, d.pts[0], d.pts[1])); this.fx.light(X(wx), Y(wy), Math.min(90, 18 + d.pts.length) * k, "255,140,40", Math.min(0.5, 0.12 + d.pts.length / 200)); }
         for (let j = 0; j < d.pts.length; j += 2) { const [wx, wy] = this.anchor(...at(d.type, d.pts[j], d.pts[j + 1]));
+          { const gd = Math.hypot(wrapD(wx - this.shipX, MW), wrapD(wy - this.shipY, MH)); if (gd < this.sparkGap) this.sparkGap = gd; }
           g.fillRect(Math.round(X(wx) - r / 2), Math.round(Y(wy) - r / 2), r, r); }
       }
       for (const sh of f.fastshots) {
@@ -418,8 +426,13 @@ export class Renderer {
     for (const r of f.refuel) { const [x0, y0] = this.anchor(r[0], r[1]), [x1, y1] = this.anchor(r[2], r[3]); g.strokeStyle = COLORS.fuel; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(X(x0), Y(y0)); g.lineTo(X(x1), Y(y1)); g.stroke(); g.setLineDash([]); }
     for (const t of f.trans) { g.strokeStyle = "#c084fc"; g.beginPath(); g.moveTo(X(t[0]), Y(t[1])); g.lineTo(X(t[2]), Y(t[3])); g.stroke(); }
     for (const { o: mi, x, y } of ex(f.mines, prev?.mines, 30)) { g.strokeStyle = mi.team ? "#22d3ee" : "#ff9f43"; g.beginPath(); g.arc(X(x), Y(y), 4 * k, 0, 7); g.stroke(); }
-    for (const { o: it, x: ix, y: iy } of ex(f.items, prev?.items, 30)) { const x = X(ix), y = Y(iy), z = 8 * k; g.strokeStyle = "#7cff6b"; g.strokeRect(x - z, y - z, 2 * z, 2 * z);
-      g.fillStyle = "#7cff6b"; g.font = `bold ${Math.round(10 * k)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(ITEM_LETTERS[it.type] || "?", x, y + 0.5); }
+    // items: classic Paint_item — blue triangle (apex down, ITEM_TRIANGLE_SIZE 12) with the red 16×16 item symbol inside
+    for (const { o: it, x: ix, y: iy } of ex(f.items, prev?.items, 30)) { const x = X(ix), y = Y(iy), S = 12 * k;
+      g.strokeStyle = "#4f6bff"; g.lineWidth = Math.max(1, k); g.beginPath(); g.moveTo(x - S, y - S); g.lineTo(x, y + S); g.lineTo(x + S, y - S); g.closePath(); g.stroke();
+      const sp = itemSprite(it.type, "#ff3a27");
+      if (sp) { g.imageSmoothingEnabled = false; g.drawImage(sp, Math.round(x - 8 * k), Math.round(y - S + 2 * k), Math.round(16 * k), Math.round(16 * k)); g.imageSmoothingEnabled = true; }
+      else { g.fillStyle = "#ff3a27"; g.font = `bold ${Math.round(10 * k)}px ${FONT}`; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("?", x, y - S / 3); }
+      this.fx.light(x, y, 24 * k, "255,80,60", 0.25); }
     for (const { o: ms, x, y } of ex(f.missiles, prev?.missiles, 60)) { const ang = ms.dir * 2 * Math.PI / RES; g.strokeStyle = "#ffe066"; g.beginPath(); g.moveTo(X(x), Y(y));
       g.lineTo(X(x - Math.cos(ang) * ms.len), Y(y - Math.sin(ang) * ms.len)); g.stroke(); }
     for (const la0 of f.lasers) { const [lx0, ly0] = this.anchor(la0.x, la0.y), la = { ...la0, x: lx0, y: ly0 }; const ang = la.dir * 2 * Math.PI / RES; g.strokeStyle = COLORS.red; g.lineWidth = lw * 1.5; g.beginPath(); g.moveTo(X(la.x), Y(la.y));
@@ -450,7 +463,7 @@ export class Renderer {
       this.drawShip(client, isSelf && f.self ? { ...sh, dir: this.selfDir } : sh, X(x), Y(y), isSelf, isSelf && hud.thrusting, now);
       this.fx.light(X(x), Y(y), 46 * k, "150,190,255", 0.16);
       if (sh.shield || sh.eshield) this.fx.light(X(x), Y(y), 70 * k, "90,150,255", 0.32);
-      if (isSelf && hud.thrusting) { const ang = sh.dir * 2 * Math.PI / RES; this.fx.light(X(x - Math.cos(ang) * 22), Y(y - Math.sin(ang) * 22), 60 * k, "255,150,50", 0.45); }
+      if (isSelf && hud.thrusting) { const ang = (f.self ? this.selfDir : sh.dir) * 2 * Math.PI / RES; this.fx.light(X(x - Math.cos(ang) * 22), Y(y - Math.sin(ang) * 22), 60 * k, "255,150,50", 0.45); }
     }
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.fx.bloom(g, this.canvas, this.dpr, W, H);
@@ -568,20 +581,40 @@ export class Renderer {
     g.beginPath(); g.roundRect(x + 0.5, y + 0.5, w, h, 6); g.fill(); g.stroke();
   }
 
+  /** item pickup toasts ("+1 ECM"), 3 s each, same item within the window coalesces ("+2 ECM") */
+  toasts: { item: number; n: number; t: number }[] = [];
+  pickup(item: number, n: number) {
+    const now = performance.now(), t = this.toasts.find(o => o.item === item && now - o.t < 3000);
+    if (t) { t.n += n; t.t = now; } else { this.toasts.push({ item, n, t: now }); if (this.toasts.length > 4) this.toasts.shift(); }
+  }
+  private drawToasts(W: number, bottom: number) {
+    const g = this.ctx, now = performance.now();
+    this.toasts = this.toasts.filter(o => now - o.t < 3000);
+    let y = bottom;
+    for (let i = this.toasts.length - 1; i >= 0; i--) {
+      const o = this.toasts[i], age = now - o.t, a = Math.min(1, age / 150, (3000 - age) / 500), rise = Math.min(1, age / 150) * 4;
+      const label = ITEM_NAMES[o.item] || `Item ${o.item}`, txt = `+${o.n} ${label}`;
+      g.save(); g.globalAlpha = a; g.font = `600 12px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
+      const tw = g.measureText("Picked up ").width, lw = g.measureText(txt).width, w = tw + lw + 22 + 20, x = (W - w) / 2, yy = y - 24 - (4 - rise);
+      g.fillStyle = "rgba(6,14,24,0.82)"; g.strokeStyle = "rgba(255,200,80,0.45)"; g.lineWidth = 1;
+      g.beginPath(); g.roundRect(x + 0.5, yy + 0.5, w, 22, 11); g.fill(); g.stroke();
+      const sp = itemSprite(o.item, "#ffd36b"); g.imageSmoothingEnabled = false; if (sp) g.drawImage(sp, x + 9, yy + 3, 16, 16); g.imageSmoothingEnabled = true;
+      g.font = `12px ${FONT}`; g.fillStyle = COLORS.dim; g.fillText("Picked up ", x + 31, yy + 12);
+      g.font = `600 12px ${FONT}`; g.fillStyle = "#ffd36b"; g.fillText(txt, x + 31 + tw, yy + 12);
+      g.restore(); y -= 28;
+    }
+  }
+
   private drawHud(client: ClassicClient, f: Frame | null, hud: Hud) {
     const g = this.ctx, W = this.cssW, H = this.cssH, m = this.map;
     g.textAlign = "left"; g.textBaseline = "alphabetic";
-    // status (top-left, under the top bar)
-    this.panel(12, 52, 300, 44);
-    g.font = `600 12px ${FONT}`; g.fillStyle = COLORS.accent;
-    g.fillText(m ? `${m.setup.name}`.slice(0, 34) : "XPilot", 22, 70);
-    g.font = `11px ${FONT}`; g.fillStyle = COLORS.dim;
-    g.fillText(`${hud.fps.toFixed(0)} fps · ${hud.serverFps.toFixed(0)} Hz · ${hud.ping ? hud.ping.toFixed(0) + " ms" : "– ms"} · ${hud.kbps.toFixed(1)} KB/s`, 22, 87);
-
-    // radar (top-right)
+    // live stats sit in the top bar (#stats); the map name is a small header over the radar (top-right)
     let ry = 52;
     if (m && this.radar) {
       const rw = this.radar.width / 2, rh = this.radar.height / 2, rx = W - rw - 12;
+      g.font = `600 12px ${FONT}`; g.fillStyle = COLORS.accent; g.textAlign = "right"; g.textBaseline = "alphabetic";
+      let name = m.setup.name || "XPilot"; while (name.length > 4 && g.measureText(name).width > rw) name = name.slice(0, -2).trimEnd() + "…";
+      g.fillText(name, rx + rw, ry + 11); g.textAlign = "left"; ry += 18;
       g.drawImage(this.radar, rx, ry, rw, rh); g.strokeStyle = COLORS.panelLine; g.strokeRect(rx + 0.5, ry + 0.5, rw, rh);
       if (f) for (const d of f.radar) { const friend = d.size & 0x80, z = Math.max(2, (d.size & 7) + 1);
         g.fillStyle = friend ? "#6b8cff" : "#ffffff"; g.fillRect(rx + d.x * rw - z / 2, ry + rh - d.y * rh - z / 2, z, z); }
@@ -601,6 +634,12 @@ export class Renderer {
       g.font = `12px ${FONT}`;
       players.slice(0, rows).forEach((p, i) => {
         const y = ry + 34 + i * 16, me = p.id === client.selfId;
+        if (f?.self && f.self.lockId === p.id && !me) {   // locked-on pilot: a gentle amber pulse on its row + lock marker
+          const q = 0.5 + 0.5 * Math.sin(performance.now() / 260);
+          g.fillStyle = `rgba(255,190,60,${0.07 + 0.11 * q})`; g.beginPath(); g.roundRect(x + 3, y - 12, w - 6, 16, 4); g.fill();
+          g.strokeStyle = `rgba(255,200,80,${0.25 + 0.35 * q})`; g.lineWidth = 1; g.stroke();
+          g.save(); g.shadowColor = "rgba(255,190,60,0.9)"; g.shadowBlur = 4 + 6 * q; g.fillStyle = "#ffcf5a"; g.fillText("◎", x + 8, y); g.restore();
+        }
         g.fillStyle = me ? "#ffffff" : client.setup && client.setup.mode & 256 ? TEAM[p.team % 10] : COLORS.text;
         const tag = p.char === "R" ? "🤖" : p.char === "P" ? "‖" : p.char === "W" ? "·" : "";
         g.fillText(`${me ? "▸" : " "} ${p.name}`.slice(0, 18) + (tag ? " " + tag : ""), x + 8, y);
@@ -609,6 +648,20 @@ export class Renderer {
     }
     // fuel + ship status (bottom centre)
     const s = f?.self;
+    // inventory: the classic item symbols you carry, with counts, in a slim row above the fuel panel
+    let invTop = H - 66;
+    const inv = s ? client.items.map((n, i) => [i, n] as [number, number]).filter(([i, n]) => n > 0 && i > 0 && i < 21) : [];
+    if (inv.length) {
+      g.font = `600 11px ${FONT}`; g.textBaseline = "middle"; g.textAlign = "left";
+      const cells = inv.map(([i, n]) => ({ i, n, w: 18 + g.measureText(String(n)).width + 10 })), tot = cells.reduce((a, c) => a + c.w, 0) + 12;
+      let x = (W - tot) / 2 + 6; const y = H - 84;
+      g.fillStyle = "rgba(6,14,24,0.72)"; g.strokeStyle = COLORS.panelLine; g.lineWidth = 1; g.beginPath(); g.roundRect((W - tot) / 2 + 0.5, y + 0.5, tot, 22, 6); g.fill(); g.stroke();
+      g.imageSmoothingEnabled = false;
+      for (const c of cells) { const sp = itemSprite(c.i, "#ff6a55"); if (sp) g.drawImage(sp, x, y + 3, 16, 16);
+        g.fillStyle = COLORS.text; g.fillText(String(c.n), x + 18, y + 12); x += c.w; }
+      g.imageSmoothingEnabled = true; invTop = y - 6;
+    }
+    this.drawToasts(W, invTop);
     if (s) {
       const w = Math.min(360, W - 40), x = (W - w) / 2, y = H - 58;
       this.panel(x, y, w, 44);

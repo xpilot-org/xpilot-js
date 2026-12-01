@@ -83,11 +83,23 @@ function sentence(s: string, stop = false) {
   s = s.trim(); if (!s) return s; s = s[0].toUpperCase() + s.slice(1);
   return stop && !/[.!?…)]$/.test(s) ? s + "." : s;
 }
-function setStatus(s: string, stop = false) { s = sentence(s, stop); statusEl.textContent = s; dbg.status = s; }
+/** Connection log: one line per step. Progress of the same step (queue position, map size) updates its line in place;
+ *  a new step ticks the previous one off; an error is appended as a final ✕ line. The box never changes size. */
+const stepKey = (s: string) => s.replace(/[\d"“”].*$/, "").split(/[\s;:(]+/).slice(0, 2).join(" ").toLowerCase();
+function setStatus(s: string, stop = false, error = false) {
+  s = sentence(s, stop); dbg.status = s;
+  const last = statusEl.lastElementChild as HTMLLIElement | null;
+  if (last && last.classList.contains("cur") && !error && stepKey(last.textContent || "") === stepKey(s)) { last.textContent = s; return; }
+  if (last && last.classList.contains("cur")) { last.classList.remove("cur"); last.classList.add(error ? "stop" : "done"); }
+  const li = document.createElement("li"); li.textContent = s; li.className = error ? "err" : "cur"; statusEl.appendChild(li);
+  while (statusEl.children.length > 12) statusEl.firstElementChild!.remove();
+}
+function clearLog() { statusEl.textContent = ""; }
 function join() {
   if (!target) return toLobby();
   leave();
   localStorage.setItem("xp.name", nick);
+  clearLog();
   overlay("connecting", `Connecting to ${target.host}:${target.port}…`);
   const t = transport = new GatewayTransport(`${gwBase}?host=${encodeURIComponent(target.host)}&port=${target.port}`);
   hud.server = `${target.host}:${target.port}`; $("srv").textContent = hud.server;
@@ -102,6 +114,7 @@ function join() {
     c.onFrame = f => { prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f); };
     c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
     c.onPlayers = () => { dbg.players = c.players.size; };
+    c.onPickup = (item, n) => { if (performance.now() - joinedAt > 1500) R.pickup(item, n); };
     c.onClose = r => { if (client === c) { hud.messages.push({ text: `*** ${sentence(r, true)}`, t: performance.now() }); ended(r); } };
     c.start();
   };
@@ -119,7 +132,7 @@ function leave() {
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
 function overlay(mode: "connecting" | "error" | null, msg = "") {
   $("join").classList.toggle("hidden", !mode); $("join").dataset.mode = mode || "";
-  if (mode) { $("bar").classList.remove("auto"); setStatus(msg, mode === "error"); }
+  if (mode) { $("bar").classList.remove("auto"); if (msg) setStatus(msg, mode === "error", mode === "error"); }
   $("retry").hidden = $("back").hidden = mode !== "error";
 }
 $("retry").onclick = () => join();
@@ -244,6 +257,7 @@ function loop(now: number) {
     hud.kbps = (bytes - lastBytes) / 1024 / dt; lastBytes = bytes;
     hud.serverFps = (stats.serverFrames - lastFrames) / dt; lastFrames = stats.serverFrames;
     hud.ping = client?.stats.keyRtt || 0;
+    $("stats").textContent = client?.phase === "playing" ? `${hud.fps.toFixed(0)} fps · ${hud.serverFps.toFixed(0)} Hz · ${hud.ping ? hud.ping.toFixed(0) + " ms" : "– ms"} · ${hud.kbps.toFixed(1)} KB/s` : "";
     Object.assign(dbg, { fps: hud.fps, serverFps: hud.serverFps, ping: hud.ping, kbps: hud.kbps, frames: stats.serverFrames, self: frame?.self ?? null });
   }
   hud.thrusting = !!client && (client.keyv[30 >> 3] & (1 << (30 & 7))) !== 0 && !!frame?.self && frame.self.fuelSum > 0;

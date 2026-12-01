@@ -15,6 +15,7 @@
   <a class="back" href="https://www.xpilot.org/" title="xpilot.org">xpilot.org</a>
   <span class="brand">XPILOT<span>native</span></span>
   <span id="srv"></span>
+  <span id="stats" aria-label="Connection stats"></span>
   <span class="sp"></span>
   <button id="neon" class="tog" aria-pressed="false" title="Neon: glow and light (Tron-style)">Neon</button>
   <button id="scenery" class="tog" aria-pressed="false" title="Scenery: stars, nebula and wall texture">Scenery</button>
@@ -25,8 +26,7 @@
 </header>
 <section id="join" class="modal" data-mode="connecting">
   <div class="card mini">
-    <div class="spin" aria-hidden="true"></div>
-    <p id="status" role="status" aria-live="polite">Connecting…</p>
+    <ol id="status" class="clog" role="log" aria-live="polite"><li class="cur">Connecting…</li></ol>
     <div class="row"><button id="retry" class="primary" hidden>Retry</button><button id="back" hidden>Back to servers</button></div>
   </div>
 </section>
