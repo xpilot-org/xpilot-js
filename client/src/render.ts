@@ -54,6 +54,9 @@ export function starHash(i: number, j: number, seed: number) {
 export type WallStyle = "grid" | "outline" | "filled";
 const FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
 const NAME_FONT = '"Inter", system-ui, -apple-system, "Segoe UI", sans-serif';
+/** Near-opaque dark ink shared by ship names and fresh feed lines. */
+export const OUTLINE_ALPHA = 0.88;
+const outlineInk = (alpha: number) => `rgba(4, 8, 16, ${alpha})`;
 /** In-world ship and home-base names: bold sans-serif with a dark outline that holds up on terrain and space. */
 function drawWorldName(g: CanvasRenderingContext2D, text: string, x: number, y: number, fill: string, px: number, baseline: CanvasTextBaseline) {
   if (!text) return;
@@ -65,7 +68,7 @@ function drawWorldName(g: CanvasRenderingContext2D, text: string, x: number, y: 
   g.lineJoin = "round";
   g.miterLimit = 2;
   g.lineWidth = Math.max(2.4, size * 0.28);
-  g.strokeStyle = "rgba(4, 8, 16, 0.88)";
+  g.strokeStyle = outlineInk(OUTLINE_ALPHA);
   g.strokeText(text, x, y);
   g.fillStyle = fill;
   g.fillText(text, x, y);
@@ -75,7 +78,63 @@ function drawWorldName(g: CanvasRenderingContext2D, text: string, x: number, y: 
 const F = { b11: `600 11px ${FONT}`, n11: `11px ${FONT}`, n12: `12px ${FONT}`, b12: `600 12px ${FONT}`, pill: `700 11px ${FONT}`, key: `600 10px ${FONT}`,
   b13: `600 13px ${FONT}`, n13: `13px ${FONT}`, b18: `600 18px ${FONT}` } as const;
 /** chat pill colours: public (green), addressed (amber); text on the pill, message text */
-const CHAT = { ink: "#04140a", text: "#9dff8c" } as const;
+const CHAT = { ink: "#04140a", text: "#9dff8c", textRgb: "157,255,140" } as const;
+/** How long a feed line stays up. The fill eases out over this, then the line drops. */
+export const MESSAGE_LIFE_MS = 30_000;
+/** Full outline while the fill is at least this solid; no outline once the fill falls to this. */
+export const FEED_OUTLINE_HOLD = 0.92, FEED_OUTLINE_GONE = 0.72;
+/** 12px regular mono. Bold ship names stroke at 0.28× size; this lighter face stays a step under that so the counters stay open. */
+export const FEED_OUTLINE_WIDTH = Math.max(2.4, 12 * 0.22);
+
+/** Fill opacity of a feed line. `age` is 0 when it arrives and 1 at {@link MESSAGE_LIFE_MS}.
+ *  Quadratic ease-out, held at `floor` so the line stays a faint ghost until it drops off. */
+export function messageFillAlpha(age: number, floor = 0.15): number {
+  const a = Math.min(1, Math.max(0, age));
+  const fade = 1 - a * a;
+  return fade < floor ? floor : fade;
+}
+
+/** Outline opacity for a feed line drawn at fill alpha `fill`.
+ *  Fresh lines use the same ink as ship names. The stroke then collapses ahead of the fill,
+ *  so a fading line does not leave a dark halo on bright walls. */
+export function messageOutlineAlpha(fill: number): number {
+  if (fill >= FEED_OUTLINE_HOLD) return OUTLINE_ALPHA;
+  if (fill <= FEED_OUTLINE_GONE) return 0;
+  const t = (fill - FEED_OUTLINE_GONE) / (FEED_OUTLINE_HOLD - FEED_OUTLINE_GONE);
+  const a = OUTLINE_ALPHA * t * t * t;
+  return a < 0.04 ? 0 : a;
+}
+
+/** Stroke width for an outline of the given opacity. Full ink uses {@link FEED_OUTLINE_WIDTH};
+ *  a fading stroke thins a little so it does not sit on the map as a wide translucent band. */
+export function messageOutlineWidth(outline: number): number {
+  if (outline <= 0) return 0;
+  const u = Math.min(1, outline / OUTLINE_ALPHA);
+  return FEED_OUTLINE_WIDTH * (0.55 + 0.45 * u);
+}
+
+/** One feed line: a round dark stroke while the line is still fresh, then the fill.
+ *  `rgb` is "r,g,b". Alpha lives in the colours, not in globalAlpha, so the stroke can fade out on its own. */
+export function paintFeedText(g: CanvasRenderingContext2D, text: string, x: number, y: number, rgb: string, fill: number) {
+  if (!text) return;
+  const outline = messageOutlineAlpha(fill);
+  g.save();
+  g.globalAlpha = 1;
+  g.font = F.n12;
+  g.textAlign = "left";
+  g.textBaseline = "alphabetic";
+  g.shadowBlur = 0;
+  if (outline > 0) {
+    g.lineJoin = "round";
+    g.miterLimit = 2;
+    g.lineWidth = messageOutlineWidth(outline);
+    g.strokeStyle = outlineInk(outline);
+    g.strokeText(text, x, y);
+  }
+  g.fillStyle = `rgba(${rgb},${fill})`;
+  g.fillText(text, x, y);
+  g.restore();
+}
 
 export interface Hud {
   fps: number; serverFps: number; ping: number; kbps: number; server: string; thrusting: boolean;
@@ -986,14 +1045,16 @@ export class Renderer {
   }
 
   /** one player chat line: the sender (→ target) as an inverse pill in the sender's own colour, then the text in
-   *  green; returns its width. Unboxed, the same for everyone (the composer is the only boxed line). */
-  private chatLine(c: { from: string; to: string; text: string }, x: number, y: number, maxW: number, measureOnly = false): number {
+   *  green; returns its width. Unboxed, the same for everyone (the composer is the only boxed line).
+   *  `fade` is the line's fill alpha (1 = just arrived). The green text takes the feed outline, which drops out
+   *  as the line fades; the pill simply fades with it. */
+  private chatLine(c: { from: string; to: string; text: string }, x: number, y: number, maxW: number, measureOnly = false, fade = 1): number {
     const g = this.ctx, name = c.to ? `${c.from} → ${c.to}` : c.from;
     const pw = this.pill(name, x, y, nameColor(c.from), CHAT.ink, true);
     g.font = F.n12; const room = maxW - pw - 7, t = fitText(g, c.text, room);
     const total = pw + 7 + g.measureText(t).width; if (measureOnly) return total;
-    this.pill(name, x, y, nameColor(c.from), CHAT.ink);
-    g.font = F.n12; g.fillStyle = CHAT.text; g.textAlign = "left"; g.fillText(t, x + pw + 7, y);
+    g.save(); g.globalAlpha = fade; this.pill(name, x, y, nameColor(c.from), CHAT.ink); g.restore();
+    paintFeedText(g, t, x + pw + 7, y, CHAT.textRgb, fade);
     return total;
   }
   /** an inverse name pill (3.5 px corners, 16 px tall) with its left edge at x and the text baseline at y; returns its width */
@@ -1152,9 +1213,10 @@ export class Renderer {
       g.fillText(f.destruct > 0 ? `SELF DESTRUCT IN ${f.destruct}` : `SERVER SHUTDOWN IN ${f.shutdown!.count}`, W / 2, H * 0.3);
     }
     if (hud.hint) { g.font = F.n13; const tw = g.measureText(hud.hint).width; this.panel(W / 2 - tw / 2 - 12, 104, tw + 24, 26); g.fillStyle = "rgba(214,236,255,0.85)"; g.fillText(hud.hint, W / 2, 118); }
-    // messages (bottom-left)
+    // messages (bottom-left). Fresh lines are stroked like ship names; the stroke is gone once the line has faded,
+    // so older text stays a light ghost instead of a dark halo over walls and sparks.
     g.textAlign = "left"; g.textBaseline = "alphabetic"; g.font = F.n12;
-    const nowMs = performance.now(); const live = hud.messages.filter(mm => nowMs - mm.t < 30000), msgs = live.slice(-7);
+    const nowMs = performance.now(); const live = hud.messages.filter(mm => nowMs - mm.t < MESSAGE_LIFE_MS), msgs = live.slice(-7);
     // player chat ("… [Name]" or "… [Name]:[Name]", not "[*Server notice*]") that has left the feed (scrolled out by
     // activity spam, or aged out) stays in a sticky queue just above it for another 10 s
     const shown = new Set(msgs);
@@ -1167,19 +1229,19 @@ export class Renderer {
     const panelL = W, roomLeft = panelL - 16 - 14, narrow = roomLeft < 360;
     const maxW = narrow ? W - 32 : roomLeft, lift = narrow && f?.self ? 62 : 0;
     msgs.forEach((mm, i) => {
-      const age = (nowMs - mm.t) / 30000, y = H - 20 - lift - (msgs.length - 1 - i) * 17 - (hud.talk !== null ? 26 : 0);
-      g.fillStyle = `rgba(214,236,255,${Math.max(0.15, 1 - age * age)})`;
+      g.font = F.n12;   // a chat pill leaves its own face set; fitText has to measure in the feed font
+      const age = (nowMs - mm.t) / MESSAGE_LIFE_MS, y = H - 20 - lift - (msgs.length - 1 - i) * 17 - (hud.talk !== null ? 26 : 0);
       const pc = parseChat(mm.text);
-      if (pc) { g.globalAlpha = Math.max(0.2, 1 - age * age); this.chatLine(pc, 16, y, maxW); g.globalAlpha = 1; return; }
-      if (/\[\*[^\]]*\*\]$/.test(mm.text)) g.fillStyle = `rgba(150,200,255,${Math.max(0.15, 1 - age * age)})`;   // server notices
-      g.fillText(fitText(g, mm.text, maxW), 16, y);
+      if (pc) { this.chatLine(pc, 16, y, maxW, false, messageFillAlpha(age, 0.2)); return; }
+      const rgb = /\[\*[^\]]*\*\]$/.test(mm.text) ? "150,200,255" : "214,236,255";   // server notices are a cooler blue
+      paintFeedText(g, fitText(g, mm.text, maxW), 16, y, rgb, messageFillAlpha(age));
     });
     if (sticky.length) {
       const top = H - 20 - lift - (msgs.length - 1) * 17 - (hud.talk !== null ? 26 : 0) - 17 - 10;
       sticky.forEach((mm, i) => {
         const y = top - (sticky.length - 1 - i) * 17, left = 10000 - (nowMs - mm.outAt!), a = Math.min(1, left / 1500);
         // same unboxed style as the live feed (a box here looked like a second chat composer)
-        g.globalAlpha = a; this.chatLine(parseChat(mm.text)!, 16, y, maxW); g.globalAlpha = 1;
+        this.chatLine(parseChat(mm.text)!, 16, y, maxW, false, a);
       });
     }
     if (hud.talk !== null) this.drawComposer(client, hud.talk, W, H, nowMs);
