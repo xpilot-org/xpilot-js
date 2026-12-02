@@ -744,13 +744,11 @@ test("bank button holds SWAP_SETTINGS across a tick instead of releasing in the 
   assert.equal(swapHoldMs(Number.NaN), swapHoldMs(14));
   const p = new SwapPulse();
   assert.equal(p.press(), true); assert.equal(p.down, true);
-  assert.equal(p.press(), false, "a second click while the key is down must not release it");
+  assert.equal(p.press(), false, "a second click during the hold is ignored, not queued");
   assert.equal(p.down, true);
-  assert.equal(p.release(), true, "the queued click gets its own rising edge after a gap");
-  assert.equal(p.down, false);
-  assert.equal(p.press(), true);
-  assert.equal(p.release(), false);
-  p.press(); p.reset(); assert.equal(p.down, false); assert.equal(p.release(), false);
+  p.release(); assert.equal(p.down, false);
+  assert.equal(p.press(), true, "after the hold, the next click is a new edge");
+  p.reset(); assert.equal(p.down, false);
 });
 
 test("setTuning clamps, sends only the changed packets, and swapTuning sends nothing", () => {

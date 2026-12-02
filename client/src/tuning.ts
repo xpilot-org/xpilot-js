@@ -134,25 +134,20 @@ export function swapHoldMs(fps: number): number {
   return clamp(Math.ceil(3000 / f), 120, 320);
 }
 
-/** The bank button's SWAP_SETTINGS edge. A second click during the hold is queued, not released in the same turn. */
+/** The bank button's SWAP_SETTINGS edge. A second click during the hold is ignored: a queued swap the server
+ *  never sees (the pilot turned, or Escape kept the bit down) would leave the HUD on the other bank. */
 export class SwapPulse {
   #down = false;
-  #extra = 0;
   get down() { return this.#down; }
   /** A click. True when this call is the one that presses the key. */
   press(): boolean {
-    if (this.#down) { this.#extra++; return false; }
+    if (this.#down) return false;
     this.#down = true;
     return true;
   }
-  /** The hold elapsed and the key goes up. True when another press should follow a gap of the same length. */
-  release(): boolean {
-    this.#down = false;
-    if (!this.#extra) return false;
-    this.#extra--;
-    return true;
-  }
-  reset() { this.#down = false; this.#extra = 0; }
+  /** The hold elapsed. The key may go up; nothing is queued behind it. */
+  release() { this.#down = false; }
+  reset() { this.#down = false; }
 }
 
 /** Swap the active bank with the saved one. The server does the same when it sees SWAP_SETTINGS, so no patch is sent. */

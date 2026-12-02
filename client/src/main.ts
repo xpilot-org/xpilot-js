@@ -164,23 +164,12 @@ function stopSwapPulse() { clearTimeout(swapTimer); swapTimer = 0; swapPulse.res
 function serverSwap() {
   if (!client || client.phase !== "playing" || !swapPulse.press()) return;
   const c = client;
-  if (!held.has("Escape")) c.setKey(KEY.SWAP_SETTINGS, true);
-  const ms = swapHoldMs(c.setup?.fps ?? 14);
-  const againLater = () => {
-    swapTimer = window.setTimeout(() => {
-      swapTimer = 0;
-      if (c.phase !== "playing" || turning()) { swapPulse.reset(); return; }
-      serverSwap();
-    }, ms);
-  };
+  c.setKey(KEY.SWAP_SETTINGS, true);
   swapTimer = window.setTimeout(() => {
     swapTimer = 0;
-    const again = swapPulse.release();
+    swapPulse.release();
     if (!held.has("Escape")) c.setKey(KEY.SWAP_SETTINGS, false);
-    if (!again) return;
-    if (c.phase !== "playing" || turning()) { swapPulse.reset(); return; }
-    againLater();
-  }, ms);
+  }, swapHoldMs(c.setup?.fps ?? 14));
 }
 /** Local half of Escape / the bank button. Skipped while turning: the server ignores SWAP_SETTINGS then too. */
 function localSwap() {
@@ -245,7 +234,7 @@ function mountTune() {
   alt.addEventListener("pointerdown", e => {
     if (e.button !== 0) return;
     keep(e);
-    if (turning() || held.has("Escape")) return;
+    if (turning() || held.has("Escape") || swapPulse.down) return;
     localSwap();
     serverSwap();
   });
@@ -424,7 +413,10 @@ addEventListener("keydown", e => {
 /** Release a held key code (and the key bits no other held key still asks for). */
 function release(code: string) {
   if (!held.delete(code) || !client) return;
-  for (const k of BINDINGS[code] || []) if (![...held].some(h => BINDINGS[h].includes(k))) client.setKey(k, false);
+  for (const k of BINDINGS[code] || []) {
+    if (k === KEY.SWAP_SETTINGS && swapPulse.down) continue;
+    if (![...held].some(h => BINDINGS[h].includes(k))) client.setKey(k, false);
+  }
 }
 const SHIFTS = ["ShiftLeft", "ShiftRight"];
 addEventListener("keyup", e => {
