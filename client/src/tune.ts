@@ -152,12 +152,16 @@ export function reduceTune(state: TuneState, action: TuneAction): TuneChange {
   return { state: { ...state, [field]: value }, field, value, announce: `${name} ${formatTune(spec, value)}` };
 }
 
-function mismatches(state: TuneState, bank: 0 | 1, self: { power: number; turnspeed: number; turnresistance: number }) {
+/** Byte the server will echo. Power and turn speed are rounded integers; resistance is `round(stored * 255)` after the `v/256` store. */
+function wireInt(v: number) { return Math.trunc(Math.trunc(v * 256) / 256 + 0.5); }
+function wireRes(v: number) { return Math.trunc(Math.trunc(v * 256) / 256 * 255 + 0.5); }
+function sameWire(spec: TuneSpec, local: number, echoed: number) {
+  return spec.id === "turnresistance" ? wireRes(local) === Math.round(echoed * 255) : wireInt(local) === echoed;
+}
+
+function mismatches(state: TuneState, bank: 0 | 1, self: ShipTuneEcho) {
   let n = 0;
-  for (const spec of TUNE_SPECS) {
-    const tol = spec.step * 0.49;
-    if (Math.abs(state[fieldOf(spec, bank)] - self[spec.id]) > tol) n++;
-  }
+  for (const spec of TUNE_SPECS) if (!sameWire(spec, state[fieldOf(spec, bank)], self[spec.id])) n++;
   return n;
 }
 
@@ -173,7 +177,14 @@ export function bankFromSelf(state: TuneState, self: ShipTuneEcho): 0 | 1 | null
 }
 
 const echoOf = (s: ShipTuneEcho): ShipTuneEcho => ({ power: s.power, turnspeed: s.turnspeed, turnresistance: s.turnresistance });
-const nearEcho = (a: ShipTuneEcho, b: ShipTuneEcho) => TUNE_SPECS.every(spec => Math.abs(a[spec.id] - b[spec.id]) <= spec.step * 0.49);
+const nearEcho = (a: ShipTuneEcho, b: ShipTuneEcho) => a.power === b.power && a.turnspeed === b.turnspeed && Math.round(a.turnresistance * 255) === Math.round(b.turnresistance * 255);
+
+/** Which packet slot currently holds this preset. `power` writes the live slot and `powerS` the spare; a swap exchanges
+ *  the values in those slots and does not change which packet writes which slot. */
+export function tuneSlot(field: TuneField, bank: 0 | 1): TuneField {
+  const spec = specFor(field);
+  return (field === spec.alt) === (bank === 1) ? spec.id : spec.alt;
+}
 
 export interface ReconcileOpts {
   state: TuneState;
@@ -193,8 +204,9 @@ export function reconcileTune(o: ReconcileOpts): ReconcileOut {
   if (guessed === o.state.bank) return { state: o.state, acked: echoOf(o.self), confirmed: true };
   if (guessed === null) return { state: o.state, acked: o.acked, confirmed: false };
   const stale = o.acked !== null && nearEcho(o.acked, o.self);
-  if (stale && o.revertSwap) return { state: { ...o.state, bank: guessed }, acked: echoOf(o.self), confirmed: true };
-  if (stale || !o.acked) return { state: o.state, acked: o.acked, confirmed: false };
+  if (stale && !o.revertSwap) return { state: o.state, acked: o.acked, confirmed: false };
+  // No snapshot yet: don't follow a startup echo. A swap that is already due may still be undone by one.
+  if (!o.acked && !o.revertSwap) return { state: o.state, acked: o.acked, confirmed: false };
   return { state: { ...o.state, bank: guessed }, acked: echoOf(o.self), confirmed: true };
 }
 

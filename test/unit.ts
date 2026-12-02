@@ -16,10 +16,10 @@ import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/ut
 import { PKT } from "../client/src/net/proto";
 import { TileCache } from "../client/src/tiles";
 import { ballTethers } from "../client/src/render";
-import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keycaps, tuneKey, wantsHelpToggle } from "../client/src/input";
+import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keepsNativeKey, keycaps, tuneKey, wantsHelpToggle } from "../client/src/input";
 import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
-import { TUNE_SPECS, bankFromSelf, hitTune, initialTune, layoutTune, reconcileTune, reduceTune, tuneForNewSession, tunePref, type Rect } from "../client/src/tune";
+import { TUNE_SPECS, bankFromSelf, hitTune, initialTune, layoutTune, reconcileTune, reduceTune, tuneForNewSession, tunePref, tuneSlot, type Rect } from "../client/src/tune";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -804,6 +804,17 @@ test("reconcileTune ignores a stale SELF and follows a real bank change", () => 
   assert.equal(rejoined.state.bank, 0); assert.equal(rejoined.confirmed, true);
   const stuck = reconcileTune({ state: onAlt, self: main, acked: null, revertSwap: false });
   assert.equal(stuck.state.bank, 1); assert.equal(stuck.confirmed, false);
+  // a swap in the first second has no acked echo yet; once it is due, a SELF that still matches main undoes it
+  const early = reconcileTune({ state: optimistic, self: main, acked: null, revertSwap: true });
+  assert.equal(early.state.bank, 0); assert.equal(early.confirmed, true);
+  assert.equal(reconcileTune({ state: optimistic, self: main, acked: null, revertSwap: false }).state.bank, 1);
+  // one resistance step apart still distinguishes the banks at the echoed byte, not at half a step
+  const close = { ...base, turnresistance: 0.27, turnresistanceS: 0.28, powerS: base.power, turnspeedS: base.turnspeed };
+  const echo27 = Math.trunc(Math.trunc(0.27 * 256) / 256 * 255 + 0.5) / 255;
+  assert.equal(bankFromSelf(close, { power: 45, turnspeed: 40, turnresistance: echo27 }), 0);
+  assert.equal(tuneSlot("power", 0), "power"); assert.equal(tuneSlot("powerS", 0), "powerS");
+  assert.equal(tuneSlot("powerS", 1), "power"); assert.equal(tuneSlot("power", 1), "powerS");
+  assert.equal(tuneSlot("turnresistance", 1), "turnresistanceS"); assert.equal(tuneSlot("turnresistanceS", 1), "turnresistance");
 });
 
 test("ship tuning strip sits between the player panel and the radar", () => {
@@ -942,6 +953,12 @@ test("? toggles the Controls overlay and is ignored while typing or chatting", (
   assert.equal(helpOpenAfter(true, "toggle"), false);
   assert.equal(helpOpenAfter(true, "dismiss"), false);
   assert.equal(helpOpenAfter(false, "dismiss"), false);
+  assert.equal(keepsNativeKey({ tagName: "button" }, "Enter"), true);
+  assert.equal(keepsNativeKey({ tagName: "BUTTON" }, " "), true);
+  assert.equal(keepsNativeKey({ tagName: "a" }, "Enter"), true);
+  assert.equal(keepsNativeKey({ tagName: "canvas" }, "Enter"), false);
+  assert.equal(keepsNativeKey({ tagName: "button" }, "a"), false);
+  assert.equal(keepsNativeKey(null, "Enter"), false);
 });
 
 import "./smooth";

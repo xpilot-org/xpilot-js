@@ -207,6 +207,12 @@ export function isTypingTarget(el: TypingEl): boolean {
   const role = (el.getAttribute?.("role") || "").toLowerCase();
   return role === "textbox" || role === "searchbox" || role === "combobox";
 }
+/** Enter and Space activate a focused button or link. Flight keys must leave those alone. */
+export function keepsNativeKey(el: TypingEl, key: string): boolean {
+  if (key !== "Enter" && key !== " ") return false;
+  const tag = (el?.tagName || "").toUpperCase();
+  return tag === "BUTTON" || tag === "A";
+}
 /** Text field or the in-game chat composer (`hud.talk`) — both swallow the help shortcut. */
 export function blocksHelpShortcut(el: TypingEl, chatting = false): boolean {
   return chatting || isTypingTarget(el);

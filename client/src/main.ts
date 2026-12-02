@@ -5,12 +5,12 @@ import { authority, connectTransport, lookupListing, type DatagramTransport, typ
 import { parseJoinTarget, type JoinTarget } from "./net/target";
 import type { InfinityWebSocketTransport } from "./net/infinity";
 import { Renderer, Hud } from "./render";
-import { BINDINGS, STARTER, applyBindings, blocksHelpShortcut, helpGesture, helpHTML, helpOpenAfter, keycaps, tuneKey } from "./input";
+import { BINDINGS, STARTER, applyBindings, blocksHelpShortcut, helpGesture, helpHTML, helpOpenAfter, keepsNativeKey, keycaps, tuneKey } from "./input";
 import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, MODE } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { hitTune, initialTune, reconcileTune, reduceTune, specFor, tuneForNewSession, tunePref, tuneText, type ShipTuneEcho, type TuneField, type TuneId, type TuneState } from "./tune";
+import { TUNE_SPECS, hitTune, initialTune, reconcileTune, reduceTune, specFor, tuneForNewSession, tunePref, tuneSlot, tuneText, type ShipTuneEcho, type TuneField, type TuneId, type TuneState } from "./tune";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const qs = new URLSearchParams(location.search);
@@ -86,8 +86,9 @@ const statusEl = $("status");
 // (numpad +/− and */÷ too); the bars between the player panel and the radar step the same values, plus turn
 // resistance, on whichever bank is active. Esc swaps banks. Only values the pilot changed are saved.
 const tuning: TuneState = initialTune(k => qs.get(k), k => getPref(k));
-let tuneOn = getPref("tuneHud") !== false, tuneFlash = 0, swapAt = 0, tuneSendAt = 0, tunePending: TuneField | null = null;
+let tuneOn = getPref("tuneHud") !== false, tuneFlash = 0, swapAt = 0, tuneSendAt = 0;
 let ackedEcho: ShipTuneEcho | null = null;
+const tuneQueued = new Set<TuneField>();
 { const btn = $<HTMLButtonElement>("tune");
   const set = (v: boolean, save: boolean) => { tuneOn = v; btn.setAttribute("aria-pressed", String(v)); btn.classList.toggle("on", v);
     if (save) setPref("tuneHud", v ? undefined : false); };
@@ -95,15 +96,27 @@ let ackedEcho: ShipTuneEcho | null = null;
   btn.onmousedown = e => e.preventDefault();   // keep the keyboard on the game
   btn.onclick = () => { set(!tuneOn, true); btn.blur(); canvas.focus({ preventScroll: true }); };
 }
-type TuneHold = { pointerId: number; kind: "step" | "bar"; id: TuneId; dir: number; delay: number; repeat: number };
+type TuneHold = { pointerId: number; kind: "step" | "bar"; id: TuneId; dir: number; delay: number; repeat: number; pending: TuneField | null };
 let tuneHold: TuneHold | null = null;
 function tuneNums() {
   return { power: tuning.power, powerS: tuning.powerS, turnspeed: tuning.turnspeed, turnspeedS: tuning.turnspeedS, turnresistance: tuning.turnresistance, turnresistanceS: tuning.turnresistanceS };
 }
+function flushTune() {
+  if (swapAt || !client || !tuneQueued.size) return;
+  const patch: Partial<ClassicClient["tuning"]> = {};
+  for (const field of tuneQueued) patch[tuneSlot(field, tuning.bank)] = tuning[field];
+  tuneQueued.clear();
+  client.setTuning(patch);
+}
 function sendTune(field: TuneField, persist: boolean) {
   tuneSendAt = performance.now();
-  if (persist) { tunePending = null; setPref(field, tunePref(specFor(field), field, tuning[field])); }
-  client?.setTuning({ [field]: tuning[field] });
+  if (persist) setPref(field, tunePref(specFor(field), field, tuning[field]));
+  tuneQueued.add(field);
+  flushTune();
+}
+function replayTune() {
+  for (const spec of TUNE_SPECS) { tuneQueued.add(spec.id); tuneQueued.add(spec.alt); }
+  flushTune();
 }
 function noteTune(announce?: string) {
   if (announce) hud.messages.push({ text: announce, t: performance.now() });
@@ -113,14 +126,14 @@ function noteTune(announce?: string) {
 function applyTune(action: Parameters<typeof reduceTune>[1], mode: "commit" | "drag" = "commit") {
   const ch = reduceTune(tuning, action), bankChanged = ch.state.bank !== tuning.bank;
   if (ch.state !== tuning) Object.assign(tuning, ch.state);
-  if (ch.field && mode === "drag") { tunePending = ch.field; if (performance.now() - tuneSendAt >= 40) sendTune(ch.field, false); }
+  if (ch.field && mode === "drag") { if (tuneHold) tuneHold.pending = ch.field; if (performance.now() - tuneSendAt >= 40) sendTune(ch.field, false); }
   else if (ch.field) sendTune(ch.field, true);
   if (mode === "commit") noteTune(ch.announce);
   else if (!tuneOn && ch.field) tuneFlash = performance.now() + 4200;
   if (bankChanged) swapAt = performance.now();
 }
-function finishDrag(id: TuneId) {
-  if (tunePending) sendTune(tunePending, true);
+function finishDrag(id: TuneId, pending: TuneField | null) {
+  if (pending) sendTune(pending, true);
   else setPref(fieldOfActive(id), tunePref(specFor(fieldOfActive(id)), fieldOfActive(id), tuning[fieldOfActive(id)]));
   noteTune(tuneText(tuning, id));
 }
@@ -135,7 +148,11 @@ function pulseSwap() {
   applyTune({ kind: "swap" });
   if (!client || client.phase !== "playing") return;
   client.setKey(KEY.SWAP_SETTINGS, true);
-  clearTimeout(swapTimer); swapTimer = window.setTimeout(() => { swapTimer = 0; if (!held.has("Escape")) client?.setKey(KEY.SWAP_SETTINGS, false); }, 120);
+  clearTimeout(swapTimer); swapTimer = window.setTimeout(() => { swapTimer = 0; if (!swapKeyHeld()) client?.setKey(KEY.SWAP_SETTINGS, false); }, 120);
+}
+function swapKeyHeld() {
+  for (const bits of heldBits.values()) if (bits.includes(KEY.SWAP_SETTINGS)) return true;
+  return false;
 }
 
 /** Sentence case for everything shown (server QUIT reasons arrive lower-case too); finished errors end with a full stop. */
@@ -197,7 +214,7 @@ async function join() {
   c.onClose = r => { if (client === c) { hud.messages.push({ text: `*** ${sentence(r, true)}`, t: performance.now() }); ended(r); } };
   if (iws?.admitted) {   // XPilot Infinity: admitted by the transport already; no contact/verify, and the session can resume
     c.onSessionToken = tok => iws.setResumeToken(tok);
-    iws.onResumed = () => c.resumed();
+    iws.onResumed = () => { c.resumed(); replayTune(); };
     iws.onNotice = m => { hud.messages.push({ text: `*** ${m}`, t: performance.now() }); if (c.phase !== "playing") setStatus(m); };
     c.startSession(iws.admitted.version, iws.admitted.nick);
   } else c.start();
@@ -211,10 +228,12 @@ function ended(reason: string) {
   else overlay("error", reason || "Could not connect.");
 }
 function leave() {
+  clearTuneHold(true);   // stop a held step before the bank goes back to main, and save a drag against the bank it edited
+  tuneQueued.clear(); clearTimeout(swapTimer); swapTimer = 0;
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
-  R.reset(); held.clear(); heldBits.clear(); hud.talk = null; joinedAt = 0; ackedEcho = null; swapAt = 0; clearTimeout(swapTimer); swapTimer = 0;
+  R.reset(); held.clear(); heldBits.clear(); hud.talk = null; joinedAt = 0; ackedEcho = null; swapAt = 0;
   Object.assign(tuning, tuneForNewSession(tuning));
 }
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
@@ -282,6 +301,7 @@ function closeOverlays(): boolean {
 }
 addEventListener("keydown", e => {
   if (e.code === "F11") { e.preventDefault(); toggleFullscreen(); return; }
+  if (keepsNativeKey(e.target as HTMLElement, e.key) || keepsNativeKey(document.activeElement, e.key)) return;
   const domTyping = blocksHelpShortcut(e.target as HTMLElement) || blocksHelpShortcut(document.activeElement as HTMLElement);
   const gesture = helpGesture(e, domTyping || hud.talk !== null);
   if (gesture === "toggle") { e.preventDefault(); toggleHelp(); return; }
@@ -305,7 +325,7 @@ addEventListener("keydown", e => {
   const map = liveBindings();
   const b = map[e.code]; if (!b || e.metaKey) return;
   e.preventDefault(); if (e.repeat) return;
-  if (b.includes(KEY.SWAP_SETTINGS)) applyTune({ kind: "swap" });
+  if (b.includes(KEY.SWAP_SETTINGS) && !client.keyDown(KEY.SWAP_SETTINGS)) applyTune({ kind: "swap" });
   held.add(e.code); heldBits.set(e.code, b.slice()); for (const k of b) client.setKey(k, true);
 });
 /** Release the bits this code asserted when it went down (and any bit no other held key still asks for). */
@@ -346,11 +366,12 @@ addEventListener("resize", () => { view = R.resize(); client?.setView(view.viewW
 const zoomBy = (f: number) => { R.setZoom(R.zoomTarget * f); showZoom(); };
 canvas.addEventListener("wheel", e => {
   e.preventDefault();
-  const hit = hitTune(R.tuneLayout, e.offsetX, e.offsetY);
-  if (hit && (hit.kind === "bar" || hit.kind === "step")) { applyTune({ kind: "step", id: hit.id, dir: e.deltaY < 0 ? 1 : -1 }); return; }
-  if (hit) return;   // the rest of the strip swallows the wheel so it doesn't zoom the view
   const d = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
-  zoomBy(Math.exp(-d * (e.ctrlKey ? 0.01 : 0.0015)));     // pinch gestures arrive as ctrl+wheel with small deltas
+  if (e.ctrlKey) { zoomBy(Math.exp(-d * 0.01)); return; }   // pinch arrives as ctrl+wheel, including over the strip
+  const hit = hitTune(R.tuneLayout, e.offsetX, e.offsetY);
+  if (hit && (hit.kind === "bar" || hit.kind === "step")) { if (e.deltaY) applyTune({ kind: "step", id: hit.id, dir: e.deltaY < 0 ? 1 : -1 }); return; }
+  if (hit) return;   // the rest of the strip swallows the wheel so it doesn't zoom the view
+  zoomBy(Math.exp(-d * 0.0015));
 }, { passive: false });
 canvas.addEventListener("dblclick", e => { if (hitTune(R.tuneLayout, e.offsetX, e.offsetY)) return; R.setZoom(1); showZoom(); });
 $("zin").onclick = () => zoomBy(1.25); $("zout").onclick = () => zoomBy(0.8); $("zval").onclick = () => { R.setZoom(1); showZoom(); };
@@ -388,7 +409,7 @@ function loop(now: number) {
     const out = reconcileTune({ state: tuning, self: frame.self, acked: ackedEcho, revertSwap });
     if (out.state !== tuning) Object.assign(tuning, out.state);
     ackedEcho = out.acked;
-    if (swapAt && frame.recvAt > swapAt && out.confirmed) swapAt = 0;
+    if (swapAt && frame.recvAt > swapAt && out.confirmed) { swapAt = 0; flushTune(); }
   }
   hud.tune = playing && (tuneOn || performance.now() < tuneFlash) ? tuning : null;
   if (playing !== hintShown) { hintShown = playing; syncHint(); document.body.classList.toggle("playing", playing); if (!playing) $("bar").classList.remove("open"); }
@@ -409,7 +430,7 @@ function clearTuneHold(commit: boolean) {
   const done = tuneHold; tuneHold = null;
   if (done.delay) clearTimeout(done.delay);
   if (done.repeat) clearInterval(done.repeat);
-  if (commit && done.kind === "bar") finishDrag(done.id);
+  if (commit && done.kind === "bar") finishDrag(done.id, done.pending);
 }
 canvas.addEventListener("pointerdown", e => {
   if (e.button !== 0 || client?.phase !== "playing") return;
@@ -428,11 +449,11 @@ canvas.addEventListener("pointerdown", e => {
       if (!tuneHold || tuneHold.pointerId !== pointerId) return;
       tuneHold.repeat = window.setInterval(() => applyTune({ kind: "step", id, dir }), 70);
     }, 260);
-    tuneHold = { pointerId, kind: "step", id, dir, delay, repeat: 0 };
+    tuneHold = { pointerId, kind: "step", id, dir, delay, repeat: 0, pending: null };
     return;
   }
+  tuneHold = { pointerId: e.pointerId, kind: "bar", id: hit.id, dir: 0, delay: 0, repeat: 0, pending: null };
   applyTune({ kind: "fraction", id: hit.id, frac: hit.frac }, "drag");
-  tuneHold = { pointerId: e.pointerId, kind: "bar", id: hit.id, dir: 0, delay: 0, repeat: 0 };
 });
 canvas.addEventListener("pointermove", e => {
   R.tunePointer = { x: e.offsetX, y: e.offsetY };
