@@ -124,6 +124,8 @@ function noteTune(announce?: string) {
 }
 /** commit = persist + announce; drag = live packets, saved when the pointer goes up */
 function applyTune(action: Parameters<typeof reduceTune>[1], mode: "commit" | "drag" = "commit") {
+  if (action.kind === "swap" && swapAt) return;
+  if (action.kind === "swap") clearTuneHold(true);   // save a drag on this bank, and stop a held step from following the swap
   const prior = { ...tuning };
   const ch = reduceTune(tuning, action), bankChanged = ch.state.bank !== tuning.bank;
   if (ch.state !== tuning) Object.assign(tuning, ch.state);
@@ -145,7 +147,7 @@ let swapTimer = 0;
 function pulseSwap() {
   // One server edge per swap. A second click before the pulse releases, or a click while Esc is held, would flip
   // the bars again without the server seeing another press, so later steps would edit the bank the ship is not using.
-  if (client?.phase === "playing" && client.keyDown(KEY.SWAP_SETTINGS)) return;
+  if (swapAt || (client?.phase === "playing" && client.keyDown(KEY.SWAP_SETTINGS))) return;
   applyTune({ kind: "swap" });
   if (!client || client.phase !== "playing") return;
   client.setKey(KEY.SWAP_SETTINGS, true);
@@ -326,8 +328,12 @@ addEventListener("keydown", e => {
   const map = liveBindings();
   const b = map[e.code]; if (!b || e.metaKey) return;
   e.preventDefault(); if (e.repeat) return;
-  if (b.includes(KEY.SWAP_SETTINGS) && !client.keyDown(KEY.SWAP_SETTINGS)) applyTune({ kind: "swap" });
-  held.add(e.code); heldBits.set(e.code, b.slice()); for (const k of b) client.setKey(k, true);
+  const wantSwap = b.includes(KEY.SWAP_SETTINGS);
+  const swapEdge = wantSwap && !swapAt && !client.keyDown(KEY.SWAP_SETTINGS);
+  if (swapEdge) applyTune({ kind: "swap" });
+  held.add(e.code);
+  const bits = wantSwap && !swapEdge && !client.keyDown(KEY.SWAP_SETTINGS) ? b.filter(k => k !== KEY.SWAP_SETTINGS) : b.slice();
+  heldBits.set(e.code, bits); for (const k of bits) client.setKey(k, true);
 });
 /** Release the bits this code asserted when it went down (and any bit no other held key still asks for). */
 function release(code: string) {
@@ -405,7 +411,7 @@ function loop(now: number) {
   hud.hint = null;
   const playing = client?.phase === "playing";
   if (playing && frame?.self && swapBasis && swapAt && frame.recvAt > swapAt) {
-    const due = performance.now() > swapAt + Math.max(400, (client?.stats.keyRtt || 80) + 250);
+    const due = frame.recvAt > swapAt + Math.max(400, (client?.stats.keyRtt || 80) + 250);
     const settled = settleSwap(judgeSwap(swapBasis, frame.self), due);
     if (settled.revert) tuning.bank = swapBasis.from;
     if (settled.settle) { swapAt = 0; swapBasis = null; flushTune(); }
