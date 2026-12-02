@@ -10,7 +10,7 @@ import { getPref, setPref, callsign } from "./prefs";
 import { KEY, MODE } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { hitTune, initialTune, reconcileBank, reduceTune, specFor, tunePref, tuneText, type TuneField, type TuneId, type TuneState } from "./tune";
+import { hitTune, initialTune, reconcileTune, reduceTune, specFor, tunePref, tuneText, type ShipTuneEcho, type TuneField, type TuneId, type TuneState } from "./tune";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const qs = new URLSearchParams(location.search);
@@ -85,7 +85,8 @@ const statusEl = $("status");
 // (numpad +/− and */÷ too); the bars between the player panel and the radar step the same values, plus turn
 // resistance, on whichever bank is active. Esc swaps banks. Only values the pilot changed are saved.
 const tuning: TuneState = initialTune(k => qs.get(k), k => getPref(k));
-let tuneOn = getPref("tuneHud") !== false, tuneFlash = 0, swapHold = 0, tuneSendAt = 0, tunePending: TuneField | null = null;
+let tuneOn = getPref("tuneHud") !== false, tuneFlash = 0, swapAt = 0, tuneSendAt = 0, tunePending: TuneField | null = null;
+let ackedEcho: ShipTuneEcho | null = null;
 { const btn = $<HTMLButtonElement>("tune");
   const set = (v: boolean, save: boolean) => { tuneOn = v; btn.setAttribute("aria-pressed", String(v)); btn.classList.toggle("on", v);
     if (save) setPref("tuneHud", v ? undefined : false); };
@@ -115,7 +116,7 @@ function applyTune(action: Parameters<typeof reduceTune>[1], mode: "commit" | "d
   else if (ch.field) sendTune(ch.field, true);
   if (mode === "commit") noteTune(ch.announce);
   else if (!tuneOn && ch.field) tuneFlash = performance.now() + 4200;
-  if (bankChanged) swapHold = performance.now() + 700;
+  if (bankChanged) swapAt = performance.now();
 }
 function finishDrag(id: TuneId) {
   if (tunePending) sendTune(tunePending, true);
@@ -127,10 +128,13 @@ function fieldOfActive(id: TuneId): TuneField {
 }
 let swapTimer = 0;
 function pulseSwap() {
+  // One server edge per swap. A second click before the pulse releases, or a click while Esc is held, would flip
+  // the bars again without the server seeing another press, so later steps would edit the bank the ship is not using.
+  if (client?.phase === "playing" && client.keyDown(KEY.SWAP_SETTINGS)) return;
   applyTune({ kind: "swap" });
-  if (!client || client.phase !== "playing" || client.keyDown(KEY.SWAP_SETTINGS)) return;
+  if (!client || client.phase !== "playing") return;
   client.setKey(KEY.SWAP_SETTINGS, true);
-  clearTimeout(swapTimer); swapTimer = window.setTimeout(() => { if (!held.has("Escape")) client?.setKey(KEY.SWAP_SETTINGS, false); }, 120);
+  clearTimeout(swapTimer); swapTimer = window.setTimeout(() => { swapTimer = 0; if (!held.has("Escape")) client?.setKey(KEY.SWAP_SETTINGS, false); }, 120);
 }
 
 /** Sentence case for everything shown (server QUIT reasons arrive lower-case too); finished errors end with a full stop. */
@@ -209,7 +213,7 @@ function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
-  R.reset(); held.clear(); hud.talk = null; joinedAt = 0;
+  R.reset(); held.clear(); hud.talk = null; joinedAt = 0; ackedEcho = null; swapAt = 0; clearTimeout(swapTimer); swapTimer = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
 function overlay(mode: "connecting" | "error" | null, msg = "") {
@@ -356,9 +360,13 @@ function loop(now: number) {
   hud.thrusting = !!client && client.keyDown(KEY.THRUST) && !!frame?.self && frame.self.fuelSum > 0;
   hud.hint = null;
   const playing = client?.phase === "playing";
-  if (playing && frame?.self && !tuneHold && performance.now() > Math.max(swapHold, joinedAt + 1000)) {
-    const next = reconcileBank(tuning, frame.self);
-    if (next !== tuning) Object.assign(tuning, next);
+  if (playing && frame?.self && !tuneHold && performance.now() > joinedAt + 1000) {
+    const slack = Math.max(400, (client?.stats.keyRtt || 80) + 250);
+    const revertSwap = swapAt > 0 && frame.recvAt > swapAt && performance.now() > swapAt + slack;
+    const out = reconcileTune({ state: tuning, self: frame.self, acked: ackedEcho, revertSwap });
+    if (out.state !== tuning) Object.assign(tuning, out.state);
+    ackedEcho = out.acked;
+    if (swapAt && frame.recvAt > swapAt && out.confirmed) swapAt = 0;
   }
   hud.tune = playing && (tuneOn || performance.now() < tuneFlash) ? tuning : null;
   if (playing !== hintShown) { hintShown = playing; syncHint(); document.body.classList.toggle("playing", playing); if (!playing) $("bar").classList.remove("open"); }

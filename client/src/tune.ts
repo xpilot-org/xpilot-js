@@ -161,19 +161,41 @@ function mismatches(state: TuneState, bank: 0 | 1, self: { power: number; turnsp
   return n;
 }
 
+export interface ShipTuneEcho { power: number; turnspeed: number; turnresistance: number }
+
 /** Which bank the server's SELF echo matches, when exactly one of them does. A tie (both banks equal, or
  *  neither matches) returns null so the visible bank is left alone. */
-export function bankFromSelf(state: TuneState, self: { power: number; turnspeed: number; turnresistance: number }): 0 | 1 | null {
+export function bankFromSelf(state: TuneState, self: ShipTuneEcho): 0 | 1 | null {
   const a = mismatches(state, 0, self), b = mismatches(state, 1, self);
   if (a === 0 && b > 0) return 0;
   if (b === 0 && a > 0) return 1;
   return null;
 }
 
-export function reconcileBank(state: TuneState, self: { power: number; turnspeed: number; turnresistance: number }): TuneState {
-  const bank = bankFromSelf(state, self);
-  if (bank === null || bank === state.bank) return state;
-  return { ...state, bank };
+const echoOf = (s: ShipTuneEcho): ShipTuneEcho => ({ power: s.power, turnspeed: s.turnspeed, turnresistance: s.turnresistance });
+const nearEcho = (a: ShipTuneEcho, b: ShipTuneEcho) => TUNE_SPECS.every(spec => Math.abs(a[spec.id] - b[spec.id]) <= spec.step * 0.49);
+
+export interface ReconcileOpts {
+  state: TuneState;
+  self: ShipTuneEcho;
+  /** last SELF that matched the bank being edited; null until one does */
+  acked: ShipTuneEcho | null;
+  /** a frame from after an optimistic swap has had time to come back and still shows the old bank */
+  revertSwap: boolean;
+}
+export interface ReconcileOut { state: TuneState; acked: ShipTuneEcho | null; confirmed: boolean }
+
+/** Follow a real server bank change. A SELF from before a local edit still carries the old numbers, and when the
+ *  two banks were equal those numbers match the *other* bank — switching then would make the next step edit the
+ *  wrong one. That stale echo is ignored. A swap the server never applied is undone only once `revertSwap` is set. */
+export function reconcileTune(o: ReconcileOpts): ReconcileOut {
+  const guessed = bankFromSelf(o.state, o.self);
+  if (guessed === o.state.bank) return { state: o.state, acked: echoOf(o.self), confirmed: true };
+  if (guessed === null) return { state: o.state, acked: o.acked, confirmed: false };
+  const stale = o.acked !== null && nearEcho(o.acked, o.self);
+  if (stale && o.revertSwap) return { state: { ...o.state, bank: guessed }, acked: echoOf(o.self), confirmed: true };
+  if (stale || !o.acked) return { state: o.state, acked: o.acked, confirmed: false };
+  return { state: { ...o.state, bank: guessed }, acked: echoOf(o.self), confirmed: true };
 }
 
 const PAD_X = 8, PAD_Y = 5, BTN = 14, GAP = 4, LABEL_W = 36, VALUE_W = 30, SWAP_W = 38, MIN_BAR = 40, MAX_W = 360;

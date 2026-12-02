@@ -18,7 +18,7 @@ import { TileCache } from "../client/src/tiles";
 import { ballTethers } from "../client/src/render";
 import { BINDINGS, HELP, helpHTML, keycaps, tuneKey } from "../client/src/input";
 import { KEY } from "../client/src/net/proto";
-import { TUNE_SPECS, bankFromSelf, hitTune, initialTune, layoutTune, reconcileBank, reduceTune, tunePref, type Rect } from "../client/src/tune";
+import { TUNE_SPECS, bankFromSelf, hitTune, initialTune, layoutTune, reconcileTune, reduceTune, tunePref, type Rect } from "../client/src/tune";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -769,8 +769,31 @@ test("ship tuning: clamp, step, drag and keyboard stay on the same values", () =
   assert.equal(bankFromSelf(base, { power: 35, turnspeed: 35, turnresistance: 0.22 }), 1);
   const same = { ...base, powerS: base.power, turnspeedS: base.turnspeed };
   assert.equal(bankFromSelf(same, { power: 45, turnspeed: 40, turnresistance: 0.22 }), null);
-  assert.equal(reconcileBank(base, { power: 35, turnspeed: 35, turnresistance: 0.22 }).bank, 1);
-  assert.equal(reconcileBank(base, { power: 45, turnspeed: 40, turnresistance: 0.22 }), base);
+});
+
+test("reconcileTune ignores a stale SELF and follows a real bank change", () => {
+  const base = initialTune(() => null, () => undefined);
+  const main = { power: 45, turnspeed: 40, turnresistance: 0.22 };
+  const alt = { power: 35, turnspeed: 35, turnresistance: 0.22 };
+  // nothing acked yet: the first echo must not jump the strip onto the other bank
+  assert.equal(reconcileTune({ state: base, self: alt, acked: null, revertSwap: false }).state, base);
+  const seen = reconcileTune({ state: base, self: main, acked: null, revertSwap: false });
+  assert.equal(seen.state, base); assert.deepEqual(seen.acked, main); assert.equal(seen.confirmed, true);
+  // banks were equal, then main was stepped; the echo is still the old numbers, which now match alt
+  const equal = { ...base, powerS: 45, turnspeedS: 40 };
+  const stepped = reduceTune(equal, { kind: "step", id: "power", dir: 1 }).state;
+  assert.equal(stepped.power, 50); assert.equal(stepped.bank, 0);
+  const stale = reconcileTune({ state: stepped, self: main, acked: main, revertSwap: false });
+  assert.equal(stale.state, stepped); assert.equal(stale.state.bank, 0); assert.equal(stale.confirmed, false);
+  // the server really swapped: the echo is the other bank and is not the last acked snapshot
+  const swapped = reconcileTune({ state: base, self: alt, acked: main, revertSwap: false });
+  assert.equal(swapped.state.bank, 1); assert.deepEqual(swapped.acked, alt); assert.equal(swapped.confirmed, true);
+  // optimistic swap, echo not back yet: stay on the new bank
+  const optimistic = { ...base, bank: 1 as const };
+  assert.equal(reconcileTune({ state: optimistic, self: main, acked: main, revertSwap: false }).state.bank, 1);
+  // a post-swap frame still shows the old bank: undo the optimistic flip
+  const undone = reconcileTune({ state: optimistic, self: main, acked: main, revertSwap: true });
+  assert.equal(undone.state.bank, 0); assert.equal(undone.confirmed, true);
 });
 
 test("ship tuning strip sits between the player panel and the radar", () => {
