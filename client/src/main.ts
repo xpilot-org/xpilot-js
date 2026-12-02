@@ -5,8 +5,8 @@ import { authority, connectTransport, lookupListing, type DatagramTransport, typ
 import { parseJoinTarget, type JoinTarget } from "./net/target";
 import type { InfinityWebSocketTransport } from "./net/infinity";
 import { Renderer, Hud } from "./render";
-import { BINDINGS, STARTER, helpHTML, keycaps, tuneKey } from "./input";
-import { getPref, setPref, callsign } from "./prefs";
+import { BINDINGS, STARTER, applyBindings, blocksHelpShortcut, helpGesture, helpHTML, helpOpenAfter, keycaps, tuneKey } from "./input";
+import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
@@ -55,6 +55,7 @@ function pickFrames(now: number): [Frame | null, Frame | null, number] {
 const hud: Hud = { fps: 0, serverFps: 0, ping: 0, kbps: 0, server: "", thrusting: false, messages: [], talk: null, hint: null }; (window as any).__xpHud = hud;   // tests
 let joinedAt = 0, hintShown = false;
 const held = new Set<string>();
+const heldBits = new Map<string, number[]>();
 const stats = { rafFrames: 0, errors: 0, serverFrames: 0 };
 const dbg = (window as any).__xp = { phase: "idle", fps: 0, serverFps: 0, ping: 0, frames: 0, self: null as any, map: "", players: 0, status: "", errors: 0, kbps: 0, drawMs: 0, selfId: -1, selfName: "", nick: "", selfFlagged: false, transport: "", transportUrl: "" };
 window.addEventListener("error", () => { dbg.errors = ++stats.errors; });
@@ -322,7 +323,7 @@ function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
-  R.reset(); held.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
+  R.reset(); held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
 function overlay(mode: "connecting" | "error" | null, msg = "") {
@@ -334,23 +335,36 @@ function overlay(mode: "connecting" | "error" | null, msg = "") {
 $("retry").onclick = () => { if (!previewing) join(); };
 $("back").onclick = () => { if (previewing) return; if (underLobby) location.href = LOBBY; else join(); };
 $("leave").onclick = () => { if (previewing) return; leave(); if (underLobby) location.href = LOBBY; else overlay("error", "You left the game."); };
-$("help").onclick = () => { $("helpbox").classList.toggle("hidden"); syncHint(); };
+$("help").onclick = () => toggleHelp();
 $("helpbox").onclick = () => closeOverlays();
-$("keys").innerHTML = helpHTML();
-// bottom-right starter-key card; "More" opens the full list (Esc / click closes it)
+function liveBindings() { return applyBindings(BINDINGS, prefBindings(getPref("bindings"))); }
+function renderHelp() { $("keys").innerHTML = helpHTML(liveBindings()); }
+renderHelp();
+// bottom-right starter-key card. "?" (header, HUD, or the key) toggles the full Controls overlay;
+// Esc / Close / a click outside dismisses it. The first open retires the starter card.
 $("hintkeys").innerHTML = STARTER.map(([k, v]) => `<li>${keycaps(k)}<span>${v}</span></li>`).join("");
-// Hint states: "starter" card (first time) → "?" collapses it to a round "?" button for good; from then on "?"
-// (button or key) toggles the full key list, and Esc / Close / a click outside closes it again.
 let hintMode: "starter" | "mini" = getPref("hint") === false ? "mini" : "starter";
 function collapseHint() { hintMode = "mini"; setPref("hint", false); syncHint(); }
-function toggleKeys() { if (hintMode === "starter") { collapseHint(); return; } $("helpbox").classList.toggle("hidden"); syncHint(); }
+function helpIsOpen() { return !$("helpbox").classList.contains("hidden"); }
+function toggleHelp() {
+  const open = helpOpenAfter(helpIsOpen(), "toggle");
+  if (open && hintMode === "starter") { hintMode = "mini"; setPref("hint", false); }
+  if (open) renderHelp();
+  $("helpbox").classList.toggle("hidden", !open);
+  syncHint();
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  canvas.focus({ preventScroll: true });
+}
 function syncHint() {
   const playing = client?.phase === "playing";
+  const open = helpIsOpen();
   $("keyhint").classList.toggle("hidden", !playing || hintMode !== "starter");
-  $("hintq").classList.toggle("hidden", !playing);   // the round "?" is always there: hides the starter card, then toggles all keys
-  $("hintq").classList.toggle("open", !$("helpbox").classList.contains("hidden"));
+  $("hintq").classList.toggle("hidden", !playing);
+  $("hintq").classList.toggle("open", open);
+  $("help").classList.toggle("on", open);
+  $("help").setAttribute("aria-expanded", String(open));
 }
-$("hintq").onclick = e => { e.stopPropagation(); toggleKeys(); ($("hintq") as HTMLButtonElement).blur(); canvas.focus({ preventScroll: true }); };
+$("hintq").onclick = e => { e.stopPropagation(); toggleHelp(); };
 $("helpbox").querySelector(".card")!.addEventListener("click", e => { if ((e.target as HTMLElement).id !== "keysclose") e.stopPropagation(); });
 $("keysclose").onclick = () => closeOverlays();
 
@@ -364,10 +378,10 @@ async function toggleFullscreen() {
 $("fs").onclick = toggleFullscreen;
 
 // ---------------------------------------------------------------- input
-/** Esc closes whatever overlay is open (help, the join dialog while in a game) and gives the keyboard back to the game. */
+/** Esc closes whatever overlay is open (help, the starter hint) and gives the keyboard back to the game. */
 function closeOverlays(): boolean {
   let closed = false;
-  if (!$("helpbox").classList.contains("hidden")) { $("helpbox").classList.add("hidden"); closed = true; }
+  if (helpIsOpen()) { $("helpbox").classList.add("hidden"); closed = true; }
   else if (hintMode === "starter" && client?.phase === "playing") { collapseHint(); closed = true; }
   syncHint();
 
@@ -376,7 +390,12 @@ function closeOverlays(): boolean {
 }
 addEventListener("keydown", e => {
   if (e.code === "F11") { e.preventDefault(); toggleFullscreen(); return; }
-  if (e.key === "Escape" && hud.talk === null && closeOverlays()) { e.preventDefault(); e.stopPropagation(); return; }
+  const domTyping = blocksHelpShortcut(e.target as HTMLElement) || blocksHelpShortcut(document.activeElement as HTMLElement);
+  const gesture = helpGesture(e, domTyping || hud.talk !== null);
+  if (gesture === "toggle") { e.preventDefault(); toggleHelp(); return; }
+  if (gesture === "ignore") { e.preventDefault(); return; }
+  if (gesture === "dismiss" && closeOverlays()) { e.preventDefault(); e.stopPropagation(); return; }
+  if (domTyping) return;   // a text field owns the key — never the help shortcut, and never the ship
   // the HUD preview has no connection; the bars still follow the same keys
   if (previewing && $("join").classList.contains("hidden") && hud.talk === null) {
     const adj = tuneKey(e);
@@ -397,8 +416,7 @@ addEventListener("keydown", e => {
     else if (e.key.length === 1 && hud.talk.length < 79) hud.talk += e.key;
     return;
   }
-  if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); stopSwapPulse(); hud.talk = ""; return; }
-  if (e.code === "Slash" && e.shiftKey) { toggleKeys(); return; }
+  if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = ""; return; }
   const adj = tuneKey(e);
   if (adj) {
     e.preventDefault();
@@ -408,17 +426,20 @@ addEventListener("keydown", e => {
   }
   if (!e.ctrlKey && !e.metaKey && (e.code === "Digit9" || e.code === "Digit0" || e.code === "Digit8")) {
     e.preventDefault(); if (e.code === "Digit8") { R.setZoom(1); showZoom(); } else zoomBy(e.code === "Digit0" ? 1.2 : 1 / 1.2); return; }
-  const b = BINDINGS[e.code]; if (!b || e.metaKey) return;
+  const map = liveBindings();
+  const b = map[e.code]; if (!b || e.metaKey) return;
   e.preventDefault(); if (e.repeat) return;
-  held.add(e.code); for (const k of b) client.setKey(k, true);
+  held.add(e.code); heldBits.set(e.code, b.slice()); for (const k of b) client.setKey(k, true);
   if (b.includes(KEY.SWAP_SETTINGS) && !swapPulse.down) localSwap();
 });
-/** Release a held key code (and the key bits no other held key still asks for). */
+/** Release the bits this code asserted when it went down (and any bit no other held key still asks for). */
 function release(code: string) {
   if (!held.delete(code) || !client) return;
-  for (const k of BINDINGS[code] || []) {
+  const bits = heldBits.get(code) || [];
+  heldBits.delete(code);
+  for (const k of bits) {
     if (k === KEY.SWAP_SETTINGS && swapPulse.down) continue;
-    if (![...held].some(h => BINDINGS[h].includes(k))) client.setKey(k, false);
+    if (![...heldBits.values()].some(h => h.includes(k))) client.setKey(k, false);
   }
 }
 const SHIFTS = ["ShiftLeft", "ShiftRight"];
@@ -426,11 +447,11 @@ addEventListener("keyup", e => {
   // Shift: release BOTH sides whatever e.code says (one side's keyup can be lost or reported as the other, e.g. after
   // focus left the window mid-press), so a Shift tap always stops thrusting.
   if (e.key === "Shift" || SHIFTS.includes(e.code)) { e.preventDefault(); SHIFTS.forEach(release); return; }
-  const b = BINDINGS[e.code]; if (!b || !client) return;
+  if (!client || (!held.has(e.code) && !liveBindings()[e.code])) return;
   e.preventDefault(); release(e.code);
 }, true);
 /** Focus/visibility loss: no keyup will come for keys held now, so drop every key bit and tell the server at once. */
-function releaseAll() { held.clear(); client?.clearKeys(true); stopSwapPulse(); }
+function releaseAll() { held.clear(); heldBits.clear(); client?.clearKeys(true); stopSwapPulse(); }
 addEventListener("blur", releaseAll);
 document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
 addEventListener("pagehide", releaseAll);
