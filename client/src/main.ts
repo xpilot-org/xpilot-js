@@ -115,9 +115,13 @@ function sendTune(field: TuneField, persist: boolean) {
   flushTune();
 }
 function replayTune() {
-  // The server kept the live and spare slots. Resend only edits that never left the queue. Pushing all six presets
-  // through the visible bank would overwrite those slots, and a swap that is still open would map them the wrong way.
+  // The socket drops datagrams while it is down, and flushTune has already forgotten them. Repeat the slot values
+  // last handed to the client. Leave a swap's queued presets alone: mapping those through the visible bank can put
+  // each one in the wrong slot.
+  if (!client || client.phase !== "playing") return;
   flushTune();
+  const t = client.tuning;
+  client.setTuning({ power: t.power, powerS: t.powerS, turnspeed: t.turnspeed, turnspeedS: t.turnspeedS, turnresistance: t.turnresistance, turnresistanceS: t.turnresistanceS });
 }
 function noteTune(announce?: string) {
   if (announce) hud.messages.push({ text: announce, t: performance.now() });
