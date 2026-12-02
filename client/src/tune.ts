@@ -200,21 +200,23 @@ export function swapBasisFrom(state: TuneState): SwapBasis {
 }
 const samePreset = (local: ShipTuneEcho, echoed: ShipTuneEcho) => TUNE_SPECS.every(spec => sameWire(spec, local[spec.id], echoed[spec.id]));
 export type SwapJudgment = "ok" | "revert" | "same" | "wait";
-/** How a SELF relates to the values from the moment of a swap. Later edits must not matter: the echo is compared with that snapshot. */
-export function judgeSwap(basis: SwapBasis, self: ShipTuneEcho): SwapJudgment {
+/** How a SELF relates to the values from the moment of a swap. Later edits must not matter: the echo is compared with
+ *  that snapshot. `acked` is the last live bank the server confirmed. If the echo is still that bank, the swap did
+ *  not land, even when the snapshot already includes an edit the server has not shown yet. */
+export function judgeSwap(basis: SwapBasis, self: ShipTuneEcho, acked?: ShipTuneEcho | null): SwapJudgment {
   const live = samePreset(basis.live, self), spare = samePreset(basis.spare, self);
   if (live && spare) return "same";
   if (spare) return "ok";
-  if (live) return "revert";
+  if (live || (acked && nearEcho(acked, self))) return "revert";
   return "wait";
 }
 /** A spare-bank echo settles at once. So does an echo that matches both presets: they were equal, so either bank shows
- *  the numbers the ship is using. `due` means this SELF arrived after the deadline. An older echo keeps the watch
- *  open. Once a frame is due, an old-bank echo or an echo that matches neither preset sends the strip back. */
+ *  the numbers the ship is using. `due` means this SELF arrived after the deadline. Only a due echo that still shows
+ *  the old live bank sends the strip back. An echo that matches neither preset does not choose a bank. */
 export function settleSwap(j: SwapJudgment, due: boolean): { revert: boolean; settle: boolean } {
   if (j === "ok" || j === "same") return { revert: false, settle: true };
-  if (!due) return { revert: false, settle: false };
-  return { revert: true, settle: true };
+  if (j === "revert" && due) return { revert: true, settle: true };
+  return { revert: false, settle: false };
 }
 
 export interface ReconcileOpts {

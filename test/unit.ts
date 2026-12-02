@@ -824,13 +824,17 @@ test("reconcileTune ignores a stale SELF and follows a real bank change", () => 
   assert.equal(bankFromSelf(after, { power: 35, turnspeed: 35, turnresistance: 0.22 }), null);
   const edited = reduceTune(base, { kind: "step", id: "power", dir: 1 }).state;
   assert.equal(judgeSwap(swapBasisFrom(edited), { power: 45, turnspeed: 40, turnresistance: 0.22 }), "wait");
-  // the first echo after a click still shows the old bank; that must not end the watch or skip the revert
+  // the server is still showing the last confirmed live bank, so the swap did not land
+  assert.equal(judgeSwap(swapBasisFrom(edited), main, main), "revert");
+  assert.equal(judgeSwap(swapBasisFrom(edited), { power: 10, turnspeed: 10, turnresistance: 0.5 }, main), "wait");
+  // the first echo after a click still shows the old bank; that must not end the watch or skip the revert.
+  // an echo that matches neither preset never settles: elapsed time is not a rejected swap
   assert.deepEqual(settleSwap("revert", false), { revert: false, settle: false });
   assert.deepEqual(settleSwap("revert", true), { revert: true, settle: true });
   assert.deepEqual(settleSwap("ok", false), { revert: false, settle: true });
   assert.deepEqual(settleSwap("same", false), { revert: false, settle: true });
   assert.deepEqual(settleSwap("wait", false), { revert: false, settle: false });
-  assert.deepEqual(settleSwap("wait", true), { revert: true, settle: true });
+  assert.deepEqual(settleSwap("wait", true), { revert: false, settle: false });
   assert.equal(tuneSlot("power", 0), "power"); assert.equal(tuneSlot("powerS", 0), "powerS");
   assert.equal(tuneSlot("powerS", 1), "power"); assert.equal(tuneSlot("power", 1), "powerS");
   assert.equal(tuneSlot("turnresistance", 1), "turnresistanceS"); assert.equal(tuneSlot("turnresistanceS", 1), "turnresistance");

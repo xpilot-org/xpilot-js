@@ -418,13 +418,9 @@ function loop(now: number) {
   if (playing && swapBasis && swapAt) {
     const slack = Math.max(400, (client?.stats.keyRtt || 80) + 250), basis = swapBasis, self = frame?.self;
     if (self && frame && frame.recvAt > swapAt) {
-      const settled = settleSwap(judgeSwap(basis, self), frame.recvAt > swapAt + slack);
+      const settled = settleSwap(judgeSwap(basis, self, ackedEcho), frame.recvAt > swapAt + slack);
       if (settled.revert) { clearTuneHold(true); tuning.bank = basis.from; }
       if (settled.settle) { swapAt = 0; swapBasis = null; flushTune(); }
-    }
-    // No SELF from after the deadline: a dropped stream must not leave the queue and the next swap stuck.
-    if (swapAt && performance.now() > swapAt + slack * 2) {
-      clearTuneHold(true); tuning.bank = basis.from; swapAt = 0; swapBasis = null; flushTune();
     }
   } else if (playing && frame?.self && !tuneHold && !swapAt && performance.now() > joinedAt + 1000) {
     const out = reconcileTune({ state: tuning, self: frame.self, acked: ackedEcho, revertSwap: false });
