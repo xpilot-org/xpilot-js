@@ -1,7 +1,7 @@
 {
   "name": "xpilot-js",
   "repository": "github:xpilot-org/xpilot-js",
-  "version": "0.5.11",
+  "version": "0.5.12",
   "private": true,
   "type": "module",
   "description": "Native browser XPilot client (TypeScript + Canvas2D) and WebSocket-to-UDP gateway speaking the real Classic 4.5.5 protocol",

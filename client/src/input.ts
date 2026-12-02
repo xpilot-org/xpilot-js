@@ -17,31 +17,7 @@ export const BINDINGS: Record<string, number[]> = {
   KeyK: [K.CLEAR_MODIFIERS], Pause: [K.PAUSE], Backquote: [K.REPROGRAM],
 };
 export type HelpSection = { title: string; rows: [string, string][] };
-/** Grouped key list for the Keys overlay. Every label matches a real binding in BINDINGS or main.ts. */
-export const HELP: HelpSection[] = [
-  { title: "Flight & Combat", rows: [
-    ["A / ←", "turn left"], ["S / →", "turn right"], ["Shift / ↑", "thrust"],
-    ["Enter", "fire"], ["Space", "shield"], ["F / Ctrl", "refuel, repair, connect ball"],
-    ["Tab", "drop mine"], ["D", "drop ball"], ["\\", "missile"], ["'", "torpedo"],
-    [";", "heat seeker"], ["/", "laser"], ["Del", "cloak"],
-    ["PgDn / PgUp / ↓", "lock next / prev / closest"],
-  ]},
-  { title: "Specials & Items", rows: [
-    ["[", "ECM"], ["]", "detach mine"], ["Ctrl =", "detonate mines"],
-    ["T", "transporter"], ["O", "deflector"], ["Q", "hyperjump"], ["P", "phasing"],
-    ["J", "emergency thrust"], ["G", "emergency shield"], ["H / Home", "change home base"],
-  ]},
-  { title: "Ship Tuning", rows: [
-    ["= / −", "turn speed faster / slower"],
-    ["Shift = / Shift −", "power more / less"],
-  ]},
-  { title: "View & Game", rows: [
-    ["0 / 9 / 8", "zoom in / out / reset"],
-    ["Wheel / pinch", "zoom"],
-    ["F11 / ⛶", "full screen"], ["M", "talk"],
-    ["Esc", "close this · swap settings"], ["End", "self destruct"], ["Pause", "pause"],
-  ]},
-];
+export type BindingMap = Record<string, number[]>;
 
 /** Starter keys for the bottom-right hint card. */
 export const STARTER: [string, string][] = [["Shift", "thrust"], ["A S", "turn"], ["Enter", "fire"], ["Space", "shield"], ["F", "refuel"], ["M", "talk"]];
@@ -70,8 +46,189 @@ export function tuneKey(e: { key: string; code: string; shiftKey: boolean; altKe
   return null;
 }
 
-/** Markup for the Keys overlay: sectioned two-column list of keycaps + descriptions. */
-export function helpHTML(): string {
-  return HELP.map(sec => `<section><h3>${esc(sec.title)}</h3><ul>${sec.rows.map(([k, v]) =>
+const CODE_LABEL: Record<string, string> = {
+  ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓",
+  ShiftLeft: "Shift", ShiftRight: "Shift", ControlLeft: "Ctrl", ControlRight: "Ctrl",
+  AltLeft: "Alt", AltRight: "Alt", MetaLeft: "Meta", MetaRight: "Meta",
+  Enter: "Enter", NumpadEnter: "NumEnter", Space: "Space", CapsLock: "Caps", Tab: "Tab",
+  Backslash: "\\", Quote: "'", Semicolon: ";", Slash: "/",
+  BracketLeft: "[", BracketRight: "]", Equal: "=", Minus: "−",
+  PageDown: "PgDn", PageUp: "PgUp", Home: "Home", End: "End", Delete: "Del", Backspace: "Backspace",
+  Escape: "Esc", Pause: "Pause", Comma: ",", Period: ".", Backquote: "`",
+  NumpadAdd: "Num+", NumpadSubtract: "Num−", NumpadMultiply: "Num*", NumpadDivide: "Num÷",
+};
+/** Short label for a KeyboardEvent.code, used by the Controls overlay. */
+export function codeLabel(code: string): string {
+  if (CODE_LABEL[code]) return CODE_LABEL[code];
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit\d$/.test(code)) return code.slice(5);
+  return code;
+}
+const sig = (keys: number[]) => keys.slice().sort((a, b) => a - b).join(",");
+/** Keydown takes these before the binding map (fullscreen, talk, zoom), so a pref cannot retarget them.
+ *  Tune keys stay: the plain press tunes the ship and Ctrl reaches the binding, which the legend shows as a chord. */
+const CLAIMED = new Set(["F11", "KeyM", "Digit0", "Digit8", "Digit9"]);
+/** Copy `base`, then apply pilot overrides. An empty list removes that code. Claimed codes are left as the client handles them. */
+export function applyBindings(base: BindingMap, overrides?: BindingMap | null): BindingMap {
+  const out: BindingMap = {};
+  for (const [code, keys] of Object.entries(base)) if (!CLAIMED.has(code)) out[code] = keys.slice();
+  if (!overrides) return out;
+  for (const [code, keys] of Object.entries(overrides)) {
+    if (CLAIMED.has(code)) continue;
+    if (!keys.length) delete out[code];
+    else out[code] = keys.slice();
+  }
+  return out;
+}
+/** Plain "=" / "−" are ship tuning, so the protocol binding (detonate) is the Ctrl chord. */
+function needsChord(code: string): boolean {
+  return tuneKey({ key: "", code, shiftKey: false }) !== null;
+}
+function rowLabel(codes: string[]): string {
+  const out: string[] = [], seen = new Set<string>();
+  for (const code of codes) {
+    const base = codeLabel(code);
+    const label = needsChord(code) ? `Ctrl ${base}` : base;
+    if (seen.has(label)) continue;
+    seen.add(label); out.push(label);
+  }
+  return out.join(" / ");
+}
+
+type Spec = { section: string; phrase: string; sets?: number[][]; keys?: string };
+const SECTION_ORDER = ["Flight & Combat", "View & Game", "Specials & Items", "Ship Tuning"];
+/** Curated phrases. Keycaps are filled from the live binding map (`sets`), except client-only rows (`keys`). */
+const SPECS: Spec[] = [
+  { section: "Flight & Combat", phrase: "turn left", sets: [[K.TURN_LEFT]] },
+  { section: "Flight & Combat", phrase: "turn right", sets: [[K.TURN_RIGHT]] },
+  { section: "Flight & Combat", phrase: "thrust", sets: [[K.THRUST]] },
+  { section: "Flight & Combat", phrase: "fire", sets: [[K.FIRE_SHOT]] },
+  { section: "Flight & Combat", phrase: "shield", sets: [[K.SHIELD]] },
+  { section: "Flight & Combat", phrase: "refuel, repair, connect ball", sets: [[K.REFUEL, K.REPAIR, K.CONNECTOR], [K.REFUEL, K.CONNECTOR]] },
+  { section: "Flight & Combat", phrase: "drop mine", sets: [[K.DROP_MINE]] },
+  { section: "Flight & Combat", phrase: "drop ball", sets: [[K.DROP_BALL]] },
+  { section: "Flight & Combat", phrase: "missile", sets: [[K.FIRE_MISSILE]] },
+  { section: "Flight & Combat", phrase: "torpedo", sets: [[K.FIRE_TORPEDO]] },
+  { section: "Flight & Combat", phrase: "heat seeker", sets: [[K.FIRE_HEAT]] },
+  { section: "Flight & Combat", phrase: "laser", sets: [[K.FIRE_LASER]] },
+  { section: "Flight & Combat", phrase: "cloak", sets: [[K.CLOAK]] },
+  { section: "Flight & Combat", phrase: "lock next", sets: [[K.LOCK_NEXT]] },
+  { section: "Flight & Combat", phrase: "lock previous", sets: [[K.LOCK_PREV]] },
+  { section: "Flight & Combat", phrase: "lock closest", sets: [[K.LOCK_NEXT_CLOSE]] },
+  { section: "View & Game", keys: "0 / 9 / 8", phrase: "zoom in / out / reset" },
+  { section: "View & Game", keys: "Wheel / pinch", phrase: "zoom" },
+  { section: "View & Game", keys: "F11 / ⛶", phrase: "full screen" },
+  { section: "View & Game", keys: "M", phrase: "talk" },
+  { section: "View & Game", phrase: "close this · swap settings", sets: [[K.SWAP_SETTINGS]] },
+  { section: "View & Game", phrase: "self destruct", sets: [[K.SELF_DESTRUCT]] },
+  { section: "View & Game", phrase: "pause", sets: [[K.PAUSE]] },
+  { section: "Specials & Items", phrase: "ECM", sets: [[K.ECM]] },
+  { section: "Specials & Items", phrase: "detach mine", sets: [[K.DETACH_MINE]] },
+  { section: "Specials & Items", phrase: "detonate mines", sets: [[K.DETONATE_MINES]] },
+  { section: "Specials & Items", phrase: "transporter", sets: [[K.TRANSPORTER]] },
+  { section: "Specials & Items", phrase: "deflector", sets: [[K.DEFLECTOR]] },
+  { section: "Specials & Items", phrase: "hyperjump", sets: [[K.HYPERJUMP]] },
+  { section: "Specials & Items", phrase: "phasing", sets: [[K.PHASING]] },
+  { section: "Specials & Items", phrase: "emergency thrust", sets: [[K.EMERGENCY_THRUST]] },
+  { section: "Specials & Items", phrase: "emergency shield", sets: [[K.EMERGENCY_SHIELD]] },
+  { section: "Specials & Items", phrase: "change home base", sets: [[K.CHANGE_HOME]] },
+  { section: "Specials & Items", phrase: "next tank", sets: [[K.TANK_NEXT]] },
+  { section: "Specials & Items", phrase: "previous tank", sets: [[K.TANK_PREV]] },
+  { section: "Specials & Items", phrase: "detach tank", sets: [[K.TANK_DETACH]] },
+  { section: "Specials & Items", phrase: "nuclear", sets: [[K.TOGGLE_NUCLEAR]] },
+  { section: "Specials & Items", phrase: "cluster", sets: [[K.TOGGLE_CLUSTER]] },
+  { section: "Specials & Items", phrase: "implosion", sets: [[K.TOGGLE_IMPLOSION]] },
+  { section: "Specials & Items", phrase: "velocity", sets: [[K.TOGGLE_VELOCITY]] },
+  { section: "Specials & Items", phrase: "mini shot", sets: [[K.TOGGLE_MINI]] },
+  { section: "Specials & Items", phrase: "spread", sets: [[K.TOGGLE_SPREAD]] },
+  { section: "Specials & Items", phrase: "power toggle", sets: [[K.TOGGLE_POWER]] },
+  { section: "Specials & Items", phrase: "laser toggle", sets: [[K.TOGGLE_LASER]] },
+  { section: "Specials & Items", phrase: "tractor beam", sets: [[K.TRACTOR_BEAM]] },
+  { section: "Specials & Items", phrase: "pressor beam", sets: [[K.PRESSOR_BEAM]] },
+  { section: "Specials & Items", phrase: "clear modifiers", sets: [[K.CLEAR_MODIFIERS]] },
+  { section: "Specials & Items", phrase: "reprogram", sets: [[K.REPROGRAM]] },
+  { section: "Ship Tuning", keys: "= / −", phrase: "turn speed faster / slower" },
+  { section: "Ship Tuning", keys: "Shift = / Shift −", phrase: "power more / less" },
+];
+
+/** Grouped Controls overlay. Keycaps are read from `bindings` (defaults, then any pref overrides). */
+export function buildHelp(bindings: BindingMap = BINDINGS): HelpSection[] {
+  const used = new Set<string>();
+  const rows = new Map<string, [string, string][]>();
+  const add = (section: string, row: [string, string]) => {
+    const list = rows.get(section) || [];
+    list.push(row); rows.set(section, list);
+  };
+  for (const spec of SPECS) {
+    if (spec.keys) { add(spec.section, [spec.keys, spec.phrase]); continue; }
+    const want = new Set((spec.sets || []).map(sig));
+    const codes: string[] = [];
+    for (const code of Object.keys(bindings)) {
+      const keys = bindings[code];
+      if (!keys?.length || used.has(code) || !want.has(sig(keys))) continue;
+      used.add(code); codes.push(code);
+    }
+    const label = rowLabel(codes);
+    if (label) add(spec.section, [label, spec.phrase]);
+  }
+  const extra = new Map<string, string[]>();
+  for (const code of Object.keys(bindings)) {
+    const keys = bindings[code];
+    if (!keys?.length || used.has(code)) continue;
+    const id = sig(keys);
+    const list = extra.get(id) || [];
+    list.push(code); extra.set(id, list);
+  }
+  for (const codes of extra.values()) {
+    const keys = bindings[codes[0]];
+    add("Specials & Items", [rowLabel(codes), keys.map(k => `key ${k}`).join(", ")]);
+  }
+  return SECTION_ORDER.filter(title => rows.has(title)).map(title => ({ title, rows: rows.get(title)! }));
+}
+/** Default legend: the real `BINDINGS` table, not a second copy of the keys. */
+export const HELP: HelpSection[] = buildHelp(BINDINGS);
+
+/** Markup for the Controls overlay: sectioned two-column list of keycaps + descriptions. */
+export function helpHTML(bindings: BindingMap = BINDINGS): string {
+  return buildHelp(bindings).map(sec => `<section><h3>${esc(sec.title)}</h3><ul>${sec.rows.map(([k, v]) =>
     `<li><span class="kc">${keycaps(k)}</span><span class="kd">${esc(v)}</span></li>`).join("")}</ul></section>`).join("");
+}
+
+export type HelpKey = { key?: string; code?: string; shiftKey?: boolean; repeat?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean };
+type TypingEl = { tagName?: string; type?: string; isContentEditable?: boolean; getAttribute?: (name: string) => string | null } | null | undefined;
+const TEXTLESS = new Set(["button", "checkbox", "radio", "submit", "reset", "file", "range", "color", "image"]);
+/** True when keyboard focus is a text field, so `?` must type instead of toggling help. */
+export function isTypingTarget(el: TypingEl): boolean {
+  if (!el) return false;
+  const tag = (el.tagName || "").toUpperCase();
+  if (tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag === "INPUT") return !TEXTLESS.has((el.type || "text").toLowerCase());
+  if (el.isContentEditable) return true;
+  const role = (el.getAttribute?.("role") || "").toLowerCase();
+  return role === "textbox" || role === "searchbox" || role === "combobox";
+}
+/** Text field or the in-game chat composer (`hud.talk`) — both swallow the help shortcut. */
+export function blocksHelpShortcut(el: TypingEl, chatting = false): boolean {
+  return chatting || isTypingTarget(el);
+}
+/** `?` that is not a ship-tuning chord. Nordic/German Shift+Minus types "?" and must stay power-down. */
+function isHelpKey(e: HelpKey): boolean {
+  if (e.key !== "?" || e.ctrlKey || e.metaKey || e.altKey) return false;
+  if (!e.code) return true;
+  return tuneKey({ key: e.key, code: e.code, shiftKey: !!e.shiftKey, ctrlKey: !!e.ctrlKey, metaKey: !!e.metaKey, altKey: !!e.altKey }) === null;
+}
+/** `?` toggles the overlay. Ignored while typing, on key-repeat, and when the chord tunes the ship. */
+export function wantsHelpToggle(e: HelpKey, blocked: boolean): boolean {
+  if (blocked || e.repeat) return false;
+  return isHelpKey(e);
+}
+/** Keydown result for the Controls overlay. `ignore` swallows a repeat of the help key so it cannot fall through to tuning or fire. `null` leaves the event to the game or the text field. */
+export function helpGesture(e: HelpKey, blocked: boolean): "toggle" | "dismiss" | "ignore" | null {
+  if (!blocked && isHelpKey(e)) return e.repeat ? "ignore" : "toggle";
+  if (!blocked && e.key === "Escape") return "dismiss";
+  return null;
+}
+/** Next open state. Toggle flips; Esc, the close button, and a click outside dismiss. */
+export function helpOpenAfter(open: boolean, gesture: "toggle" | "dismiss"): boolean {
+  return gesture === "toggle" ? !open : false;
 }
