@@ -1,7 +1,12 @@
 /** User overrides shared across xpilot.org: a compact JSON cookie `xpilot` (Domain=.xpilot.org, 1 year) mirrored in
  *  localStorage. Only settings the pilot actually changed are stored, so defaults can evolve; play.xpilot.org reads and
  *  writes the same cookie (pilot name). */
-export type Prefs = { name?: string; neon?: boolean; scenery?: boolean; zoom?: number; turnspeed?: number; power?: number; hint?: boolean; [k: string]: unknown };
+export type Prefs = {
+  name?: string; neon?: boolean; scenery?: boolean; zoom?: number; hint?: boolean; tuneHud?: boolean;
+  turnspeed?: number; turnspeedS?: number; power?: number; powerS?: number;
+  turnresistance?: number; turnresistanceS?: number;
+  [k: string]: unknown
+};
 const KEY = "xpilot";
 function readCookie(): Prefs {
   const m = document.cookie.match(/(?:^|;\s*)xpilot=([^;]*)/);

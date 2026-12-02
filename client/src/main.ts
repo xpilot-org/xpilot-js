@@ -7,9 +7,10 @@ import type { InfinityWebSocketTransport } from "./net/infinity";
 import { Renderer, Hud } from "./render";
 import { BINDINGS, STARTER, helpHTML, keycaps, tuneKey } from "./input";
 import { getPref, setPref, callsign } from "./prefs";
-import { KEY } from "./net/proto";
-import { clamp } from "./util";
+import { KEY, MODE } from "./net/proto";
+import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
+import { hitTune, initialTune, reconcileBank, reduceTune, specFor, tunePref, tuneText, type TuneField, type TuneId, type TuneState } from "./tune";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const qs = new URLSearchParams(location.search);
@@ -47,7 +48,7 @@ function pickFrames(now: number): [Frame | null, Frame | null, number] {
   if (!clock.hist.length) return [frame, prev, 1];
   return clock.pick(now);
 }
-const hud: Hud = { fps: 0, serverFps: 0, ping: 0, kbps: 0, server: "", thrusting: false, messages: [], talk: null, hint: null }; (window as any).__xpHud = hud;   // tests
+const hud: Hud = { fps: 0, serverFps: 0, ping: 0, kbps: 0, server: "", thrusting: false, messages: [], talk: null, hint: null, tune: null }; (window as any).__xpHud = hud;   // tests
 let joinedAt = 0, hintShown = false;
 const held = new Set<string>();
 const stats = { rafFrames: 0, errors: 0, serverFrames: 0 };
@@ -80,17 +81,56 @@ if (qs.has("name") || qs.has("nick")) {
 const toLobby = () => { if (underLobby) location.replace(LOBBY); };
 const statusEl = $("status");
 
-// ship handling: ?turnspeed=&power= or last used (=/− turn speed, Shift = / Shift − power; numpad +/− and */÷ too)
-
-// default turn speed 40 with turnresistance 0.22 (classic 0.12 lets the spin coast after A/S is released, which is what
-// overshot at 52; 30 felt slow). Only values the pilot chose with +/− are saved (older builds' xp.tuning is ignored).
-const DEF_TURN = 40, DEF_POWER = 45;
-const tuning = { turnspeed: +(qs.get("turnspeed") || Number(getPref("turnspeed")) || DEF_TURN), power: +(qs.get("power") || Number(getPref("power")) || DEF_POWER) };
-function tune(dt: number, dp: number) {
-  tuning.turnspeed = clamp(tuning.turnspeed + dt, 4, 64); tuning.power = clamp(tuning.power + dp, 5, 55);
-  if (dt) setPref("turnspeed", tuning.turnspeed === DEF_TURN ? undefined : tuning.turnspeed); else setPref("power", tuning.power === DEF_POWER ? undefined : tuning.power);
-  client?.setTuning(dt ? { turnspeed: tuning.turnspeed } : { power: tuning.power });
-  hud.messages.push({ text: dt ? `Turn speed ${tuning.turnspeed}` : `Power ${tuning.power}`, t: performance.now() });
+// ship handling: ?turnspeed=&power=&turnresistance= or last used. =/− steps turn speed, Shift = / Shift − steps power
+// (numpad +/− and */÷ too); the bars between the player panel and the radar step the same values, plus turn
+// resistance, on whichever bank is active. Esc swaps banks. Only values the pilot changed are saved.
+const tuning: TuneState = initialTune(k => qs.get(k), k => getPref(k));
+let tuneOn = getPref("tuneHud") !== false, tuneFlash = 0, swapHold = 0, tuneSendAt = 0, tunePending: TuneField | null = null;
+{ const btn = $<HTMLButtonElement>("tune");
+  const set = (v: boolean, save: boolean) => { tuneOn = v; btn.setAttribute("aria-pressed", String(v)); btn.classList.toggle("on", v);
+    if (save) setPref("tuneHud", v ? undefined : false); };
+  set(tuneOn, false);
+  btn.onmousedown = e => e.preventDefault();   // keep the keyboard on the game
+  btn.onclick = () => { set(!tuneOn, true); btn.blur(); canvas.focus({ preventScroll: true }); };
+}
+type TuneHold = { pointerId: number; kind: "step" | "bar"; id: TuneId; dir: number; delay: number; repeat: number };
+let tuneHold: TuneHold | null = null;
+function tuneNums() {
+  return { power: tuning.power, powerS: tuning.powerS, turnspeed: tuning.turnspeed, turnspeedS: tuning.turnspeedS, turnresistance: tuning.turnresistance, turnresistanceS: tuning.turnresistanceS };
+}
+function sendTune(field: TuneField, persist: boolean) {
+  tuneSendAt = performance.now();
+  if (persist) { tunePending = null; setPref(field, tunePref(specFor(field), field, tuning[field])); }
+  client?.setTuning({ [field]: tuning[field] });
+}
+function noteTune(announce?: string) {
+  if (announce) hud.messages.push({ text: announce, t: performance.now() });
+  if (!tuneOn) tuneFlash = performance.now() + 4200;
+}
+/** commit = persist + announce; drag = live packets, saved when the pointer goes up */
+function applyTune(action: Parameters<typeof reduceTune>[1], mode: "commit" | "drag" = "commit") {
+  const ch = reduceTune(tuning, action), bankChanged = ch.state.bank !== tuning.bank;
+  if (ch.state !== tuning) Object.assign(tuning, ch.state);
+  if (ch.field && mode === "drag") { tunePending = ch.field; if (performance.now() - tuneSendAt >= 40) sendTune(ch.field, false); }
+  else if (ch.field) sendTune(ch.field, true);
+  if (mode === "commit") noteTune(ch.announce);
+  else if (!tuneOn && ch.field) tuneFlash = performance.now() + 4200;
+  if (bankChanged) swapHold = performance.now() + 700;
+}
+function finishDrag(id: TuneId) {
+  if (tunePending) sendTune(tunePending, true);
+  else setPref(fieldOfActive(id), tunePref(specFor(fieldOfActive(id)), fieldOfActive(id), tuning[fieldOfActive(id)]));
+  noteTune(tuneText(tuning, id));
+}
+function fieldOfActive(id: TuneId): TuneField {
+  return tuning.bank ? specFor(id).alt : id;
+}
+let swapTimer = 0;
+function pulseSwap() {
+  applyTune({ kind: "swap" });
+  if (!client || client.phase !== "playing" || client.keyDown(KEY.SWAP_SETTINGS)) return;
+  client.setKey(KEY.SWAP_SETTINGS, true);
+  clearTimeout(swapTimer); swapTimer = window.setTimeout(() => { if (!held.has("Escape")) client?.setKey(KEY.SWAP_SETTINGS, false); }, 120);
 }
 
 /** Sentence case for everything shown (server QUIT reasons arrive lower-case too); finished errors end with a full stop. */
@@ -141,7 +181,7 @@ async function join() {
   t.onClose = r => { if (transport === t) ended(r); };
   const c = client = new ClassicClient((p, d) => t.send(p, d), { nick, contactPort: target.port, view: { w: view.viewW, h: view.viewH } });
   c.rebind = () => t.rebind();
-  c.setTuning(tuning);
+  c.setTuning(tuneNums());
   c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); canvas.focus({ preventScroll: true }); } };
   c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; };
   c.onFrame = f => { prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f); };
@@ -236,11 +276,12 @@ addEventListener("keydown", e => {
   if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); hud.talk = ""; return; }
   if (e.code === "Slash" && e.shiftKey) { toggleKeys(); return; }
   const adj = tuneKey(e);
-  if (adj) { e.preventDefault(); tune(adj[0], adj[1]); return; }
+  if (adj) { e.preventDefault(); if (adj[0]) applyTune({ kind: "step", id: "turnspeed", dir: Math.sign(adj[0]) }); if (adj[1]) applyTune({ kind: "step", id: "power", dir: Math.sign(adj[1]) }); return; }
   if (!e.ctrlKey && !e.metaKey && (e.code === "Digit9" || e.code === "Digit0" || e.code === "Digit8")) {
     e.preventDefault(); if (e.code === "Digit8") { R.setZoom(1); showZoom(); } else zoomBy(e.code === "Digit0" ? 1.2 : 1 / 1.2); return; }
   const b = BINDINGS[e.code]; if (!b || e.metaKey) return;
   e.preventDefault(); if (e.repeat) return;
+  if (b.includes(KEY.SWAP_SETTINGS)) applyTune({ kind: "swap" });
   held.add(e.code); for (const k of b) client.setKey(k, true);
 });
 /** Release a held key code (and the key bits no other held key still asks for). */
@@ -257,7 +298,7 @@ addEventListener("keyup", e => {
   e.preventDefault(); release(e.code);
 }, true);
 /** Focus/visibility loss: no keyup will come for keys held now, so drop every key bit and tell the server at once. */
-function releaseAll() { held.clear(); client?.clearKeys(true); }
+function releaseAll() { held.clear(); client?.clearKeys(true); clearTuneHold(true); }
 addEventListener("blur", releaseAll);
 document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
 addEventListener("pagehide", releaseAll);
@@ -279,10 +320,13 @@ addEventListener("resize", () => { view = R.resize(); client?.setView(view.viewW
 const zoomBy = (f: number) => { R.setZoom(R.zoomTarget * f); showZoom(); };
 canvas.addEventListener("wheel", e => {
   e.preventDefault();
+  const hit = hitTune(R.tuneLayout, e.offsetX, e.offsetY);
+  if (hit && (hit.kind === "bar" || hit.kind === "step")) { applyTune({ kind: "step", id: hit.id, dir: e.deltaY < 0 ? 1 : -1 }); return; }
+  if (hit) return;   // the rest of the strip swallows the wheel so it doesn't zoom the view
   const d = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
   zoomBy(Math.exp(-d * (e.ctrlKey ? 0.01 : 0.0015)));     // pinch gestures arrive as ctrl+wheel with small deltas
 }, { passive: false });
-canvas.addEventListener("dblclick", () => { R.setZoom(1); showZoom(); });
+canvas.addEventListener("dblclick", e => { if (hitTune(R.tuneLayout, e.offsetX, e.offsetY)) return; R.setZoom(1); showZoom(); });
 $("zin").onclick = () => zoomBy(1.25); $("zout").onclick = () => zoomBy(0.8); $("zval").onclick = () => { R.setZoom(1); showZoom(); };
 function showZoom() { $("zval").textContent = Math.round(R.zoomTarget * 100) + "%"; }
 showZoom();
@@ -312,6 +356,11 @@ function loop(now: number) {
   hud.thrusting = !!client && client.keyDown(KEY.THRUST) && !!frame?.self && frame.self.fuelSum > 0;
   hud.hint = null;
   const playing = client?.phase === "playing";
+  if (playing && frame?.self && !tuneHold && performance.now() > Math.max(swapHold, joinedAt + 1000)) {
+    const next = reconcileBank(tuning, frame.self);
+    if (next !== tuning) Object.assign(tuning, next);
+  }
+  hud.tune = playing && (tuneOn || performance.now() < tuneFlash) ? tuning : null;
   if (playing !== hintShown) { hintShown = playing; syncHint(); document.body.classList.toggle("playing", playing); if (!playing) $("bar").classList.remove("open"); }
   const [fB, fA, al] = pickFrames(now);
   // local turn prediction input: +1 left (counter-clockwise), −1 right; lag = key round trip + playout delay
@@ -323,4 +372,70 @@ function loop(now: number) {
   drawMs = drawMs * 0.95 + (performance.now() - t0) * 0.05; dbg.drawMs = drawMs;
 }
 requestAnimationFrame(loop);
-if (target) join(); else toLobby();
+
+// ---------------------------------------------------------------- tuning strip: < > and the bar, on the canvas so a click never takes keyboard focus
+function clearTuneHold(commit: boolean) {
+  if (!tuneHold) return;
+  const done = tuneHold; tuneHold = null;
+  if (done.delay) clearTimeout(done.delay);
+  if (done.repeat) clearInterval(done.repeat);
+  if (commit && done.kind === "bar") finishDrag(done.id);
+}
+canvas.addEventListener("pointerdown", e => {
+  if (e.button !== 0 || client?.phase !== "playing") return;
+  const hit = hitTune(R.tuneLayout, e.offsetX, e.offsetY);
+  if (!hit) return;
+  e.preventDefault();   // don't move focus off the game
+  canvas.focus({ preventScroll: true });
+  try { canvas.setPointerCapture(e.pointerId); } catch {}
+  if (hit.kind === "panel") return;
+  if (hit.kind === "swap") { pulseSwap(); return; }
+  clearTuneHold(true);
+  if (hit.kind === "step") {
+    applyTune({ kind: "step", id: hit.id, dir: hit.dir });
+    const pointerId = e.pointerId, id = hit.id, dir = hit.dir;
+    const delay = window.setTimeout(() => {
+      if (!tuneHold || tuneHold.pointerId !== pointerId) return;
+      tuneHold.repeat = window.setInterval(() => applyTune({ kind: "step", id, dir }), 70);
+    }, 260);
+    tuneHold = { pointerId, kind: "step", id, dir, delay, repeat: 0 };
+    return;
+  }
+  applyTune({ kind: "fraction", id: hit.id, frac: hit.frac }, "drag");
+  tuneHold = { pointerId: e.pointerId, kind: "bar", id: hit.id, dir: 0, delay: 0, repeat: 0 };
+});
+canvas.addEventListener("pointermove", e => {
+  R.tunePointer = { x: e.offsetX, y: e.offsetY };
+  canvas.style.cursor = hitTune(R.tuneLayout, e.offsetX, e.offsetY) ? "pointer" : "";
+  if (!tuneHold || tuneHold.pointerId !== e.pointerId || tuneHold.kind !== "bar") return;
+  const row = R.tuneLayout.rows.find(r => r.id === tuneHold!.id); if (!row || row.bar.w <= 0) return;
+  applyTune({ kind: "fraction", id: tuneHold.id, frac: (e.offsetX - row.bar.x) / row.bar.w }, "drag");
+});
+const endTunePointer = (e: PointerEvent) => { if (tuneHold && tuneHold.pointerId === e.pointerId) clearTuneHold(true); };
+canvas.addEventListener("pointerup", endTunePointer);
+canvas.addEventListener("pointercancel", endTunePointer);
+canvas.addEventListener("pointerleave", e => {
+  if (tuneHold && tuneHold.pointerId === e.pointerId) return;
+  R.tunePointer = null; canvas.style.cursor = "";
+});
+
+/** Offline HUD (`?hudshot=1`): a synthetic map and ship so the top panes can be screenshotted without a server. */
+function showHudshot() {
+  overlay(null);
+  const X = 48, Y = 36, raw = new Uint8Array(X * Y), put = (x: number, y: number) => { raw[x * Y + y] = 1; };
+  for (let x = 0; x < X; x++) { put(x, 0); put(x, Y - 1); }
+  for (let y = 0; y < Y; y++) { put(0, y); put(X - 1, y); }
+  for (let x = 10; x < 18; x++) put(x, 14);
+  for (let y = 8; y < 18; y++) put(30, y);
+  const setup = { mapDataLen: X * Y, mode: MODE.WRAP_PLAY, lives: 0, x: X, y: Y, fps: 50, mapOrder: 0, name: "Arena", author: "", width: X * 35, height: Y * 35 };
+  R.setMap(new GameMap(setup, raw));
+  const c = client = new ClassicClient(() => {}, { nick: "SolarComet" });
+  c.setTuning(tuneNums()); c.phase = "playing"; c.selfId = 1; c.setup = setup;
+  const pilot = (id: number, name: string, score: number) => c.players.set(id, { id, team: 0, char: " ", name, real: "web", host: "xpilot.org", shape: "", score, life: 0, alliance: "", robot: false });
+  pilot(1, "SolarComet", 42); pilot(2, "NeonViper", 17);
+  const self = { x: setup.width / 2, y: setup.height / 2, vx: 18, vy: -6, heading: 96, power: tuning.power, turnspeed: tuning.turnspeed, turnresistance: tuning.turnresistance, lockId: -1, lockDist: 0, lockDir: 0, nextCheckPoint: 0, currentTank: 0, fuelSum: 860, fuelMax: 2000, viewW: 1024, viewH: 768, debrisColors: 4, stat: 0, autopilot: 0 };
+  frame = { loops: 1, recvAt: performance.now(), self, ships: [{ x: self.x, y: self.y, id: 1, dir: 96, shield: false, cloak: false, eshield: false, phased: false, deflector: false }], fastshots: [], debris: [], radar: [{ x: 0.5, y: 0.5, size: 2 }], refuel: [], connector: [], lasers: [], missiles: [], balls: [], appearing: [], mines: [], items: [], ecm: [], trans: [], paused: [], wreckage: [], asteroids: [], wormholes: [], damaged: 0, destruct: 0, shutdown: null, thrustTime: null, shieldTime: null, phasingTime: null, roundDelay: null, timeLeft: 0, eyes: 0, modifiers: "" };
+  prev = frame; joinedAt = performance.now(); document.body.classList.add("playing"); $("srv").textContent = "Arena";
+}
+if (qs.has("hudshot")) showHudshot();
+else if (target) join(); else toLobby();

@@ -12,6 +12,7 @@ import { setPref } from "./prefs";
 import { clamp, mod, wrapDelta, mkCanvas } from "./util";
 import { TileCache } from "./tiles";
 import { TurnPredictor, lerpDir } from "./clock";
+import { inside, layoutTune, NO_TUNE, type Rect, type TuneLayout, type TuneState } from "./tune";
 
 export const COLORS = {
   bg: BG, wall: "#4e7cff", wallFill: "rgba(78,124,255,0.12)", accent: "#22d3ee", text: "#d6ecff", dim: "#7088a6",
@@ -80,6 +81,8 @@ const CHAT = { ink: "#04140a", text: "#9dff8c" } as const;
 export interface Hud {
   fps: number; serverFps: number; ping: number; kbps: number; server: string; thrusting: boolean;
   messages: { text: string; t: number; outAt?: number }[]; talk: string | null; hint: string | null;
+  /** ship tuning to draw between the player panel and the radar; null hides the strip */
+  tune: TuneState | null;
 }
 
 type Pt = [number, number];
@@ -161,6 +164,9 @@ export class Renderer {
   private roundDelay = 0;
   /** local turn prediction: input (+1 left / −1 right) and the lag it must cover, set by main.ts each frame */
   turnInput = 0; inputLagMs = 0; predictTurns = true; turn = new TurnPredictor(RES);
+  /** last laid-out tuning strip (empty when hidden); main.ts hit-tests pointer events against it */
+  tuneLayout: TuneLayout = NO_TUNE;
+  tunePointer: { x: number; y: number } | null = null;
 
   constructor(public canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true })!;
@@ -170,6 +176,7 @@ export class Renderer {
   reset() {
     this.camInit = false; this.lastSelf = null; this.tickFrame = null; this.turn.reset(); this.tickMs = 0; this.flash = 0; this.toasts = [];
     this.shapes.clear(); this.shapeSrc.clear(); this.lights.clear(); this.shipSX = this.shipSY = NaN; this.dynZoom = 1; this.lastDrawT = 0; this.fx.nLights = 0;
+    this.tuneLayout = NO_TUNE; this.tunePointer = null;
   }
   /** Fit canvas to the window; choose the server view (<=1024 px world) that covers the screen. */
   resize(): { viewW: number; viewH: number } {
@@ -595,7 +602,7 @@ export class Renderer {
     const g = this.ctx, k = this.scale, W = this.cssW, H = this.cssH, m = this.map;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     if (!(client && m && f && this.fx.scenery)) { g.fillStyle = COLORS.bg; g.fillRect(0, 0, W, H); }   // Scenery paints an opaque sky
-    if (!client) { this.idle(now); return; }
+    if (!client) { this.tuneLayout = NO_TUNE; this.idle(now); return; }
     if (!m || !f) { this.drawHud(client, f, hud); return; }
     // One render timeline for everything (main.ts / clock.ts): frames sit on the server's `loops` clock and we draw
     // between the previous and the latest frame at alpha (A→B frame spans). alpha may run a little past 1 (bounded,
@@ -1060,13 +1067,55 @@ export class Renderer {
     if (Math.floor(nowMs / 530) % 2 === 0) { g.fillStyle = CHAT.text; g.fillRect(Math.round(tx + (t ? g.measureText(t).width + 1 : -3)), y - 10, 1.5, 13); }   // empty: caret in the gap, before the placeholder
   }
 
+  /** Ship tuning: one labelled bar per setting, < and > on the sides, MAIN/ALT for the bank Esc swaps. */
+  private drawTune(L: TuneLayout) {
+    const p = L.panel; if (!p) return;
+    const g = this.ctx, alt = L.bank === 1, fill = alt ? COLORS.fuel : COLORS.accent;
+    const track = alt ? "rgba(255,176,46,0.16)" : "rgba(34,211,238,0.16)";
+    const ptr = this.tunePointer;
+    const hot = (r: Rect) => inside(r, ptr?.x ?? NaN, ptr?.y ?? NaN);
+    this.panel(p.x, p.y, p.w, p.h);
+    g.textBaseline = "middle";
+    for (const row of L.rows) {
+      const cy = row.dec.y + row.dec.h / 2;
+      this.tuneBtn(row.dec, "<", hot(row.dec));
+      this.tuneBtn(row.inc, ">", hot(row.inc));
+      g.font = F.n11; g.textAlign = "left"; g.fillStyle = COLORS.dim; g.fillText(row.label, row.labelX, cy);
+      const trackY = row.bar.y + (row.bar.h - 8) / 2, trackH = 8;
+      g.fillStyle = hot(row.bar) ? (alt ? "rgba(255,176,46,0.28)" : "rgba(34,211,238,0.28)") : track;
+      g.beginPath(); g.roundRect(row.bar.x, trackY, row.bar.w, trackH, 2); g.fill();
+      const fw = Math.max(row.frac > 0 ? 2 : 0, row.bar.w * row.frac);
+      if (fw > 0) { g.fillStyle = fill; g.beginPath(); g.roundRect(row.bar.x, trackY, fw, trackH, 2); g.fill(); }
+      g.font = F.n11; g.textAlign = "right"; g.fillStyle = COLORS.text; g.fillText(row.value, row.valueRight, cy);
+    }
+    if (L.swap) {
+      const s = L.swap, on = hot(s);
+      g.beginPath(); g.roundRect(s.x, s.y, s.w, s.h, 4);
+      g.fillStyle = alt ? "rgba(255,176,46,0.18)" : on ? "rgba(34,211,238,0.16)" : "rgba(34,211,238,0.08)"; g.fill();
+      g.strokeStyle = alt ? "rgba(255,176,46,0.7)" : on ? COLORS.accent : COLORS.panelLine; g.lineWidth = 1; g.stroke();
+      g.font = F.b11; g.textAlign = "center"; g.fillStyle = alt ? COLORS.fuel : COLORS.accent;
+      g.fillText(alt ? "ALT" : "MAIN", s.x + s.w / 2, s.y + s.h / 2);
+    }
+    g.textAlign = "left"; g.textBaseline = "alphabetic";
+  }
+  private tuneBtn(r: Rect, glyph: string, hot: boolean) {
+    const g = this.ctx;
+    g.beginPath(); g.roundRect(r.x, r.y, r.w, r.h, 3);
+    g.fillStyle = hot ? "rgba(34,211,238,0.2)" : "rgba(214,236,255,0.07)"; g.fill();
+    g.strokeStyle = hot ? COLORS.accent : "rgba(214,236,255,0.32)"; g.lineWidth = 1; g.stroke();
+    g.font = F.b12; g.textAlign = "center"; g.textBaseline = "middle"; g.fillStyle = hot ? "#fff" : COLORS.text;
+    g.fillText(glyph, r.x + r.w / 2, r.y + r.h / 2 + 0.5);
+  }
+
   private drawHud(client: ClassicClient, f: Frame | null, hud: Hud) {
     const g = this.ctx, W = this.cssW, H = this.cssH, m = this.map;
     g.textAlign = "left"; g.textBaseline = "alphabetic";
     // live stats sit in the top bar (#stats); the map name is a small header over the radar (top-right)
     let ry = 12;   // panes hug the top edge (the top bar is hidden while playing)
+    let mapBox: Rect | null = null, scoreBox: Rect | null = null;
     if (m && this.radar && f) {   // not before the first game frame: the radar appears together with the playfield
       const rw = this.radar.width / 2, rh = this.radar.height / 2, rx = W - rw - 12;
+      mapBox = { x: rx, y: ry, w: rw, h: rh };
       // one rounded pane like the others: MAP NAME header inside the top, the radar below it (clipped to the corners)
       // the radar fills its rounded pane; MAP NAME is overlaid top-left (drawn after the radar, below)
       const ry0 = ry, rr = () => { g.beginPath(); g.roundRect(rx + 0.5, ry0 + 0.5, rw, rh, 6); };
@@ -1091,6 +1140,7 @@ export class Renderer {
     const players = [...client.players.values()].sort((a, b) => b.score - a.score);
     if (players.length && f) {   // with the radar, from the first game frame on
       const rows = Math.min(players.length, 14), w = 220, x = W - w - 12;
+      scoreBox = { x, y: ry, w, h: 24 + rows * 16 };
       this.panel(x, ry, w, 24 + rows * 16);
       g.font = F.b11; g.fillStyle = COLORS.accent; g.fillText("PILOTS", x + 10, ry + 16);
       g.textAlign = "right"; g.fillText("SCORE", x + w - 10, ry + 16); g.textAlign = "left";
@@ -1111,8 +1161,9 @@ export class Renderer {
     }
     // ship status (top-left, under the bar): fuel bar + SPD/PWR/TRN, then the items you carry in a left-aligned column
     const s = f?.self;
-    if (s) {
-      const w = 264, x = 12, y0 = 12, y = y0 + 12;   // name → bar gap matches bar → stats line   // room for "FUEL 1170" + "SPD 12 · PWR 45 · TRN 40" at 11px
+    const playerBox: Rect | null = s ? { x: 12, y: 12, w: 264, h: 56 } : null;
+    if (s && playerBox) {
+      const w = playerBox.w, x = playerBox.x, y0 = playerBox.y, y = y0 + 12;   // name → bar gap matches bar → stats line   // room for "FUEL 1170" + "SPD 12 · PWR 45 · TRN 40" at 11px
       // PILOT NAME header inside the top of the status pane (like MAP NAME in the radar pane and PILOTS in the list)
       // (the server's name for us once known, else the nick we joined with: never blank while playing)
       const me = (client.players.get(client.selfId)?.name || client.nick || "").toUpperCase();
@@ -1144,6 +1195,10 @@ export class Renderer {
         g.textAlign = "left";
       }
     }
+    this.tuneLayout = hud.tune && playerBox && mapBox
+      ? layoutTune({ viewW: W, player: playerBox, map: mapBox, score: scoreBox, state: hud.tune, show: true })
+      : NO_TUNE;
+    if (this.tuneLayout.panel) this.drawTune(this.tuneLayout);
     this.drawCallouts();
     // centre notices
     g.textAlign = "center"; g.textBaseline = "middle";

@@ -289,6 +289,7 @@ export class ClassicClient {
     const T = this.tuning; Object.assign(T, t);
     T.power = Math.max(5, Math.min(55, T.power)); T.powerS = Math.max(5, Math.min(55, T.powerS));
     T.turnspeed = Math.max(4, Math.min(64, T.turnspeed)); T.turnspeedS = Math.max(4, Math.min(64, T.turnspeedS));
+    T.turnresistance = Math.max(0, Math.min(1, T.turnresistance)); T.turnresistanceS = Math.max(0, Math.min(1, T.turnresistanceS));
     if (this.phase !== "playing") return;
     const w = this.w;
     if (t.power !== undefined) w.c(PKT.POWER).h(Math.trunc(T.power * 256));
@@ -296,6 +297,7 @@ export class ClassicClient {
     if (t.turnspeed !== undefined) w.c(PKT.TURNSPEED).h(Math.trunc(T.turnspeed * 256));
     if (t.turnspeedS !== undefined) w.c(PKT.TURNSPEED_S).h(Math.trunc(T.turnspeedS * 256));
     if (t.turnresistance !== undefined) w.c(PKT.TURNRESISTANCE).h(Math.trunc(T.turnresistance * 256));
+    if (t.turnresistanceS !== undefined) w.c(PKT.TURNRESISTANCE_S).h(Math.trunc(T.turnresistanceS * 256));
     this.flush();
   }
   // 4 debris colours (temperature), spark_rand 128 = MAX_SPARK_RAND: every spark every frame (classic default 0.5 → 64)

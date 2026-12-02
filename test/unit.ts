@@ -18,6 +18,7 @@ import { TileCache } from "../client/src/tiles";
 import { ballTethers } from "../client/src/render";
 import { BINDINGS, HELP, helpHTML, keycaps, tuneKey } from "../client/src/input";
 import { KEY } from "../client/src/net/proto";
+import { TUNE_SPECS, bankFromSelf, hitTune, initialTune, layoutTune, reconcileBank, reduceTune, tunePref, type Rect } from "../client/src/tune";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -699,6 +700,140 @@ test("HELP lists both power directions and helpHTML is a sectioned two-column ov
   assert.doesNotMatch(keycaps("/"), />or</);
   assert.match(keycaps("0 / 9 / 8"), /ksep">or<\/i>/);
   assert.match(helpHTML(), /<kbd>\/<\/kbd>/);
+});
+
+const overlaps = (a: Rect, b: Rect) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+const tuneEv = (p: { key?: string; code: string; shiftKey?: boolean }) => ({ key: "", shiftKey: false, ...p });
+
+test("ship tuning: clamp, step, drag and keyboard stay on the same values", () => {
+  const power = TUNE_SPECS[0], turn = TUNE_SPECS[1], res = TUNE_SPECS[2];
+  assert.equal(Math.abs(tuneKey(tuneEv({ key: "=", code: "Equal" }))![0]), turn.step);
+  assert.equal(Math.abs(tuneKey(tuneEv({ key: "+", code: "Equal", shiftKey: true }))![1]), power.step);
+  let s = initialTune(() => null, () => undefined);
+  assert.equal(s.power, 45); assert.equal(s.powerS, 35); assert.equal(s.turnspeed, 40); assert.equal(s.turnresistance, 0.22);
+  const up = reduceTune(s, { kind: "step", id: "power", dir: 1 });
+  assert.equal(up.value, 50); assert.equal(up.field, "power"); assert.equal(up.announce, "Power 50");
+  s = up.state;
+  const turned = reduceTune(s, { kind: "step", id: "turnspeed", dir: Math.sign(tuneKey(tuneEv({ key: "=", code: "Equal" }))![0]) });
+  assert.equal(turned.state.turnspeed, 44); assert.equal(turned.announce, "Turn speed 44");
+  s = turned.state;
+  // mouse step back matches the keyboard delta
+  s = reduceTune(s, { kind: "step", id: "turnspeed", dir: -1 }).state;
+  assert.equal(s.turnspeed, 40);
+  for (let i = 0; i < 20; i++) s = reduceTune(s, { kind: "step", id: "power", dir: 1 }).state;
+  assert.equal(s.power, 55);
+  const stuck = reduceTune(s, { kind: "step", id: "power", dir: 1 });
+  assert.equal(stuck.state, s); assert.equal(stuck.announce, undefined); assert.equal(stuck.field, undefined);
+  for (let i = 0; i < 20; i++) s = reduceTune(s, { kind: "step", id: "power", dir: -1 }).state;
+  assert.equal(s.power, 5);
+  for (let i = 0; i < 20; i++) s = reduceTune(s, { kind: "step", id: "turnspeed", dir: -1 }).state;
+  assert.equal(s.turnspeed, 4);
+  for (let i = 0; i < 20; i++) s = reduceTune(s, { kind: "step", id: "turnspeed", dir: 1 }).state;
+  assert.equal(s.turnspeed, 64);
+  assert.equal(reduceTune(s, { kind: "fraction", id: "turnresistance", frac: 0 }).state.turnresistance, 0);
+  assert.equal(reduceTune(s, { kind: "fraction", id: "turnresistance", frac: 1 }).state.turnresistance, 1);
+  assert.equal(reduceTune(s, { kind: "fraction", id: "turnresistance", frac: 0.22 }).state.turnresistance, 0.22);
+  assert.equal(reduceTune(s, { kind: "fraction", id: "power", frac: 0 }).state.power, 5);
+  assert.equal(reduceTune(s, { kind: "fraction", id: "power", frac: 1 }).state.power, 55);
+  assert.equal(reduceTune(s, { kind: "fraction", id: "power", frac: (45 - power.min) / (power.max - power.min) }).state.power, 45);
+  assert.equal(reduceTune(s, { kind: "fraction", id: "turnspeed", frac: 0 }).state.turnspeed, 4);
+  assert.equal(reduceTune(s, { kind: "fraction", id: "turnspeed", frac: 1 }).state.turnspeed, 64);
+  // alt bank: the other set moves, the main set stays
+  const mainPower = s.power, mainTurn = s.turnspeed;
+  s = reduceTune(s, { kind: "swap" }).state;
+  assert.equal(s.bank, 1);
+  const alt = reduceTune(s, { kind: "step", id: "power", dir: 1 });
+  assert.equal(alt.field, "powerS"); assert.equal(alt.value, 40); assert.equal(alt.announce, "Alt power 40");
+  s = alt.state;
+  s = reduceTune(s, { kind: "step", id: "turnspeed", dir: -1 }).state;
+  assert.equal(s.turnspeedS, 31); assert.equal(s.power, mainPower); assert.equal(s.turnspeed, mainTurn);
+  s = reduceTune(s, { kind: "step", id: "turnresistance", dir: 1 }).state;
+  assert.equal(s.turnresistanceS, 0.24); assert.equal(s.turnresistance, 0.22);
+  assert.equal(reduceTune(s, { kind: "swap" }).announce, "Main ship settings");
+  // query string and prefs, including out-of-range values
+  const loaded = initialTune(
+    k => ({ power: "3", turnspeed: "80", turnresistance: "2" })[k] ?? null,
+    k => ({ powerS: "nope", turnresistanceS: 0.5, turnspeed: 12 })[k],
+  );
+  assert.equal(loaded.power, 5); assert.equal(loaded.turnspeed, 64); assert.equal(loaded.turnresistance, 1);
+  assert.equal(loaded.powerS, power.altDef); assert.equal(loaded.turnresistanceS, 0.5);
+  assert.equal(tunePref(power, "power", power.def), undefined);
+  assert.equal(tunePref(power, "power", 50), 50);
+  assert.equal(tunePref(power, "powerS", power.altDef), undefined);
+  assert.equal(tunePref(power, "powerS", 40), 40);
+  assert.equal(tunePref(res, "turnresistance", 0.22), undefined);
+  assert.equal(tunePref(res, "turnresistance", 0.4), 0.4);
+  // server echo picks the bank that matches, and leaves a tie alone
+  const base = initialTune(() => null, () => undefined);
+  assert.equal(bankFromSelf(base, { power: 45, turnspeed: 40, turnresistance: 0.2196 }), 0);
+  assert.equal(bankFromSelf(base, { power: 35, turnspeed: 35, turnresistance: 0.22 }), 1);
+  const same = { ...base, powerS: base.power, turnspeedS: base.turnspeed };
+  assert.equal(bankFromSelf(same, { power: 45, turnspeed: 40, turnresistance: 0.22 }), null);
+  assert.equal(reconcileBank(base, { power: 35, turnspeed: 35, turnresistance: 0.22 }).bank, 1);
+  assert.equal(reconcileBank(base, { power: 45, turnspeed: 40, turnresistance: 0.22 }), base);
+});
+
+test("ship tuning strip sits between the player panel and the radar", () => {
+  const player: Rect = { x: 12, y: 12, w: 264, h: 56 };
+  const map: Rect = { x: 1280 - 220 - 12, y: 12, w: 220, h: 180 };
+  const state = initialTune(() => null, () => undefined);
+  const L = layoutTune({ viewW: 1280, player, map, score: null, state, show: true });
+  assert.ok(L.panel); assert.equal(L.rows.length, 3);
+  assert.equal(L.panel!.y, player.y); assert.equal(L.panel!.h, player.h);
+  assert.ok(L.panel!.x >= player.x + player.w);
+  assert.ok(L.panel!.x + L.panel!.w <= map.x);
+  assert.equal(overlaps(L.panel!, player), false);
+  assert.equal(overlaps(L.panel!, map), false);
+  for (const row of L.rows) for (const r of [row.dec, row.inc, row.bar]) {
+    assert.ok(r.w > 0 && r.h > 0);
+    assert.ok(r.x >= L.panel!.x && r.x + r.w <= L.panel!.x + L.panel!.w);
+    assert.ok(r.y >= L.panel!.y && r.y + r.h <= L.panel!.y + L.panel!.h);
+  }
+  assert.ok(L.swap && L.swap.x >= L.rows[0].inc.x + L.rows[0].inc.w);
+  assert.deepEqual(L.rows.map(r => r.id), ["power", "turnspeed", "turnresistance"]);
+  assert.equal(L.rows[0].value, "45"); assert.equal(L.rows[1].value, "40"); assert.equal(L.rows[2].value, "0.22");
+  const bar = L.rows[1].bar, mid = hitTune(L, bar.x + bar.w / 2, bar.y + bar.h / 2);
+  assert.equal(mid?.kind, "bar"); if (mid?.kind === "bar") { assert.equal(mid.id, "turnspeed"); assert.ok(Math.abs(mid.frac - 0.5) < 1e-6); }
+  const dec = L.rows[2].dec, inc = L.rows[0].inc;
+  assert.deepEqual(hitTune(L, dec.x + 1, dec.y + 1), { kind: "step", id: "turnresistance", dir: -1 });
+  assert.deepEqual(hitTune(L, inc.x + 1, inc.y + 1), { kind: "step", id: "power", dir: 1 });
+  assert.deepEqual(hitTune(L, L.swap!.x + 2, L.swap!.y + 2), { kind: "swap" });
+  assert.equal(hitTune(L, player.x + 4, player.y + 4), null);
+  assert.equal(hitTune(L, L.panel!.x - 1, L.panel!.y + 4), null);
+  assert.equal(layoutTune({ viewW: 1280, player, map, score: null, state, show: false }).panel, null);
+  assert.equal(layoutTune({ viewW: 1280, player, map: null, score: null, state, show: true }).panel, null);
+  // gap too narrow to hold the bars: hide them instead of covering a pane
+  const cramped: Rect = { x: player.x + player.w + 24, y: 12, w: 180, h: 160 };
+  assert.equal(layoutTune({ viewW: 520, player, map: cramped, score: null, state, show: true }).panel, null);
+  // a short radar lets the scoreboard stick out to the left; the strip stays clear of it
+  const shortMap: Rect = { x: 900 - 120 - 12, y: 12, w: 120, h: 36 };
+  const score: Rect = { x: 900 - 220 - 12, y: 12 + 36 + 10, w: 220, h: 120 };
+  const Ls = layoutTune({ viewW: 900, player, map: shortMap, score, state, show: true });
+  assert.ok(Ls.panel);
+  assert.equal(overlaps(Ls.panel!, player), false);
+  assert.equal(overlaps(Ls.panel!, shortMap), false);
+  assert.equal(overlaps(Ls.panel!, score), false);
+});
+
+test("setTuning clamps every bank and sends the field that changed, including alt turn resistance", () => {
+  const sent: Uint8Array[] = [];
+  const c = new ClassicClient((port, data) => sent.push(data.slice()), { nick: "t" });
+  c.phase = "playing";
+  c.setTuning({ power: 100, turnspeed: 1, turnresistance: 2, turnresistanceS: 0.5, powerS: 0 });
+  assert.equal(c.tuning.power, 55); assert.equal(c.tuning.turnspeed, 4);
+  assert.equal(c.tuning.turnresistance, 1); assert.equal(c.tuning.turnresistanceS, 0.5); assert.equal(c.tuning.powerS, 5);
+  assert.equal(sent.length, 1);
+  const r = new Reader(sent[0]), pkts: [number, number][] = [];
+  while (r.left) pkts.push([r.u8(), r.u16()]);
+  assert.deepEqual(pkts, [
+    [PKT.POWER, 55 * 256], [PKT.POWER_S, 5 * 256], [PKT.TURNSPEED, 4 * 256],
+    [PKT.TURNRESISTANCE, 256], [PKT.TURNRESISTANCE_S, 128],
+  ]);
+  // before play, values are stored for the PLAY packet and nothing is sent
+  const early: Uint8Array[] = [];
+  const c2 = new ClassicClient((_p, d) => early.push(d.slice()), { nick: "t" });
+  c2.setTuning({ turnspeed: 48 });
+  assert.equal(c2.tuning.turnspeed, 48); assert.equal(early.length, 0);
 });
 
 import "./smooth";
