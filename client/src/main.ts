@@ -10,7 +10,7 @@ import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, MODE } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { TUNE_SPECS, hitTune, initialTune, judgeSwap, reconcileTune, reduceTune, specFor, swapBasisFrom, tuneForNewSession, tunePref, tuneSlot, tuneText, type ShipTuneEcho, type SwapBasis, type TuneField, type TuneId, type TuneState } from "./tune";
+import { TUNE_SPECS, hitTune, initialTune, judgeSwap, reconcileTune, reduceTune, settleSwap, specFor, swapBasisFrom, tuneForNewSession, tunePref, tuneSlot, tuneText, type ShipTuneEcho, type SwapBasis, type TuneField, type TuneId, type TuneState } from "./tune";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const qs = new URLSearchParams(location.search);
@@ -406,9 +406,9 @@ function loop(now: number) {
   const playing = client?.phase === "playing";
   if (playing && frame?.self && swapBasis && swapAt && frame.recvAt > swapAt) {
     const due = performance.now() > swapAt + Math.max(400, (client?.stats.keyRtt || 80) + 250);
-    const j = judgeSwap(swapBasis, frame.self);
-    if (j === "revert" && due) tuning.bank = swapBasis.from;
-    if (j !== "wait" || due) { swapAt = 0; swapBasis = null; flushTune(); }
+    const settled = settleSwap(judgeSwap(swapBasis, frame.self), due);
+    if (settled.revert) tuning.bank = swapBasis.from;
+    if (settled.settle) { swapAt = 0; swapBasis = null; flushTune(); }
   } else if (playing && frame?.self && !tuneHold && !swapAt && performance.now() > joinedAt + 1000) {
     const out = reconcileTune({ state: tuning, self: frame.self, acked: ackedEcho, revertSwap: false });
     if (out.state !== tuning) Object.assign(tuning, out.state);

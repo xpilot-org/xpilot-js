@@ -19,7 +19,7 @@ import { ballTethers } from "../client/src/render";
 import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keepsNativeKey, keycaps, tuneKey, wantsHelpToggle } from "../client/src/input";
 import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
-import { TUNE_SPECS, bankFromSelf, hitTune, initialTune, judgeSwap, layoutTune, reconcileTune, reduceTune, swapBasisFrom, tuneForNewSession, tunePref, tuneSlot, type Rect } from "../client/src/tune";
+import { TUNE_SPECS, bankFromSelf, hitTune, initialTune, judgeSwap, layoutTune, reconcileTune, reduceTune, settleSwap, swapBasisFrom, tuneForNewSession, tunePref, tuneSlot, type Rect } from "../client/src/tune";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -824,6 +824,13 @@ test("reconcileTune ignores a stale SELF and follows a real bank change", () => 
   assert.equal(bankFromSelf(after, { power: 35, turnspeed: 35, turnresistance: 0.22 }), null);
   const edited = reduceTune(base, { kind: "step", id: "power", dir: 1 }).state;
   assert.equal(judgeSwap(swapBasisFrom(edited), { power: 45, turnspeed: 40, turnresistance: 0.22 }), "wait");
+  // the first echo after a click still shows the old bank; that must not end the watch or skip the revert
+  assert.deepEqual(settleSwap("revert", false), { revert: false, settle: false });
+  assert.deepEqual(settleSwap("revert", true), { revert: true, settle: true });
+  assert.deepEqual(settleSwap("ok", false), { revert: false, settle: true });
+  assert.deepEqual(settleSwap("same", false), { revert: false, settle: true });
+  assert.deepEqual(settleSwap("wait", false), { revert: false, settle: false });
+  assert.deepEqual(settleSwap("wait", true), { revert: false, settle: true });
   assert.equal(tuneSlot("power", 0), "power"); assert.equal(tuneSlot("powerS", 0), "powerS");
   assert.equal(tuneSlot("powerS", 1), "power"); assert.equal(tuneSlot("power", 1), "powerS");
   assert.equal(tuneSlot("turnresistance", 1), "turnresistanceS"); assert.equal(tuneSlot("turnresistanceS", 1), "turnresistance");
