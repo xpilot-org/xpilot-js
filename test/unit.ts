@@ -19,7 +19,7 @@ import { ballTethers } from "../client/src/render";
 import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keepsNativeKey, keycaps, tuneKey, wantsHelpToggle } from "../client/src/input";
 import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
-import { TUNE_SPECS, bankFromSelf, hitTune, initialTune, layoutTune, reconcileTune, reduceTune, tuneForNewSession, tunePref, tuneSlot, type Rect } from "../client/src/tune";
+import { TUNE_SPECS, bankFromSelf, hitTune, initialTune, judgeSwap, layoutTune, reconcileTune, reduceTune, swapBasisFrom, tuneForNewSession, tunePref, tuneSlot, type Rect } from "../client/src/tune";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -812,6 +812,18 @@ test("reconcileTune ignores a stale SELF and follows a real bank change", () => 
   const close = { ...base, turnresistance: 0.27, turnresistanceS: 0.28, powerS: base.power, turnspeedS: base.turnspeed };
   const echo27 = Math.trunc(Math.trunc(0.27 * 256) / 256 * 255 + 0.5) / 255;
   assert.equal(bankFromSelf(close, { power: 45, turnspeed: 40, turnresistance: echo27 }), 0);
+  const basis = swapBasisFrom(base);
+  assert.equal(judgeSwap(basis, { power: 35, turnspeed: 35, turnresistance: 0.22 }), "ok");
+  assert.equal(judgeSwap(basis, { power: 45, turnspeed: 40, turnresistance: 0.2196 }), "revert");
+  const tied = swapBasisFrom({ ...base, powerS: base.power, turnspeedS: base.turnspeed });
+  assert.equal(judgeSwap(tied, { power: 45, turnspeed: 40, turnresistance: 0.22 }), "same");
+  // a step after the swap changes the live numbers, but the echo of the pre-swap spare still confirms it
+  const after = reduceTune({ ...base, bank: 1 }, { kind: "step", id: "power", dir: 1 }).state;
+  assert.equal(after.powerS, 40);
+  assert.equal(judgeSwap(basis, { power: 35, turnspeed: 35, turnresistance: 0.22 }), "ok");
+  assert.equal(bankFromSelf(after, { power: 35, turnspeed: 35, turnresistance: 0.22 }), null);
+  const edited = reduceTune(base, { kind: "step", id: "power", dir: 1 }).state;
+  assert.equal(judgeSwap(swapBasisFrom(edited), { power: 45, turnspeed: 40, turnresistance: 0.22 }), "wait");
   assert.equal(tuneSlot("power", 0), "power"); assert.equal(tuneSlot("powerS", 0), "powerS");
   assert.equal(tuneSlot("powerS", 1), "power"); assert.equal(tuneSlot("power", 1), "powerS");
   assert.equal(tuneSlot("turnresistance", 1), "turnresistanceS"); assert.equal(tuneSlot("turnresistanceS", 1), "turnresistance");

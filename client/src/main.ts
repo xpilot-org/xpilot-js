@@ -10,7 +10,7 @@ import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, MODE } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { TUNE_SPECS, hitTune, initialTune, reconcileTune, reduceTune, specFor, tuneForNewSession, tunePref, tuneSlot, tuneText, type ShipTuneEcho, type TuneField, type TuneId, type TuneState } from "./tune";
+import { TUNE_SPECS, hitTune, initialTune, judgeSwap, reconcileTune, reduceTune, specFor, swapBasisFrom, tuneForNewSession, tunePref, tuneSlot, tuneText, type ShipTuneEcho, type SwapBasis, type TuneField, type TuneId, type TuneState } from "./tune";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const qs = new URLSearchParams(location.search);
@@ -87,7 +87,7 @@ const statusEl = $("status");
 // resistance, on whichever bank is active. Esc swaps banks. Only values the pilot changed are saved.
 const tuning: TuneState = initialTune(k => qs.get(k), k => getPref(k));
 let tuneOn = getPref("tuneHud") !== false, tuneFlash = 0, swapAt = 0, tuneSendAt = 0;
-let ackedEcho: ShipTuneEcho | null = null;
+let ackedEcho: ShipTuneEcho | null = null, swapBasis: SwapBasis | null = null;
 const tuneQueued = new Set<TuneField>();
 { const btn = $<HTMLButtonElement>("tune");
   const set = (v: boolean, save: boolean) => { tuneOn = v; btn.setAttribute("aria-pressed", String(v)); btn.classList.toggle("on", v);
@@ -124,13 +124,14 @@ function noteTune(announce?: string) {
 }
 /** commit = persist + announce; drag = live packets, saved when the pointer goes up */
 function applyTune(action: Parameters<typeof reduceTune>[1], mode: "commit" | "drag" = "commit") {
+  const prior = { ...tuning };
   const ch = reduceTune(tuning, action), bankChanged = ch.state.bank !== tuning.bank;
   if (ch.state !== tuning) Object.assign(tuning, ch.state);
   if (ch.field && mode === "drag") { if (tuneHold) tuneHold.pending = ch.field; if (performance.now() - tuneSendAt >= 40) sendTune(ch.field, false); }
   else if (ch.field) sendTune(ch.field, true);
   if (mode === "commit") noteTune(ch.announce);
   else if (!tuneOn && ch.field) tuneFlash = performance.now() + 4200;
-  if (bankChanged) swapAt = performance.now();
+  if (bankChanged) { swapAt = performance.now(); swapBasis = swapBasisFrom(prior); }
 }
 function finishDrag(id: TuneId, pending: TuneField | null) {
   if (pending) sendTune(pending, true);
@@ -233,7 +234,7 @@ function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
-  R.reset(); held.clear(); heldBits.clear(); hud.talk = null; joinedAt = 0; ackedEcho = null; swapAt = 0;
+  R.reset(); held.clear(); heldBits.clear(); hud.talk = null; joinedAt = 0; ackedEcho = null; swapAt = 0; swapBasis = null;
   Object.assign(tuning, tuneForNewSession(tuning));
 }
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
@@ -403,13 +404,15 @@ function loop(now: number) {
   hud.thrusting = !!client && client.keyDown(KEY.THRUST) && !!frame?.self && frame.self.fuelSum > 0;
   hud.hint = null;
   const playing = client?.phase === "playing";
-  if (playing && frame?.self && !tuneHold && performance.now() > joinedAt + 1000) {
-    const slack = Math.max(400, (client?.stats.keyRtt || 80) + 250);
-    const revertSwap = swapAt > 0 && frame.recvAt > swapAt && performance.now() > swapAt + slack;
-    const out = reconcileTune({ state: tuning, self: frame.self, acked: ackedEcho, revertSwap });
+  if (playing && frame?.self && swapBasis && swapAt && frame.recvAt > swapAt) {
+    const due = performance.now() > swapAt + Math.max(400, (client?.stats.keyRtt || 80) + 250);
+    const j = judgeSwap(swapBasis, frame.self);
+    if (j === "revert" && due) tuning.bank = swapBasis.from;
+    if (j !== "wait" || due) { swapAt = 0; swapBasis = null; flushTune(); }
+  } else if (playing && frame?.self && !tuneHold && !swapAt && performance.now() > joinedAt + 1000) {
+    const out = reconcileTune({ state: tuning, self: frame.self, acked: ackedEcho, revertSwap: false });
     if (out.state !== tuning) Object.assign(tuning, out.state);
     ackedEcho = out.acked;
-    if (swapAt && frame.recvAt > swapAt && out.confirmed) { swapAt = 0; flushTune(); }
   }
   hud.tune = playing && (tuneOn || performance.now() < tuneFlash) ? tuning : null;
   if (playing !== hintShown) { hintShown = playing; syncHint(); document.body.classList.toggle("playing", playing); if (!playing) $("bar").classList.remove("open"); }

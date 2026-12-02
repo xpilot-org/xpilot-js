@@ -186,6 +186,29 @@ export function tuneSlot(field: TuneField, bank: 0 | 1): TuneField {
   return (field === spec.alt) === (bank === 1) ? spec.id : spec.alt;
 }
 
+export function presetEcho(state: TuneState, bank: 0 | 1): ShipTuneEcho {
+  return {
+    power: state[fieldOf(TUNE_SPECS[0], bank)],
+    turnspeed: state[fieldOf(TUNE_SPECS[1], bank)],
+    turnresistance: state[fieldOf(TUNE_SPECS[2], bank)],
+  };
+}
+export interface SwapBasis { from: 0 | 1; live: ShipTuneEcho; spare: ShipTuneEcho }
+export function swapBasisFrom(state: TuneState): SwapBasis {
+  const from = state.bank, other: 0 | 1 = from === 0 ? 1 : 0;
+  return { from, live: presetEcho(state, from), spare: presetEcho(state, other) };
+}
+const samePreset = (local: ShipTuneEcho, echoed: ShipTuneEcho) => TUNE_SPECS.every(spec => sameWire(spec, local[spec.id], echoed[spec.id]));
+export type SwapJudgment = "ok" | "revert" | "same" | "wait";
+/** How a SELF relates to the values from the moment of a swap. Later edits must not matter: the echo is compared with that snapshot. */
+export function judgeSwap(basis: SwapBasis, self: ShipTuneEcho): SwapJudgment {
+  const live = samePreset(basis.live, self), spare = samePreset(basis.spare, self);
+  if (live && spare) return "same";
+  if (spare) return "ok";
+  if (live) return "revert";
+  return "wait";
+}
+
 export interface ReconcileOpts {
   state: TuneState;
   self: ShipTuneEcho;
