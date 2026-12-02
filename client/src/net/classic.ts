@@ -283,19 +283,33 @@ export class ClassicClient {
   }
   /** Ship handling sent on PLAY and whenever it changes (Client_power / Send_power etc. in the C client). Classic
    *  defaults are power 45 / turnSpeed 35; on a 14 fps 4.5.x server (turning is per server tick) 35 feels sluggish,
-   *  so the native client defaults to a snappier 52 (server range 4..64) and lets you change it (+/- keys). */
+   *  so the native client defaults to turn speed 40 with turn resistance 0.22 and lets you change it (keys or the HUD bars). */
   tuning = { power: 45, powerS: 35, turnspeed: 40, turnspeedS: 35, turnresistance: 0.22, turnresistanceS: 0.22 };
+  /** Copy bank values without telling the server (a SELF echo, or after both sides have already swapped). */
+  adoptTuning(t: Partial<ClassicClient["tuning"]>) { Object.assign(this.tuning, t); this.#clampTuning(); }
+  /** Exchange the active bank with the saved one. The server does the same on KEY_SWAP_SETTINGS, so this sends nothing. */
+  swapTuning() {
+    const T = this.tuning;
+    [T.power, T.powerS] = [T.powerS, T.power];
+    [T.turnspeed, T.turnspeedS] = [T.turnspeedS, T.turnspeed];
+    [T.turnresistance, T.turnresistanceS] = [T.turnresistanceS, T.turnresistance];
+  }
+  #clampTuning() {
+    const T = this.tuning, lim = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+    T.power = lim(T.power, 5, 55); T.powerS = lim(T.powerS, 5, 55);
+    T.turnspeed = lim(T.turnspeed, 4, 64); T.turnspeedS = lim(T.turnspeedS, 4, 64);
+    T.turnresistance = lim(T.turnresistance, 0, 1); T.turnresistanceS = lim(T.turnresistanceS, 0, 1);
+  }
   setTuning(t: Partial<ClassicClient["tuning"]>) {
-    const T = this.tuning; Object.assign(T, t);
-    T.power = Math.max(5, Math.min(55, T.power)); T.powerS = Math.max(5, Math.min(55, T.powerS));
-    T.turnspeed = Math.max(4, Math.min(64, T.turnspeed)); T.turnspeedS = Math.max(4, Math.min(64, T.turnspeedS));
+    const T = this.tuning; Object.assign(T, t); this.#clampTuning();
     if (this.phase !== "playing") return;
-    const w = this.w;
-    if (t.power !== undefined) w.c(PKT.POWER).h(Math.trunc(T.power * 256));
-    if (t.powerS !== undefined) w.c(PKT.POWER_S).h(Math.trunc(T.powerS * 256));
-    if (t.turnspeed !== undefined) w.c(PKT.TURNSPEED).h(Math.trunc(T.turnspeed * 256));
-    if (t.turnspeedS !== undefined) w.c(PKT.TURNSPEED_S).h(Math.trunc(T.turnspeedS * 256));
-    if (t.turnresistance !== undefined) w.c(PKT.TURNRESISTANCE).h(Math.trunc(T.turnresistance * 256));
+    const w = this.w, send = (type: number, v: number) => w.c(type).h(Math.trunc(v * 256));
+    if (t.power !== undefined) send(PKT.POWER, T.power);
+    if (t.powerS !== undefined) send(PKT.POWER_S, T.powerS);
+    if (t.turnspeed !== undefined) send(PKT.TURNSPEED, T.turnspeed);
+    if (t.turnspeedS !== undefined) send(PKT.TURNSPEED_S, T.turnspeedS);
+    if (t.turnresistance !== undefined) send(PKT.TURNRESISTANCE, T.turnresistance);
+    if (t.turnresistanceS !== undefined) send(PKT.TURNRESISTANCE_S, T.turnresistanceS);
     this.flush();
   }
   // 4 debris colours (temperature), spark_rand 128 = MAX_SPARK_RAND: every spark every frame (classic default 0.5 → 64)

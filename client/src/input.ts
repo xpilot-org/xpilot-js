@@ -149,6 +149,8 @@ const SPECS: Spec[] = [
   { section: "Specials & Items", phrase: "reprogram", sets: [[K.REPROGRAM]] },
   { section: "Ship Tuning", keys: "= / −", phrase: "turn speed faster / slower" },
   { section: "Ship Tuning", keys: "Shift = / Shift −", phrase: "power more / less" },
+  { section: "Ship Tuning", keys: "< >", phrase: "step the tuning bars" },
+  { section: "Ship Tuning", keys: "Esc", phrase: "swap the other bank" },
 ];
 
 /** Grouped Controls overlay. Keycaps are read from `bindings` (defaults, then any pref overrides). */

@@ -2,7 +2,18 @@ import { KEYBOARD_SIZE } from "./net/proto";
 /** User overrides shared across xpilot.org: a compact JSON cookie `xpilot` (Domain=.xpilot.org, 1 year) mirrored in
  *  localStorage. Only settings the pilot actually changed are stored, so defaults can evolve; play.xpilot.org reads and
  *  writes the same cookie (pilot name). */
-export type Prefs = { name?: string; neon?: boolean; scenery?: boolean; zoom?: number; turnspeed?: number; power?: number; hint?: boolean; bindings?: Record<string, number[]>; [k: string]: unknown };
+export type Prefs = {
+  name?: string; neon?: boolean; scenery?: boolean; zoom?: number; hint?: boolean;
+  turnspeed?: number; power?: number; turnresistance?: number;
+  turnspeedS?: number; powerS?: number; turnresistanceS?: number;
+  /** alternate ship-tuning bank is the one in use */
+  tuneAlt?: boolean;
+  /** false hides the tuning bars (default: shown) */
+  tunehud?: boolean;
+  /** pilot key overrides (`code` → key-bit list) */
+  bindings?: Record<string, number[]>;
+  [k: string]: unknown;
+};
 /** Pilot key overrides (`code` → key-bit list). An empty list clears that code. Junk entries are dropped. */
 export function prefBindings(raw: unknown): Record<string, number[]> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};

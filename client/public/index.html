@@ -19,6 +19,7 @@
   <span class="sp"></span>
   <button id="neon" class="tog" aria-pressed="false" title="Neon: glow and light (Tron-style)">Neon</button>
   <button id="scenery" class="tog" aria-pressed="false" title="Scenery: stars, nebula and wall texture">Scenery</button>
+  <button id="tunetog" class="tog" aria-pressed="true" title="Ship tuning bars: power, turn speed, turn resistance">Tune</button>
   <span class="zoom" title="Zoom: mouse wheel / pinch, 0 in · 9 out · 8 or double-click resets"><button id="zout" aria-label="Zoom out">−</button><button id="zval" aria-label="Reset zoom">100%</button><button id="zin" aria-label="Zoom in">+</button></span>
   <button id="help" title="Controls (?)" aria-label="Controls" aria-expanded="false">?</button>
   <button id="fs" title="Full screen (F11)">⛶</button>
@@ -27,6 +28,11 @@
 <!-- while playing the bar slides away: hovering the top edge or the ⋯ tab brings it back -->
 <div id="barzone" aria-hidden="true"></div>
 <button id="bartab" title="Show the top bar" aria-label="Show the top bar">⋯</button>
+<!-- ship tuning: between the player box (left) and the radar (right) while playing -->
+<div id="tune" role="group" aria-label="Ship tuning">
+  <button id="tunealt" type="button" aria-pressed="false" title="Bank 1 — Esc swaps to the other settings">1</button>
+  <div id="tunerows"></div>
+</div>
 <section id="join" class="modal" data-mode="connecting">
   <div class="card mini">
     <ol id="status" class="clog" role="log" aria-live="polite"><li class="cur">Connecting…</li></ol>
