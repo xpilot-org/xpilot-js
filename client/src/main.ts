@@ -50,6 +50,7 @@ function pickFrames(now: number): [Frame | null, Frame | null, number] {
 const hud: Hud = { fps: 0, serverFps: 0, ping: 0, kbps: 0, server: "", thrusting: false, messages: [], talk: null, hint: null }; (window as any).__xpHud = hud;   // tests
 let joinedAt = 0, hintShown = false;
 const held = new Set<string>();
+const heldBits = new Map<string, number[]>();
 const stats = { rafFrames: 0, errors: 0, serverFrames: 0 };
 const dbg = (window as any).__xp = { phase: "idle", fps: 0, serverFps: 0, ping: 0, frames: 0, self: null as any, map: "", players: 0, status: "", errors: 0, kbps: 0, drawMs: 0, selfId: -1, selfName: "", nick: "", selfFlagged: false, transport: "", transportUrl: "" };
 window.addEventListener("error", () => { dbg.errors = ++stats.errors; });
@@ -169,7 +170,7 @@ function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
-  R.reset(); held.clear(); hud.talk = null; joinedAt = 0;
+  R.reset(); held.clear(); heldBits.clear(); hud.talk = null; joinedAt = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
 function overlay(mode: "connecting" | "error" | null, msg = "") {
@@ -251,7 +252,7 @@ addEventListener("keydown", e => {
     else if (e.key.length === 1 && hud.talk.length < 79) hud.talk += e.key;
     return;
   }
-  if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); hud.talk = ""; return; }
+  if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); heldBits.clear(); hud.talk = ""; return; }
   const adj = tuneKey(e);
   if (adj) { e.preventDefault(); tune(adj[0], adj[1]); return; }
   if (!e.ctrlKey && !e.metaKey && (e.code === "Digit9" || e.code === "Digit0" || e.code === "Digit8")) {
@@ -259,24 +260,25 @@ addEventListener("keydown", e => {
   const map = liveBindings();
   const b = map[e.code]; if (!b || e.metaKey) return;
   e.preventDefault(); if (e.repeat) return;
-  held.add(e.code); for (const k of b) client.setKey(k, true);
+  held.add(e.code); heldBits.set(e.code, b.slice()); for (const k of b) client.setKey(k, true);
 });
-/** Release a held key code (and the key bits no other held key still asks for). */
+/** Release the bits this code asserted when it went down (and any bit no other held key still asks for). */
 function release(code: string) {
   if (!held.delete(code) || !client) return;
-  const map = liveBindings();
-  for (const k of map[code] || []) if (![...held].some(h => map[h]?.includes(k))) client.setKey(k, false);
+  const bits = heldBits.get(code) || [];
+  heldBits.delete(code);
+  for (const k of bits) if (![...heldBits.values()].some(h => h.includes(k))) client.setKey(k, false);
 }
 const SHIFTS = ["ShiftLeft", "ShiftRight"];
 addEventListener("keyup", e => {
   // Shift: release BOTH sides whatever e.code says (one side's keyup can be lost or reported as the other, e.g. after
   // focus left the window mid-press), so a Shift tap always stops thrusting.
   if (e.key === "Shift" || SHIFTS.includes(e.code)) { e.preventDefault(); SHIFTS.forEach(release); return; }
-  const b = liveBindings()[e.code]; if (!b || !client) return;
+  if (!client || (!held.has(e.code) && !liveBindings()[e.code])) return;
   e.preventDefault(); release(e.code);
 }, true);
 /** Focus/visibility loss: no keyup will come for keys held now, so drop every key bit and tell the server at once. */
-function releaseAll() { held.clear(); client?.clearKeys(true); }
+function releaseAll() { held.clear(); heldBits.clear(); client?.clearKeys(true); }
 addEventListener("blur", releaseAll);
 document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
 addEventListener("pagehide", releaseAll);

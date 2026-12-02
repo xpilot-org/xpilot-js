@@ -65,12 +65,16 @@ export function codeLabel(code: string): string {
   return code;
 }
 const sig = (keys: number[]) => keys.slice().sort((a, b) => a - b).join(",");
-/** Copy `base`, then apply pilot overrides. An empty list removes that code. */
+/** Keydown takes these before the binding map (fullscreen, talk, zoom), so a pref cannot retarget them.
+ *  Tune keys stay: the plain press tunes the ship and Ctrl reaches the binding, which the legend shows as a chord. */
+const CLAIMED = new Set(["F11", "KeyM", "Digit0", "Digit8", "Digit9"]);
+/** Copy `base`, then apply pilot overrides. An empty list removes that code. Claimed codes are left as the client handles them. */
 export function applyBindings(base: BindingMap, overrides?: BindingMap | null): BindingMap {
   const out: BindingMap = {};
-  for (const [code, keys] of Object.entries(base)) out[code] = keys.slice();
+  for (const [code, keys] of Object.entries(base)) if (!CLAIMED.has(code)) out[code] = keys.slice();
   if (!overrides) return out;
   for (const [code, keys] of Object.entries(overrides)) {
+    if (CLAIMED.has(code)) continue;
     if (!keys.length) delete out[code];
     else out[code] = keys.slice();
   }
@@ -108,7 +112,9 @@ const SPECS: Spec[] = [
   { section: "Flight & Combat", phrase: "heat seeker", sets: [[K.FIRE_HEAT]] },
   { section: "Flight & Combat", phrase: "laser", sets: [[K.FIRE_LASER]] },
   { section: "Flight & Combat", phrase: "cloak", sets: [[K.CLOAK]] },
-  { section: "Flight & Combat", phrase: "lock next / prev / closest", sets: [[K.LOCK_NEXT], [K.LOCK_PREV], [K.LOCK_NEXT_CLOSE]] },
+  { section: "Flight & Combat", phrase: "lock next", sets: [[K.LOCK_NEXT]] },
+  { section: "Flight & Combat", phrase: "lock previous", sets: [[K.LOCK_PREV]] },
+  { section: "Flight & Combat", phrase: "lock closest", sets: [[K.LOCK_NEXT_CLOSE]] },
   { section: "View & Game", keys: "0 / 9 / 8", phrase: "zoom in / out / reset" },
   { section: "View & Game", keys: "Wheel / pinch", phrase: "zoom" },
   { section: "View & Game", keys: "F11 / ⛶", phrase: "full screen" },
