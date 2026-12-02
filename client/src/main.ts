@@ -10,7 +10,7 @@ import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, MODE } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { hitTune, initialTune, reconcileTune, reduceTune, specFor, tunePref, tuneText, type ShipTuneEcho, type TuneField, type TuneId, type TuneState } from "./tune";
+import { hitTune, initialTune, reconcileTune, reduceTune, specFor, tuneForNewSession, tunePref, tuneText, type ShipTuneEcho, type TuneField, type TuneId, type TuneState } from "./tune";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const qs = new URLSearchParams(location.search);
@@ -215,6 +215,7 @@ function leave() {
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
   R.reset(); held.clear(); heldBits.clear(); hud.talk = null; joinedAt = 0; ackedEcho = null; swapAt = 0; clearTimeout(swapTimer); swapTimer = 0;
+  Object.assign(tuning, tuneForNewSession(tuning));
 }
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
 function overlay(mode: "connecting" | "error" | null, msg = "") {

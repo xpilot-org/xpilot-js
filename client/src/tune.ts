@@ -198,6 +198,13 @@ export function reconcileTune(o: ReconcileOpts): ReconcileOut {
   return { state: { ...o.state, bank: guessed }, acked: echoOf(o.self), confirmed: true };
 }
 
+/** A new game starts on the main bank. The alt values stay, but the strip must not keep editing them: with no
+ *  acked echo yet, reconcileTune will not follow the server onto the other bank. */
+export function tuneForNewSession(state: TuneState): TuneState {
+  if (state.bank === 0) return state;
+  return { ...state, bank: 0 };
+}
+
 const PAD_X = 8, PAD_Y = 5, BTN = 14, GAP = 4, LABEL_W = 36, VALUE_W = 30, SWAP_W = 38, MIN_BAR = 40, MAX_W = 360;
 
 /** The strip sits in the gap between the ship panel and the radar, the same height as the ship panel.

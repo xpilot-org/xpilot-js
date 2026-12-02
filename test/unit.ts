@@ -19,7 +19,7 @@ import { ballTethers } from "../client/src/render";
 import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keycaps, tuneKey, wantsHelpToggle } from "../client/src/input";
 import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
-import { TUNE_SPECS, bankFromSelf, hitTune, initialTune, layoutTune, reconcileTune, reduceTune, tunePref, type Rect } from "../client/src/tune";
+import { TUNE_SPECS, bankFromSelf, hitTune, initialTune, layoutTune, reconcileTune, reduceTune, tuneForNewSession, tunePref, type Rect } from "../client/src/tune";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -795,6 +795,15 @@ test("reconcileTune ignores a stale SELF and follows a real bank change", () => 
   // a post-swap frame still shows the old bank: undo the optimistic flip
   const undone = reconcileTune({ state: optimistic, self: main, acked: main, revertSwap: true });
   assert.equal(undone.state.bank, 0); assert.equal(undone.confirmed, true);
+  // a new session starts on main. With the ack cleared, the strip would otherwise stay on alt and keep editing it.
+  const onAlt = { ...base, bank: 1 as const, powerS: 40 };
+  const again = tuneForNewSession(onAlt);
+  assert.equal(again.bank, 0); assert.equal(again.powerS, 40); assert.equal(again.power, base.power);
+  assert.equal(tuneForNewSession(base), base);
+  const rejoined = reconcileTune({ state: again, self: main, acked: null, revertSwap: false });
+  assert.equal(rejoined.state.bank, 0); assert.equal(rejoined.confirmed, true);
+  const stuck = reconcileTune({ state: onAlt, self: main, acked: null, revertSwap: false });
+  assert.equal(stuck.state.bank, 1); assert.equal(stuck.confirmed, false);
 });
 
 test("ship tuning strip sits between the player panel and the radar", () => {
