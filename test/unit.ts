@@ -19,7 +19,7 @@ import { ballTethers } from "../client/src/render";
 import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keepsNativeKey, keycaps, tuneKey, wantsHelpToggle } from "../client/src/input";
 import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
-import { TUNE_SPECS, bankFromSelf, hitTune, initialTune, judgeSwap, layoutTune, reconcileTune, reduceTune, settleSwap, swapBasisFrom, tuneForNewSession, tunePref, tuneSlot, type Rect } from "../client/src/tune";
+import { TUNE_SPECS, bankFromSelf, hitTune, initialTune, judgeSwap, layoutTune, reconcileTune, reduceTune, settleSwap, swapBasisFrom, tuneForNewSession, tunePref, tuneSlot, tuneWirePatch, type Rect } from "../client/src/tune";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -838,6 +838,13 @@ test("reconcileTune ignores a stale SELF and follows a real bank change", () => 
   assert.equal(tuneSlot("power", 0), "power"); assert.equal(tuneSlot("powerS", 0), "powerS");
   assert.equal(tuneSlot("powerS", 1), "power"); assert.equal(tuneSlot("power", 1), "powerS");
   assert.equal(tuneSlot("turnresistance", 1), "turnresistanceS"); assert.equal(tuneSlot("turnresistanceS", 1), "turnresistance");
+  // a confirmed alt bank must be resent with the alt preset in the live slot, not the last pre-swap payload
+  const altBank = { ...base, bank: 1 as const, powerS: 40 };
+  const wire = tuneWirePatch(altBank);
+  assert.equal(wire.power, 40); assert.equal(wire.powerS, base.power);
+  assert.equal(wire.turnspeed, altBank.turnspeedS); assert.equal(wire.turnspeedS, altBank.turnspeed);
+  assert.equal(wire.turnresistance, altBank.turnresistanceS); assert.equal(wire.turnresistanceS, altBank.turnresistance);
+  assert.equal(tuneWirePatch(base).power, base.power); assert.equal(tuneWirePatch(base).powerS, base.powerS);
 });
 
 test("ship tuning strip sits between the player panel and the radar", () => {

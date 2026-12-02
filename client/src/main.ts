@@ -10,7 +10,7 @@ import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, MODE } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { hitTune, initialTune, judgeSwap, reconcileTune, reduceTune, settleSwap, specFor, swapBasisFrom, tuneForNewSession, tunePref, tuneSlot, tuneText, type ShipTuneEcho, type SwapBasis, type TuneField, type TuneId, type TuneState } from "./tune";
+import { hitTune, initialTune, judgeSwap, reconcileTune, reduceTune, settleSwap, specFor, swapBasisFrom, tuneForNewSession, tunePref, tuneSlot, tuneText, tuneWirePatch, type ShipTuneEcho, type SwapBasis, type TuneField, type TuneId, type TuneState } from "./tune";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const qs = new URLSearchParams(location.search);
@@ -115,13 +115,12 @@ function sendTune(field: TuneField, persist: boolean) {
   flushTune();
 }
 function replayTune() {
-  // The socket drops datagrams while it is down, and flushTune has already forgotten them. Repeat the slot values
-  // last handed to the client. Leave a swap's queued presets alone: mapping those through the visible bank can put
-  // each one in the wrong slot.
-  if (!client || client.phase !== "playing") return;
-  flushTune();
-  const t = client.tuning;
-  client.setTuning({ power: t.power, powerS: t.powerS, turnspeed: t.turnspeed, turnspeedS: t.turnspeedS, turnresistance: t.turnresistance, turnresistanceS: t.turnresistanceS });
+  // client.tuning keeps the last payload written to each slot. A swap exchanges those slots on the server and does
+  // not update that copy, so sending it again would put the old bank back. Send the presets for the confirmed bank.
+  // An open swap has no confirmed map yet; its queued edits stay queued.
+  if (!client || client.phase !== "playing" || swapAt) return;
+  tuneQueued.clear();
+  client.setTuning(tuneWirePatch(tuning));
 }
 function noteTune(announce?: string) {
   if (announce) hud.messages.push({ text: announce, t: performance.now() });

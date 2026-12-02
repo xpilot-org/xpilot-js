@@ -186,6 +186,17 @@ export function tuneSlot(field: TuneField, bank: 0 | 1): TuneField {
   return (field === spec.alt) === (bank === 1) ? spec.id : spec.alt;
 }
 
+/** Packets that put these presets in the slots the current bank uses. A swap exchanges the server's slots without
+ *  changing which packet writes which slot, so the live packet has to carry the preset the ship is flying. */
+export function tuneWirePatch(state: TuneState): Record<TuneField, number> {
+  const patch = {} as Record<TuneField, number>;
+  for (const spec of TUNE_SPECS) {
+    patch[tuneSlot(spec.id, state.bank)] = state[spec.id];
+    patch[tuneSlot(spec.alt, state.bank)] = state[spec.alt];
+  }
+  return patch;
+}
+
 export function presetEcho(state: TuneState, bank: 0 | 1): ShipTuneEcho {
   return {
     power: state[fieldOf(TUNE_SPECS[0], bank)],
