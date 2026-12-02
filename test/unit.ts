@@ -830,7 +830,7 @@ test("reconcileTune ignores a stale SELF and follows a real bank change", () => 
   assert.deepEqual(settleSwap("ok", false), { revert: false, settle: true });
   assert.deepEqual(settleSwap("same", false), { revert: false, settle: true });
   assert.deepEqual(settleSwap("wait", false), { revert: false, settle: false });
-  assert.deepEqual(settleSwap("wait", true), { revert: false, settle: true });
+  assert.deepEqual(settleSwap("wait", true), { revert: true, settle: true });
   assert.equal(tuneSlot("power", 0), "power"); assert.equal(tuneSlot("powerS", 0), "powerS");
   assert.equal(tuneSlot("powerS", 1), "power"); assert.equal(tuneSlot("power", 1), "powerS");
   assert.equal(tuneSlot("turnresistance", 1), "turnresistanceS"); assert.equal(tuneSlot("turnresistanceS", 1), "turnresistance");

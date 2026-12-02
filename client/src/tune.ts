@@ -208,12 +208,13 @@ export function judgeSwap(basis: SwapBasis, self: ShipTuneEcho): SwapJudgment {
   if (live) return "revert";
   return "wait";
 }
-/** A spare-bank echo settles at once. `due` means this SELF arrived after the deadline, not that the clock has passed
- *  while the same pre-swap frame is still the latest one. Until then an old-bank echo keeps the watch open. */
+/** A spare-bank echo settles at once. So does an echo that matches both presets: they were equal, so either bank shows
+ *  the numbers the ship is using. `due` means this SELF arrived after the deadline. An older echo keeps the watch
+ *  open. Once a frame is due, an old-bank echo or an echo that matches neither preset sends the strip back. */
 export function settleSwap(j: SwapJudgment, due: boolean): { revert: boolean; settle: boolean } {
   if (j === "ok" || j === "same") return { revert: false, settle: true };
   if (!due) return { revert: false, settle: false };
-  return { revert: j === "revert", settle: true };
+  return { revert: true, settle: true };
 }
 
 export interface ReconcileOpts {
