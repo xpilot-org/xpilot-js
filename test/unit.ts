@@ -739,11 +739,18 @@ test("? toggles the Controls overlay and is ignored while typing or chatting", (
   assert.equal(blocksHelpShortcut(null, true), true);
   assert.equal(blocksHelpShortcut({ tagName: "canvas" }, false), false);
   assert.equal(wantsHelpToggle({ key: "?" }, false), true);
+  assert.equal(wantsHelpToggle({ key: "?", code: "Slash", shiftKey: true }, false), true);
   assert.equal(wantsHelpToggle({ key: "?" }, true), false);
   assert.equal(wantsHelpToggle({ key: "?", repeat: true }, false), false);
   assert.equal(wantsHelpToggle({ key: "?", ctrlKey: true }, false), false);
   assert.equal(wantsHelpToggle({ key: "/" }, false), false);
+  assert.equal(wantsHelpToggle({ key: "?", code: "Minus", shiftKey: true }, false), false);
+  assert.deepEqual(tuneKey({ key: "?", code: "Minus", shiftKey: true }), [0, -5]);
   assert.equal(helpGesture({ key: "?" }, false), "toggle");
+  assert.equal(helpGesture({ key: "?", code: "Slash", shiftKey: true }, false), "toggle");
+  assert.equal(helpGesture({ key: "?", code: "Slash", shiftKey: true, repeat: true }, false), "ignore");
+  assert.equal(helpGesture({ key: "?", code: "Minus", shiftKey: true }, false), null);
+  assert.equal(helpGesture({ key: "?", code: "Minus", shiftKey: true, repeat: true }, false), null);
   assert.equal(helpGesture({ key: "?" }, true), null);
   assert.equal(helpGesture({ key: "Escape" }, false), "dismiss");
   assert.equal(helpGesture({ key: "Escape" }, true), null);

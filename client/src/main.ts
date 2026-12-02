@@ -239,6 +239,7 @@ addEventListener("keydown", e => {
   const domTyping = blocksHelpShortcut(e.target as HTMLElement) || blocksHelpShortcut(document.activeElement as HTMLElement);
   const gesture = helpGesture(e, domTyping || hud.talk !== null);
   if (gesture === "toggle") { e.preventDefault(); toggleHelp(); return; }
+  if (gesture === "ignore") { e.preventDefault(); return; }
   if (gesture === "dismiss" && closeOverlays()) { e.preventDefault(); e.stopPropagation(); return; }
   if (domTyping) return;   // a text field owns the key — never the help shortcut, and never the ship
   if (!client || client.phase !== "playing" || !$("join").classList.contains("hidden")) return;

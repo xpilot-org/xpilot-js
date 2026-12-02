@@ -188,7 +188,7 @@ export function helpHTML(bindings: BindingMap = BINDINGS): string {
     `<li><span class="kc">${keycaps(k)}</span><span class="kd">${esc(v)}</span></li>`).join("")}</ul></section>`).join("");
 }
 
-export type HelpKey = { key?: string; repeat?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean };
+export type HelpKey = { key?: string; code?: string; shiftKey?: boolean; repeat?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean };
 type TypingEl = { tagName?: string; type?: string; isContentEditable?: boolean; getAttribute?: (name: string) => string | null } | null | undefined;
 const TEXTLESS = new Set(["button", "checkbox", "radio", "submit", "reset", "file", "range", "color", "image"]);
 /** True when keyboard focus is a text field, so `?` must type instead of toggling help. */
@@ -205,14 +205,20 @@ export function isTypingTarget(el: TypingEl): boolean {
 export function blocksHelpShortcut(el: TypingEl, chatting = false): boolean {
   return chatting || isTypingTarget(el);
 }
-/** `?` toggles the overlay. Ignored while typing, and for repeats and modifier chords. */
-export function wantsHelpToggle(e: HelpKey, blocked: boolean): boolean {
-  if (blocked || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return false;
-  return e.key === "?";
+/** `?` that is not a ship-tuning chord. Nordic/German Shift+Minus types "?" and must stay power-down. */
+function isHelpKey(e: HelpKey): boolean {
+  if (e.key !== "?" || e.ctrlKey || e.metaKey || e.altKey) return false;
+  if (!e.code) return true;
+  return tuneKey({ key: e.key, code: e.code, shiftKey: !!e.shiftKey, ctrlKey: !!e.ctrlKey, metaKey: !!e.metaKey, altKey: !!e.altKey }) === null;
 }
-/** Keydown result for the Controls overlay. `null` leaves the event to the game or the text field. */
-export function helpGesture(e: HelpKey, blocked: boolean): "toggle" | "dismiss" | null {
-  if (wantsHelpToggle(e, blocked)) return "toggle";
+/** `?` toggles the overlay. Ignored while typing, on key-repeat, and when the chord tunes the ship. */
+export function wantsHelpToggle(e: HelpKey, blocked: boolean): boolean {
+  if (blocked || e.repeat) return false;
+  return isHelpKey(e);
+}
+/** Keydown result for the Controls overlay. `ignore` swallows a repeat of the help key so it cannot fall through to tuning or fire. `null` leaves the event to the game or the text field. */
+export function helpGesture(e: HelpKey, blocked: boolean): "toggle" | "dismiss" | "ignore" | null {
+  if (!blocked && isHelpKey(e)) return e.repeat ? "ignore" : "toggle";
   if (!blocked && e.key === "Escape") return "dismiss";
   return null;
 }
