@@ -251,6 +251,78 @@ test("item icons: proposed vectors match the 0.5.11 set; the rest stay classic b
 });
 
 
+test("feed text: fresh lines take a name-style outline; faded lines do not keep a halo", async () => {
+  const {
+    messageFillAlpha, messageOutlineAlpha, messageOutlineWidth, paintFeedText,
+    OUTLINE_ALPHA, FEED_OUTLINE_HOLD, FEED_OUTLINE_GONE, FEED_OUTLINE_WIDTH, MESSAGE_LIFE_MS,
+  } = await import("../client/src/render");
+  assert.equal(MESSAGE_LIFE_MS, 30_000);
+  assert.equal(messageFillAlpha(0), 1);
+  assert.equal(messageFillAlpha(0.5), 0.75);
+  assert.equal(messageFillAlpha(1), 0.15);
+  assert.equal(messageFillAlpha(1, 0.2), 0.2);   // chat lines hold a slightly higher floor
+  assert.equal(messageFillAlpha(-1), 1);
+  assert.equal(messageOutlineAlpha(1), OUTLINE_ALPHA);
+  assert.equal(messageOutlineAlpha(FEED_OUTLINE_HOLD), OUTLINE_ALPHA);
+  assert.equal(messageOutlineAlpha(FEED_OUTLINE_GONE), 0);
+  assert.equal(messageOutlineAlpha(0.15), 0);
+  assert.equal(messageOutlineAlpha(0.5), 0);
+  const mid = (FEED_OUTLINE_HOLD + FEED_OUTLINE_GONE) / 2;
+  assert.ok(messageOutlineAlpha(mid) < OUTLINE_ALPHA * 0.5, "outline collapses ahead of the fill, not in step with it");
+  let prev = OUTLINE_ALPHA;
+  for (let i = 0; i <= 100; i++) {
+    const fill = 1 - i / 100, o = messageOutlineAlpha(fill);
+    assert.ok(o <= prev + 1e-9 && o <= OUTLINE_ALPHA, `outline rises at fill ${fill}: ${o} > ${prev}`);
+    prev = o;
+  }
+  assert.equal(messageOutlineWidth(0), 0);
+  const full = messageOutlineWidth(OUTLINE_ALPHA);
+  assert.equal(full, FEED_OUTLINE_WIDTH);
+  assert.ok(full >= 2.4 && full <= 3.2, `feed stroke ${full}px stays in the ship-name range`);
+  assert.ok(messageOutlineWidth(OUTLINE_ALPHA * 0.4) < full, "a fading stroke is thinner than a fresh one");
+
+  const ops: { op: string; v?: unknown; a?: unknown[] }[] = [];
+  const g = {
+    save() { ops.push({ op: "save" }); },
+    restore() { ops.push({ op: "restore" }); },
+    strokeText(...a: unknown[]) { ops.push({ op: "strokeText", a }); },
+    fillText(...a: unknown[]) { ops.push({ op: "fillText", a }); },
+  } as unknown as CanvasRenderingContext2D;
+  const ctx = new Proxy(g, {
+    set(_t, k, v) { ops.push({ op: "set", v: [String(k), v] }); return true; },
+    get(t, k) { const f = (t as unknown as Record<string, unknown>)[String(k)]; return f ?? undefined; },
+  });
+  const sets = (from: number) => ops.slice(from).filter(o => o.op === "set").map(o => o.v as [string, unknown]);
+  const freshAt = ops.length;
+  paintFeedText(ctx, "Capone hit a modified mini bomb.", 16, 40, "214,236,255", 1);
+  const fresh = sets(freshAt);
+  assert.deepEqual(fresh.find(s => s[0] === "strokeStyle")?.[1], `rgba(4, 8, 16, ${OUTLINE_ALPHA})`);
+  assert.equal(fresh.find(s => s[0] === "lineJoin")?.[1], "round");
+  assert.equal(fresh.find(s => s[0] === "miterLimit")?.[1], 2);
+  assert.equal(fresh.find(s => s[0] === "lineWidth")?.[1], full);
+  assert.equal(fresh.find(s => s[0] === "shadowBlur")?.[1], 0);
+  assert.equal(fresh.find(s => s[0] === "globalAlpha")?.[1], 1);
+  assert.equal(fresh.find(s => s[0] === "fillStyle")?.[1], "rgba(214,236,255,1)");
+  const drawn = ops.slice(freshAt).filter(o => o.op === "strokeText" || o.op === "fillText").map(o => o.op);
+  assert.deepEqual(drawn, ["strokeText", "fillText"]);
+
+  const fadedAt = ops.length;
+  paintFeedText(ctx, "Capone succumbed to an explosion.", 16, 80, "214,236,255", messageFillAlpha(1));
+  assert.equal(ops.slice(fadedAt).some(o => o.op === "strokeText"), false, "a ghost line is fill only");
+  assert.equal(sets(fadedAt).find(s => s[0] === "fillStyle")?.[1], "rgba(214,236,255,0.15)");
+  assert.equal(sets(fadedAt).some(s => s[0] === "strokeStyle"), false);
+
+  const easingAt = ops.length;
+  paintFeedText(ctx, "Capone hit a modified mini bomb.", 16, 60, "150,200,255", mid);
+  const easing = sets(easingAt);
+  const stroke = easing.find(s => s[0] === "strokeStyle")?.[1];
+  if (messageOutlineAlpha(mid) === 0) assert.equal(stroke, undefined);
+  else {
+    assert.equal(stroke, `rgba(4, 8, 16, ${messageOutlineAlpha(mid)})`);
+    assert.ok((easing.find(s => s[0] === "lineWidth")?.[1] as number) < full);
+  }
+});
+
 test("chat name badges: deterministic per name, varied, and high contrast against the dark ink", async () => {
   const { nameColor, NAME_PALETTE } = await import("../client/src/render");
   assert.equal(nameColor("ZeroComet46"), nameColor("zerocomet46 "));
