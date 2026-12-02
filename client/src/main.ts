@@ -107,9 +107,12 @@ const bankOf = (t: ShipTuning) => ({
   power: t.power, powerS: t.powerS, turnspeed: t.turnspeed, turnspeedS: t.turnspeedS,
   turnresistance: t.turnresistance, turnresistanceS: t.turnresistanceS,
 });
-let tuneQuietUntil = 0;
+let tuneQuietUntil = 0, tuneEditedAt = 0;
 const quietTune = (ms = 1200) => { tuneQuietUntil = Math.max(tuneQuietUntil, performance.now() + ms); };
+/** A local edit. Frames already in hand (`recvAt` before this) must not be reconciled back over it. */
+const noteTuneEdit = () => { tuneEditedAt = performance.now(); quietTune(); };
 function saveTuningPrefs() {
+  if (previewing) return;
   for (const s of TUNE_SPECS) {
     setPref(s.id, tuning[s.id] === s.def ? undefined : tuning[s.id]);
     const sk = `${s.id}S` as "powerS" | "turnspeedS" | "turnresistanceS";
@@ -153,7 +156,7 @@ function applyChange(ch: TuneChange, id?: TuneId) {
   tuning = ch.tuning;
   if (client && changed) client.setTuning(ch.patch);
   for (const text of ch.messages) hud.messages.push({ text, t: performance.now() });
-  quietTune(); saveTuningPrefs(); paintTune(); peekTune();
+  noteTuneEdit(); saveTuningPrefs(); paintTune(); peekTune();
   if (changed) flashTune(id);
 }
 function turning() { return !!client && (client.keyDown(KEY.TURN_LEFT) || client.keyDown(KEY.TURN_RIGHT)); }
@@ -178,7 +181,7 @@ function localSwap() {
   const ch = swapTuning(tuning);
   tuning = ch.tuning;
   for (const text of ch.messages) hud.messages.push({ text, t: performance.now() });
-  quietTune(); saveTuningPrefs(); paintTune(); peekTune(); flashTune();
+  noteTuneEdit(); saveTuningPrefs(); paintTune(); peekTune(); flashTune();
 }
 function syncReported(self: Pick<Self, "power" | "turnspeed" | "turnresistance">) {
   if (performance.now() < tuneQuietUntil) return;
@@ -328,9 +331,9 @@ function overlay(mode: "connecting" | "error" | null, msg = "") {
   statusEl.scrollTop = statusEl.scrollHeight;
   $("retry").hidden = $("back").hidden = mode !== "error";
 }
-$("retry").onclick = () => join();
-$("back").onclick = () => { if (underLobby) location.href = LOBBY; else join(); };
-$("leave").onclick = () => { leave(); if (underLobby) location.href = LOBBY; else overlay("error", "You left the game."); };
+$("retry").onclick = () => { if (!previewing) join(); };
+$("back").onclick = () => { if (previewing) return; if (underLobby) location.href = LOBBY; else join(); };
+$("leave").onclick = () => { if (previewing) return; leave(); if (underLobby) location.href = LOBBY; else overlay("error", "You left the game."); };
 $("help").onclick = () => { $("helpbox").classList.toggle("hidden"); syncHint(); };
 $("helpbox").onclick = () => closeOverlays();
 $("keys").innerHTML = helpHTML();
@@ -488,7 +491,7 @@ function loop(now: number) {
   R.turnInput = playing && client ? (client.keyDown(KEY.TURN_LEFT) ? 1 : 0) - (client.keyDown(KEY.TURN_RIGHT) ? 1 : 0) : 0;
   R.inputLagMs = (client?.stats.keyRtt || 0) + clock.delay;
   Object.assign(dbg, { delay: clock.delay, jitter: clock.jitter, msPerLoop: clock.msPerLoop, alpha: clock.lastAlpha, resyncs: clock.resyncs });
-  if (!previewing && frame?.self && client?.phase === "playing") syncReported(frame.self);
+  if (!previewing && frame?.self && client?.phase === "playing" && frame.recvAt > tuneEditedAt) syncReported(frame.self);
   const t0 = performance.now();
   if (previewing && preview) R.draw(preview.client, preview.frame, null, now, hud, 1, 70);
   else R.draw(client, client ? fB : null, fA, now, hud, al, clock.msPerLoop);
