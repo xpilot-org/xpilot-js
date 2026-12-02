@@ -1,5 +1,5 @@
 // XPilot native web client: UI shell, input, main loop.
-import { ClassicClient, Frame } from "./net/classic";
+import { ClassicClient, Frame, type Self } from "./net/classic";
 import { GatewayTransport } from "./net/ws";
 import { authority, connectTransport, lookupListing, type DatagramTransport, type TransportKind } from "./net/transport";
 import { parseJoinTarget, type JoinTarget } from "./net/target";
@@ -7,12 +7,17 @@ import type { InfinityWebSocketTransport } from "./net/infinity";
 import { Renderer, Hud } from "./render";
 import { BINDINGS, STARTER, helpHTML, keycaps, tuneKey } from "./input";
 import { getPref, setPref, callsign } from "./prefs";
-import { KEY } from "./net/proto";
-import { clamp } from "./util";
+import { KEY, SETUP } from "./net/proto";
+import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
+import {
+  TUNE_SPECS, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
+  setActive, stepTuning, swapTuning, tuneFraction, tuneFromFraction, type ShipTuning, type TuneChange, type TuneId,
+} from "./tuning";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const qs = new URLSearchParams(location.search);
+const previewing = qs.get("hudpreview") === "1";   // paints the HUD without joining, for layout checks
 const canvas = $<HTMLCanvasElement>("c");
 const R = new Renderer(canvas);
 { const w = qs.get("walls"); if (w === "outline" || w === "filled" || w === "grid") R.wallStyle = w; }   // default: classic boxed grid
@@ -80,18 +85,149 @@ if (qs.has("name") || qs.has("nick")) {
 const toLobby = () => { if (underLobby) location.replace(LOBBY); };
 const statusEl = $("status");
 
-// ship handling: ?turnspeed=&power= or last used (=/− turn speed, Shift = / Shift − power; numpad +/− and */÷ too)
-
+// ship handling: ?turnspeed=&power=&turnresistance= or last used. =/− steps turn speed, Shift = / Shift − steps power
+// (numpad +/− and */÷ too). The bars between the player box and the radar show the same values and step them too.
 // default turn speed 40 with turnresistance 0.22 (classic 0.12 lets the spin coast after A/S is released, which is what
-// overshot at 52; 30 felt slow). Only values the pilot chose with +/− are saved (older builds' xp.tuning is ignored).
-const DEF_TURN = 40, DEF_POWER = 45;
-const tuning = { turnspeed: +(qs.get("turnspeed") || Number(getPref("turnspeed")) || DEF_TURN), power: +(qs.get("power") || Number(getPref("power")) || DEF_POWER) };
-function tune(dt: number, dp: number) {
-  tuning.turnspeed = clamp(tuning.turnspeed + dt, 4, 64); tuning.power = clamp(tuning.power + dp, 5, 55);
-  if (dt) setPref("turnspeed", tuning.turnspeed === DEF_TURN ? undefined : tuning.turnspeed); else setPref("power", tuning.power === DEF_POWER ? undefined : tuning.power);
-  client?.setTuning(dt ? { turnspeed: tuning.turnspeed } : { power: tuning.power });
-  hud.messages.push({ text: dt ? `Turn speed ${tuning.turnspeed}` : `Power ${tuning.power}`, t: performance.now() });
+// overshot at 52; 30 felt slow). Only values the pilot moved off the default are saved.
+const readNum = (key: string, d: number) => {
+  const q = qs.get(key);
+  if (q != null && q !== "" && Number.isFinite(+q)) return +q;
+  const p = getPref(key);
+  return typeof p === "number" && Number.isFinite(p) ? p : d;
+};
+const tuneOver: Partial<ShipTuning> = { alt: getPref("tuneAlt") === true };
+for (const s of TUNE_SPECS) {
+  tuneOver[s.id] = readNum(s.id, s.def);
+  const sk = `${s.id}S` as "powerS" | "turnspeedS" | "turnresistanceS";
+  const alt = getPref(sk);
+  if (typeof alt === "number" && Number.isFinite(alt)) tuneOver[sk] = alt;
 }
+let tuning = defaultTuning(tuneOver);
+const bankOf = (t: ShipTuning) => ({
+  power: t.power, powerS: t.powerS, turnspeed: t.turnspeed, turnspeedS: t.turnspeedS,
+  turnresistance: t.turnresistance, turnresistanceS: t.turnresistanceS,
+});
+let tuneQuietUntil = 0;
+const quietTune = (ms = 1200) => { tuneQuietUntil = Math.max(tuneQuietUntil, performance.now() + ms); };
+function saveTuningPrefs() {
+  for (const s of TUNE_SPECS) {
+    setPref(s.id, tuning[s.id] === s.def ? undefined : tuning[s.id]);
+    const sk = `${s.id}S` as "powerS" | "turnspeedS" | "turnresistanceS";
+    setPref(sk, tuning[sk] === s.altDef ? undefined : tuning[sk]);
+  }
+  setPref("tuneAlt", tuning.alt ? true : undefined);
+}
+function paintTune() {
+  for (const s of TUNE_SPECS) {
+    const v = activeValue(tuning, s.id), row = document.querySelector(`#tune [data-id="${s.id}"]`);
+    if (!row) continue;
+    const val = row.querySelector(".tval"); if (val) val.textContent = formatTune(s.id, v);
+    const fill = row.querySelector(".tfill") as HTMLElement | null; if (fill) fill.style.width = (tuneFraction(s.id, v) * 100) + "%";
+    const bar = row.querySelector(".tbar");
+    if (bar) { bar.setAttribute("aria-valuenow", String(v)); bar.setAttribute("aria-valuetext", `${s.name} ${formatTune(s.id, v)}`); }
+  }
+  const alt = $("tunealt");
+  alt.textContent = tuning.alt ? "2" : "1";
+  alt.classList.toggle("on", tuning.alt); alt.setAttribute("aria-pressed", String(tuning.alt));
+  alt.title = tuning.alt ? "Bank 2 in use — Esc swaps back" : "Bank 1 — Esc swaps to the other settings";
+}
+const hotTimers = new Map<string, number>();
+function flashTune(id?: TuneId) {
+  const ids = id ? [id] : TUNE_SPECS.map(s => s.id);
+  for (const k of ids) {
+    const row = document.querySelector(`#tune [data-id="${k}"]`); if (!row) continue;
+    row.classList.add("hot"); clearTimeout(hotTimers.get(k));
+    hotTimers.set(k, window.setTimeout(() => row.classList.remove("hot"), 700));
+  }
+}
+let peekTimer = 0;
+function peekTune() {
+  const el = $("tune"); if (el.classList.contains("on")) return;
+  el.classList.add("peek"); clearTimeout(peekTimer);
+  peekTimer = window.setTimeout(() => el.classList.remove("peek"), 4000);
+}
+/** Apply a tuning change. `messages` is always empty — the bars are the feedback, so nothing is written to the log. */
+function applyChange(ch: TuneChange, id?: TuneId) {
+  if (ch.tuning === tuning && !Object.keys(ch.patch).length) return;
+  const changed = Object.keys(ch.patch).length > 0;
+  tuning = ch.tuning;
+  if (client && changed) client.setTuning(ch.patch);
+  for (const text of ch.messages) hud.messages.push({ text, t: performance.now() });
+  quietTune(); saveTuningPrefs(); paintTune(); peekTune();
+  if (changed) flashTune(id);
+}
+function turning() { return !!client && (client.keyDown(KEY.TURN_LEFT) || client.keyDown(KEY.TURN_RIGHT)); }
+/** Local half of Escape / the bank button. Skipped while turning: the server ignores SWAP_SETTINGS then too. */
+function localSwap() {
+  if (turning()) return;
+  client?.swapTuning();
+  const ch = swapTuning(tuning);
+  tuning = ch.tuning;
+  for (const text of ch.messages) hud.messages.push({ text, t: performance.now() });
+  quietTune(); saveTuningPrefs(); paintTune(); peekTune(); flashTune();
+}
+function syncReported(self: Pick<Self, "power" | "turnspeed" | "turnresistance">) {
+  if (performance.now() < tuneQuietUntil) return;
+  const ch = reconcileTuning(tuning, self);
+  if (ch.tuning === tuning) return;
+  if (ch.tuning.alt !== tuning.alt) client?.swapTuning();
+  client?.adoptTuning(bankOf(ch.tuning));
+  tuning = ch.tuning;
+  for (const text of ch.messages) hud.messages.push({ text, t: performance.now() });
+  saveTuningPrefs(); paintTune();
+}
+let tuneShown = getPref("tunehud") !== false;
+function setTuneShown(on: boolean, save: boolean) {
+  tuneShown = on; const el = $("tune"), b = $("tunetog") as HTMLButtonElement;
+  el.classList.toggle("on", on); if (on) el.classList.remove("peek");
+  b.setAttribute("aria-pressed", String(on)); b.classList.toggle("on", on);
+  if (save) setPref("tunehud", on ? undefined : false);
+  b.blur(); canvas.focus({ preventScroll: true });
+}
+function mountTune() {
+  const rows = $("tunerows"), keep = (e: Event) => { e.preventDefault(); canvas.focus({ preventScroll: true }); };
+  const retake = (el: HTMLElement) => el.addEventListener("focus", () => { el.blur(); canvas.focus({ preventScroll: true }); });
+  for (const s of TUNE_SPECS) {
+    const row = document.createElement("div"); row.className = "trow"; row.dataset.id = s.id;
+    const mk = (dir: number) => {
+      const b = document.createElement("button"); b.type = "button"; b.className = "tstep"; b.tabIndex = -1;
+      b.textContent = dir < 0 ? "<" : ">"; b.setAttribute("aria-label", `${dir < 0 ? "Decrease" : "Increase"} ${s.name}`);
+      let timer = 0, iv = 0; const stop = () => { clearTimeout(timer); clearInterval(iv); timer = iv = 0; };
+      const go = () => applyChange(stepTuning(tuning, s.id, dir), s.id);
+      b.addEventListener("pointerdown", e => {
+        if (e.button !== 0) return;
+        keep(e); b.setPointerCapture(e.pointerId); go(); stop();
+        timer = window.setTimeout(() => { iv = window.setInterval(go, 60); }, 260);
+      });
+      b.addEventListener("pointerup", stop); b.addEventListener("pointercancel", stop); retake(b);
+      return b;
+    };
+    const bar = document.createElement("div"); bar.className = "tbar"; bar.tabIndex = -1; bar.setAttribute("role", "slider");
+    bar.setAttribute("aria-label", s.name); bar.setAttribute("aria-valuemin", String(s.min)); bar.setAttribute("aria-valuemax", String(s.max));
+    const fill = document.createElement("div"); fill.className = "tfill"; bar.appendChild(fill);
+    const fromEvent = (e: PointerEvent) => {
+      const r = bar.getBoundingClientRect(), f = r.width > 0 ? (e.clientX - r.left) / r.width : 0;
+      applyChange(setActive(tuning, s.id, tuneFromFraction(s.id, f)), s.id);
+    };
+    bar.addEventListener("pointerdown", e => { if (e.button !== 0) return; keep(e); bar.setPointerCapture(e.pointerId); fromEvent(e); });
+    bar.addEventListener("pointermove", e => { if (bar.hasPointerCapture(e.pointerId)) fromEvent(e); });
+    retake(bar);
+    const lbl = document.createElement("span"); lbl.className = "tlbl"; lbl.textContent = s.label;
+    const val = document.createElement("span"); val.className = "tval";
+    row.append(mk(-1), lbl, bar, val, mk(1)); rows.appendChild(row);
+  }
+  const alt = $("tunealt") as HTMLButtonElement; alt.tabIndex = -1; retake(alt);
+  alt.addEventListener("pointerdown", e => {
+    if (e.button !== 0) return;
+    keep(e);
+    if (turning()) return;
+    if (client && client.phase === "playing") { client.setKey(KEY.SWAP_SETTINGS, true); client.setKey(KEY.SWAP_SETTINGS, false); }
+    localSwap();
+  });
+  setTuneShown(tuneShown, false); paintTune();
+}
+mountTune();
+$("tunetog").onclick = () => setTuneShown(!tuneShown, true);
 
 /** Sentence case for everything shown (server QUIT reasons arrive lower-case too); finished errors end with a full stop. */
 function sentence(s: string, stop = false) {
@@ -141,7 +277,7 @@ async function join() {
   t.onClose = r => { if (transport === t) ended(r); };
   const c = client = new ClassicClient((p, d) => t.send(p, d), { nick, contactPort: target.port, view: { w: view.viewW, h: view.viewH } });
   c.rebind = () => t.rebind();
-  c.setTuning(tuning);
+  c.setTuning(bankOf(tuning)); quietTune(1800);
   c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); canvas.focus({ preventScroll: true }); } };
   c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; };
   c.onFrame = f => { prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f); };
@@ -224,6 +360,17 @@ function closeOverlays(): boolean {
 addEventListener("keydown", e => {
   if (e.code === "F11") { e.preventDefault(); toggleFullscreen(); return; }
   if (e.key === "Escape" && hud.talk === null && closeOverlays()) { e.preventDefault(); e.stopPropagation(); return; }
+  // the HUD preview has no connection; the bars still follow the same keys
+  if (previewing && $("join").classList.contains("hidden") && hud.talk === null) {
+    const adj = tuneKey(e);
+    if (adj) {
+      e.preventDefault();
+      const id: TuneId | undefined = adj[1] ? "power" : adj[0] ? "turnspeed" : undefined;
+      applyChange(applyTuneDelta(tuning, adj[0], adj[1]), id);
+      return;
+    }
+    if (e.code === "Escape" && !e.repeat) { e.preventDefault(); localSwap(); return; }
+  }
   if (!client || client.phase !== "playing" || !$("join").classList.contains("hidden")) return;
   if (hud.talk !== null) {
     e.preventDefault();
@@ -236,12 +383,18 @@ addEventListener("keydown", e => {
   if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); hud.talk = ""; return; }
   if (e.code === "Slash" && e.shiftKey) { toggleKeys(); return; }
   const adj = tuneKey(e);
-  if (adj) { e.preventDefault(); tune(adj[0], adj[1]); return; }
+  if (adj) {
+    e.preventDefault();
+    const id: TuneId | undefined = adj[1] ? "power" : adj[0] ? "turnspeed" : undefined;
+    applyChange(applyTuneDelta(tuning, adj[0], adj[1]), id);
+    return;
+  }
   if (!e.ctrlKey && !e.metaKey && (e.code === "Digit9" || e.code === "Digit0" || e.code === "Digit8")) {
     e.preventDefault(); if (e.code === "Digit8") { R.setZoom(1); showZoom(); } else zoomBy(e.code === "Digit0" ? 1.2 : 1 / 1.2); return; }
   const b = BINDINGS[e.code]; if (!b || e.metaKey) return;
   e.preventDefault(); if (e.repeat) return;
   held.add(e.code); for (const k of b) client.setKey(k, true);
+  if (b.includes(KEY.SWAP_SETTINGS)) localSwap();
 });
 /** Release a held key code (and the key bits no other held key still asks for). */
 function release(code: string) {
@@ -311,16 +464,49 @@ function loop(now: number) {
   }
   hud.thrusting = !!client && client.keyDown(KEY.THRUST) && !!frame?.self && frame.self.fuelSum > 0;
   hud.hint = null;
-  const playing = client?.phase === "playing";
+  const playing = previewing || client?.phase === "playing";
   if (playing !== hintShown) { hintShown = playing; syncHint(); document.body.classList.toggle("playing", playing); if (!playing) $("bar").classList.remove("open"); }
   const [fB, fA, al] = pickFrames(now);
   // local turn prediction input: +1 left (counter-clockwise), −1 right; lag = key round trip + playout delay
   R.turnInput = playing && client ? (client.keyDown(KEY.TURN_LEFT) ? 1 : 0) - (client.keyDown(KEY.TURN_RIGHT) ? 1 : 0) : 0;
   R.inputLagMs = (client?.stats.keyRtt || 0) + clock.delay;
   Object.assign(dbg, { delay: clock.delay, jitter: clock.jitter, msPerLoop: clock.msPerLoop, alpha: clock.lastAlpha, resyncs: clock.resyncs });
-  const t0 = performance.now(); R.draw(client, client ? fB : null, fA, now, hud, al, clock.msPerLoop);
+  if (!previewing && frame?.self && client?.phase === "playing") syncReported(frame.self);
+  const t0 = performance.now();
+  if (previewing && preview) R.draw(preview.client, preview.frame, null, now, hud, 1, 70);
+  else R.draw(client, client ? fB : null, fA, now, hud, al, clock.msPerLoop);
   syncView(now);
   drawMs = drawMs * 0.95 + (performance.now() - t0) * 0.05; dbg.drawMs = drawMs;
 }
+// ?hudpreview=1 paints the live HUD (player box, tuning bars, radar) without joining a server.
+let preview: { client: ClassicClient; frame: Frame } | null = null;
+function startHudPreview() {
+  hintMode = "mini"; overlay(null); document.body.classList.add("playing"); syncHint(); setTuneShown(true, false);
+  const X = 60, Y = 40, raw = new Uint8Array(X * Y);
+  for (let x = 0; x < X; x++) for (let y = 0; y < Y; y++) if (x === 0 || y === 0 || x === X - 1 || y === Y - 1 || (x % 14 === 7 && y > 8 && y < 30)) raw[x * Y + y] = SETUP.FILLED;
+  const setup = { mapDataLen: 0, mode: 0, lives: 0, x: X, y: Y, width: X * 35, height: Y * 35, fps: 14, mapOrder: 0, name: "Arena", author: "" };
+  R.setMap(new GameMap(setup, raw));
+  const me = nick || "Pilot";
+  const players = new Map([
+    [1, { id: 1, team: 0, char: " ", name: me, real: "", host: "", shape: "", score: 12, life: 0, alliance: " ", robot: false }],
+    [2, { id: 2, team: 0, char: " ", name: "Nova", real: "", host: "", shape: "", score: 9, life: 0, alliance: " ", robot: false }],
+  ]);
+  const self: Self = {
+    x: setup.width / 2, y: setup.height / 2, vx: 8, vy: -4, heading: 20,
+    power: tuning.power, turnspeed: tuning.turnspeed, turnresistance: tuning.turnresistance,
+    lockId: -1, lockDist: 0, lockDir: 0, nextCheckPoint: 0, currentTank: 0, fuelSum: 860, fuelMax: 1000,
+    viewW: 1024, viewH: 768, debrisColors: 4, stat: 0, autopilot: 0,
+  };
+  const frame: Frame = {
+    loops: 1, recvAt: performance.now(), self,
+    ships: [{ x: self.x, y: self.y, id: 1, dir: 20, shield: false, cloak: false, eshield: false, phased: false, deflector: false }],
+    fastshots: [], debris: [], radar: [{ x: 0.62, y: 0.4, size: 2 }, { x: 0.3, y: 0.7, size: 3 | 0x80 }],
+    refuel: [], connector: [], lasers: [], missiles: [], balls: [], mines: [], items: [], ecm: [], trans: [], paused: [],
+    wreckage: [], appearing: [], asteroids: [], wormholes: [], damaged: 0, destruct: 0, shutdown: null,
+    thrustTime: null, shieldTime: null, phasingTime: null, roundDelay: null, timeLeft: -1, eyes: -1, modifiers: "",
+  };
+  preview = { client: { selfId: 1, nick: me, players, items: new Array(32).fill(0), setup, phase: "playing" } as unknown as ClassicClient, frame };
+  canvas.focus({ preventScroll: true });
+}
 requestAnimationFrame(loop);
-if (target) join(); else toLobby();
+if (previewing) startHudPreview(); else if (target) join(); else toLobby();

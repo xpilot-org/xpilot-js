@@ -34,6 +34,8 @@ export const HELP: HelpSection[] = [
   { title: "Ship Tuning", rows: [
     ["= / −", "turn speed faster / slower"],
     ["Shift = / Shift −", "power more / less"],
+    ["< >", "step the tuning bars"],
+    ["Esc", "swap the other bank"],
   ]},
   { title: "View & Game", rows: [
     ["0 / 9 / 8", "zoom in / out / reset"],

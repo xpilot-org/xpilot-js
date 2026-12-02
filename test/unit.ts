@@ -18,6 +18,9 @@ import { TileCache } from "../client/src/tiles";
 import { ballTethers } from "../client/src/render";
 import { BINDINGS, HELP, helpHTML, keycaps, tuneKey } from "../client/src/input";
 import { KEY } from "../client/src/net/proto";
+import {
+  applyTuneDelta, defaultTuning, quantizeTune, reconcileTuning, stepTuning, swapTuning, tuneFromFraction, TUNE_BY_ID,
+} from "../client/src/tuning";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -167,7 +170,7 @@ function playingSession() {
   let relOff = stream.length;
   /** more reliable-stream data (PKT_PLAYER, PKT_SCORE, …) */
   const reliable = (data: Uint8Array) => { const p = new Writer(); p.c(PKT.RELIABLE).h(data.length).l(relOff).l(loops).raw(data); relOff += data.length; s.c.input(40000, p.take()); };
-  return { c: s.c, frame, pickups, reliable };
+  return { c: s.c, frame, pickups, reliable, sent: s.sent };
 }
 
 test("robots get the 🤖 flag: 'R' (classic/NG) and TNG smart bots 'S', sticky while dead; spectators are not robots", () => {
@@ -683,10 +686,93 @@ test("tuneKey: laptop =/− turn, Shift =/− power; numpad */÷; Nordic +; Ctrl
   assert.ok(BINDINGS.Equal.includes(KEY.DETONATE_MINES));
 });
 
+test("ship tuning: clamp, step, drag, swap and server sync, with no message-log lines", () => {
+  const log: string[] = [];
+  const note = (lines: readonly string[]) => { log.push(...lines); };
+  const ev = (p: { key?: string; code: string; shiftKey?: boolean }) => ({ key: "", shiftKey: false, ...p });
+  assert.equal(tuneKey(ev({ key: "=", code: "Equal" }))![0], TUNE_BY_ID.turnspeed.step);
+  assert.equal(tuneKey(ev({ key: "+", code: "Equal", shiftKey: true }))![1], TUNE_BY_ID.power.step);
+
+  let ch = applyTuneDelta(defaultTuning(), TUNE_BY_ID.turnspeed.step, 0); note(ch.messages);
+  assert.equal(ch.tuning.turnspeed, 44); assert.deepEqual(ch.patch, { turnspeed: 44 });
+  ch = applyTuneDelta(ch.tuning, -100, 0); note(ch.messages);
+  assert.equal(ch.tuning.turnspeed, TUNE_BY_ID.turnspeed.min);
+  ch = applyTuneDelta(defaultTuning(), 0, -TUNE_BY_ID.power.step); note(ch.messages);
+  assert.equal(ch.tuning.power, 40); assert.deepEqual(ch.patch, { power: 40 });
+  ch = applyTuneDelta(ch.tuning, 0, 100); note(ch.messages);
+  assert.equal(ch.tuning.power, TUNE_BY_ID.power.max);
+  ch = stepTuning(defaultTuning(), "turnresistance", 1); note(ch.messages);
+  assert.equal(ch.tuning.turnresistance, 0.24); assert.deepEqual(ch.patch, { turnresistance: 0.24 });
+  for (let i = 0; i < 20; i++) { ch = stepTuning(ch.tuning, "turnresistance", -1); note(ch.messages); }
+  assert.equal(ch.tuning.turnresistance, 0);
+  ch = stepTuning(ch.tuning, "turnresistance", -1); note(ch.messages);
+  assert.equal(ch.tuning.turnresistance, 0); assert.deepEqual(ch.patch, {});
+  const held = defaultTuning();
+  ch = stepTuning(held, "power", 0); note(ch.messages);
+  assert.equal(ch.tuning, held); assert.deepEqual(ch.patch, {});
+
+  assert.equal(quantizeTune("power", NaN), 45);
+  assert.equal(quantizeTune("power", 4), 5); assert.equal(quantizeTune("power", 56), 55);
+  assert.equal(quantizeTune("turnspeed", 0), 4); assert.equal(quantizeTune("turnspeed", 80), 64);
+  assert.equal(quantizeTune("turnresistance", -1), 0); assert.equal(quantizeTune("turnresistance", 2), 1);
+  assert.equal(tuneFromFraction("power", 0), 5); assert.equal(tuneFromFraction("power", 1), 55);
+  assert.equal(tuneFromFraction("power", 0.5), 30);
+  assert.equal(tuneFromFraction("turnresistance", 0.22), 0.22);
+
+  const base = defaultTuning();
+  const swapped = swapTuning(base); note(swapped.messages);
+  assert.equal(swapped.tuning.alt, true); assert.equal(swapped.tuning.power, 35); assert.equal(swapped.tuning.powerS, 45);
+  assert.deepEqual(swapped.patch, {});
+  ch = stepTuning(swapped.tuning, "power", 1); note(ch.messages);
+  assert.equal(ch.tuning.power, 40); assert.equal(ch.tuning.powerS, 45); assert.deepEqual(ch.patch, { power: 40 });
+
+  const echo = reconcileTuning(base, { power: 45, turnspeed: 40, turnresistance: 56 / 255 }); note(echo.messages);
+  assert.equal(echo.tuning, base, "server u8 resistance rounding must not drift the bar");
+  const flipped = reconcileTuning(base, { power: 35, turnspeed: 35, turnresistance: 0.22 }); note(flipped.messages);
+  assert.equal(flipped.tuning.alt, true); assert.equal(flipped.tuning.power, 35); assert.equal(flipped.tuning.powerS, 45);
+  assert.deepEqual(flipped.patch, {}, "a server bank swap is not sent back");
+  const adopted = reconcileTuning(base, { power: 50, turnspeed: 40, turnresistance: 0.22 }); note(adopted.messages);
+  assert.equal(adopted.tuning.power, 50); assert.equal(adopted.tuning.alt, false); assert.deepEqual(adopted.patch, {});
+
+  assert.deepEqual(log, [], "tuning tweaks write no message-log lines");
+  for (const c of [ch, swapped, echo, flipped, adopted]) assert.deepEqual([...c.messages], []);
+});
+
+test("setTuning clamps, sends only the changed packets, and swapTuning sends nothing", () => {
+  const { c, sent } = playingSession();
+  const before = sent.length;
+  c.setTuning({ power: 999, turnspeed: 1, turnresistance: 2, turnresistanceS: -1 });
+  assert.equal(c.tuning.power, 55); assert.equal(c.tuning.turnspeed, 4);
+  assert.equal(c.tuning.turnresistance, 1); assert.equal(c.tuning.turnresistanceS, 0);
+  const fresh = sent.slice(before);
+  assert.equal(fresh.length, 1);
+  const bytes = fresh[0].data, pk: [number, number][] = [];
+  for (let i = 0; i < bytes.length;) {
+    const t = bytes[i++];
+    if (t !== PKT.POWER && t !== PKT.POWER_S && t !== PKT.TURNSPEED && t !== PKT.TURNSPEED_S && t !== PKT.TURNRESISTANCE && t !== PKT.TURNRESISTANCE_S) break;
+    pk.push([t, (bytes[i] << 8) | bytes[i + 1]]); i += 2;
+  }
+  const types = pk.map(p => p[0]).sort((a, b) => a - b);
+  assert.deepEqual(types, [PKT.POWER, PKT.TURNSPEED, PKT.TURNRESISTANCE, PKT.TURNRESISTANCE_S].sort((a, b) => a - b));
+  assert.equal(pk.find(p => p[0] === PKT.POWER)![1], 55 * 256);
+  assert.equal(pk.find(p => p[0] === PKT.TURNRESISTANCE)![1], 256);
+  assert.equal(pk.find(p => p[0] === PKT.TURNRESISTANCE_S)![1], 0);
+  const n = sent.length;
+  c.swapTuning();
+  assert.equal(sent.length, n, "swapping banks is the server's SWAP_SETTINGS, not a power packet");
+  assert.equal(c.tuning.power, 35); assert.equal(c.tuning.powerS, 55);
+  c.setTuning({ power: 20 });
+  const last = sent[sent.length - 1].data;
+  assert.equal(last[0], PKT.POWER); assert.equal((last[1] << 8) | last[2], 20 * 256);
+  assert.equal(last.length, 3, "the active bank goes out as PKT_POWER");
+});
+
 test("HELP lists both power directions and helpHTML is a sectioned two-column overlay", () => {
   const text = HELP.flatMap(s => s.rows.map(([k, v]) => `${k} ${v}`)).join("\n");
   assert.match(text, /power more \/ less/);
   assert.match(text, /turn speed faster \/ slower/);
+  assert.match(text, /step the tuning bars/);
+  assert.match(text, /swap the other bank/);
   assert.match(text, /detonate mines/);
   const html = helpHTML();
   for (const title of ["Flight &amp; Combat", "Specials &amp; Items", "Ship Tuning", "View &amp; Game"]) {

@@ -14,6 +14,7 @@ body.playing #bar:not(.open):not(:focus-within) { transform:translateY(-100%); o
   font:700 12px/10px var(--mono); cursor:pointer; opacity:.55; transition:opacity .2s, color .2s; }
 #bartab:hover, #bartab:focus-visible { opacity:1; color:var(--cyan); outline:none; }
 body.playing #barzone, body.playing #bartab { display:block; }
+body.playing:has(#tune.on) #bartab, body.playing:has(#tune.peek) #bartab { opacity:0; pointer-events:none; }
 body.playing #bar { background:rgba(2,4,10,.94); box-shadow:0 4px 18px rgba(0,0,0,.5); }   /* overlays the HUD panes: keep it solid */
 body.playing #bar.open ~ #bartab { opacity:0; }
 #leave .x { font-size:15px; line-height:0; margin-right:5px; position:relative; top:1px; opacity:.85; }   /* × is the Leave icon */
@@ -116,3 +117,25 @@ a.allsrv { color:var(--cyan); text-decoration:none; white-space:nowrap; } a.alls
   color:var(--cyan); background:rgba(4,10,20,.8); border:1px solid rgba(34,211,238,.45); cursor:pointer; box-shadow:0 2px 12px rgba(0,0,0,.45); }
 #hintq:hover, #hintq.open { background:rgba(34,211,238,.16); } #hintq.hidden { display:none; }
 @media (max-width:900px) { #hintq { bottom:82px; } }
+/* ship tuning, top of the playfield: the gap between the player box (x 12, w 264) and the radar (≤220, margin 12) */
+#tune { position:fixed; top:12px; z-index:3; display:none; align-items:stretch; gap:6px; height:56px; padding:5px 6px 5px 4px;
+  left:max(288px, calc(50% - 280px)); width:min(560px, calc(100vw - 288px - 244px)); box-sizing:border-box;
+  border-radius:6px; background:rgba(4,10,20,.62); border:1px solid rgba(34,211,238,.22); pointer-events:auto;
+  user-select:none; -webkit-user-select:none; overflow:hidden; }
+body.playing #tune.on, body.playing #tune.peek { display:flex; }
+@media (max-width:720px) { body.playing #tune.on, body.playing #tune.peek { display:none; } }
+#tunealt { flex:none; width:18px; height:auto; padding:0; border-radius:4px; font:700 11px/1 var(--mono); color:var(--dim);
+  background:transparent; border:1px solid var(--line); cursor:pointer; }
+#tunealt:hover { color:#fff; border-color:var(--cyan); }
+#tunealt.on { color:#04121a; background:var(--cyan); border-color:var(--cyan); }
+#tunerows { flex:1; display:flex; flex-direction:column; justify-content:space-between; min-width:0; }
+#tune .trow { display:grid; grid-template-columns:16px 28px minmax(20px,1fr) 34px 16px; align-items:center; gap:4px; height:14px; }
+#tune .tstep { width:16px; height:14px; padding:0; border:0; border-radius:3px; background:transparent; color:var(--cyan);
+  font:700 13px/14px var(--mono); cursor:pointer; }
+#tune .tstep:hover { background:rgba(34,211,238,.14); color:#fff; }
+#tune .tlbl { font:600 10px/1 var(--mono); color:var(--cyan); letter-spacing:.04em; }
+#tune .tval { font:11px/1 var(--mono); color:var(--text); text-align:right; font-variant-numeric:tabular-nums; }
+#tune .tbar { position:relative; height:8px; border-radius:2px; background:rgba(34,211,238,.16); cursor:pointer; touch-action:none; }
+#tune .tfill { position:absolute; left:0; top:0; bottom:0; width:0; border-radius:2px; background:var(--cyan); pointer-events:none; }
+#tune .trow.hot .tfill { background:#f2fdff; box-shadow:0 0 8px rgba(34,211,238,.85); }
+#tune .trow.hot .tval { color:#fff; }
