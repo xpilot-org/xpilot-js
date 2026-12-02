@@ -16,7 +16,8 @@ import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/ut
 import { PKT } from "../client/src/net/proto";
 import { TileCache } from "../client/src/tiles";
 import { ballTethers } from "../client/src/render";
-import { BINDINGS, HELP, helpHTML, keycaps, tuneKey } from "../client/src/input";
+import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keycaps, tuneKey, wantsHelpToggle } from "../client/src/input";
+import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
 import { TUNE_SPECS, bankFromSelf, hitTune, initialTune, layoutTune, reconcileTune, reduceTune, tunePref, type Rect } from "../client/src/tune";
 import "./infinity";
@@ -857,6 +858,81 @@ test("setTuning clamps every bank and sends the field that changed, including al
   const c2 = new ClassicClient((_p, d) => early.push(d.slice()), { nick: "t" });
   c2.setTuning({ turnspeed: 48 });
   assert.equal(c2.tuning.turnspeed, 48); assert.equal(early.length, 0);
+});
+
+test("legend keycaps are read from BINDINGS and pref overrides, not a stale copy", () => {
+  const html = helpHTML();
+  for (const code of Object.keys(BINDINGS)) {
+    const label = codeLabel(code).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    assert.match(html, new RegExp(`<kbd>${label}</kbd>`), code);
+  }
+  const moved = buildHelp(applyBindings(BINDINGS, { KeyA: [KEY.THRUST], KeyQ: [] }));
+  const turn = moved.flatMap(s => s.rows).find(([, action]) => action === "turn left");
+  const thrust = moved.flatMap(s => s.rows).find(([, action]) => action === "thrust");
+  assert.ok(turn && !turn[0].split(" / ").includes("A"));
+  assert.match(turn![0], /←/);
+  assert.match(thrust![0], /(^| \/ )A( \/ |$)/);
+  assert.equal(moved.some(s => s.rows.some(([k]) => k.split(" / ").includes("Q"))), false);
+  assert.equal(BINDINGS.KeyA[0], KEY.TURN_LEFT);
+  assert.equal(BINDINGS.KeyQ[0], KEY.HYPERJUMP);
+  const swapped = buildHelp(applyBindings(BINDINGS, { PageDown: [KEY.LOCK_PREV], PageUp: [KEY.LOCK_NEXT] }));
+  const row = (action: string) => swapped.flatMap(s => s.rows).find(([, a]) => a === action)![0];
+  assert.equal(row("lock next"), "PgUp");
+  assert.equal(row("lock previous"), "PgDn");
+  assert.equal(row("lock closest"), "↓");
+  const claimed = applyBindings(BINDINGS, { KeyM: [KEY.THRUST], F11: [KEY.THRUST], Digit0: [KEY.THRUST], Equal: [KEY.THRUST], ShiftLeft: [KEY.THRUST] });
+  assert.equal(claimed.KeyM, undefined);
+  assert.equal(claimed.F11, undefined);
+  assert.equal(claimed.Digit0, undefined);
+  assert.deepEqual(claimed.Equal, [KEY.THRUST]);
+  assert.deepEqual(claimed.ShiftLeft, [KEY.THRUST]);
+  assert.deepEqual(claimed.ShiftRight, [KEY.THRUST]);
+  const thrustClaimed = buildHelp(claimed).flatMap(s => s.rows).find(([, a]) => a === "thrust")![0];
+  assert.doesNotMatch(thrustClaimed, /(^| \/ )M( \/ |$)/);
+  assert.match(thrustClaimed, /Ctrl =/);
+  assert.equal(prefBindings({ KeyA: [99] }).KeyA, undefined);
+  const cloaked = helpHTML(applyBindings(BINDINGS, prefBindings({ KeyZ: [KEY.CLOAK], nope: "x", bad: [1.5], gone: [] })));
+  assert.match(cloaked, /<kbd>Z<\/kbd>[^]*cloak|cloak[^]*<kbd>Z<\/kbd>/);
+  const zRow = buildHelp(applyBindings(BINDINGS, prefBindings({ KeyZ: [KEY.CLOAK] }))).flatMap(s => s.rows).find(([, a]) => a === "cloak");
+  assert.match(zRow![0], /Z/);
+  assert.match(helpHTML({ F13: [99] }), /<kbd>F13<\/kbd>/);
+  assert.match(helpHTML({ F13: [99] }), /key 99/);
+  assert.deepEqual(prefBindings(undefined), {});
+  assert.deepEqual(prefBindings({ KeyA: [1, 2], nope: "x", bad: [1, "z"], empty: [] }), { KeyA: [1, 2], empty: [] });
+});
+
+test("? toggles the Controls overlay and is ignored while typing or chatting", () => {
+  const box = { tagName: "div", getAttribute: (n: string) => n === "role" ? "textbox" : null };
+  assert.equal(isTypingTarget(null), false);
+  assert.equal(isTypingTarget({ tagName: "input" }), true);
+  assert.equal(isTypingTarget({ tagName: "TEXTAREA" }), true);
+  assert.equal(isTypingTarget({ tagName: "INPUT", type: "checkbox" }), false);
+  assert.equal(isTypingTarget({ tagName: "div", isContentEditable: true }), true);
+  assert.equal(isTypingTarget(box), true);
+  assert.equal(isTypingTarget({ tagName: "button" }), false);
+  assert.equal(blocksHelpShortcut(null, true), true);
+  assert.equal(blocksHelpShortcut({ tagName: "canvas" }, false), false);
+  assert.equal(wantsHelpToggle({ key: "?" }, false), true);
+  assert.equal(wantsHelpToggle({ key: "?", code: "Slash", shiftKey: true }, false), true);
+  assert.equal(wantsHelpToggle({ key: "?" }, true), false);
+  assert.equal(wantsHelpToggle({ key: "?", repeat: true }, false), false);
+  assert.equal(wantsHelpToggle({ key: "?", ctrlKey: true }, false), false);
+  assert.equal(wantsHelpToggle({ key: "/" }, false), false);
+  assert.equal(wantsHelpToggle({ key: "?", code: "Minus", shiftKey: true }, false), false);
+  assert.deepEqual(tuneKey({ key: "?", code: "Minus", shiftKey: true }), [0, -5]);
+  assert.equal(helpGesture({ key: "?" }, false), "toggle");
+  assert.equal(helpGesture({ key: "?", code: "Slash", shiftKey: true }, false), "toggle");
+  assert.equal(helpGesture({ key: "?", code: "Slash", shiftKey: true, repeat: true }, false), "ignore");
+  assert.equal(helpGesture({ key: "?", code: "Minus", shiftKey: true }, false), null);
+  assert.equal(helpGesture({ key: "?", code: "Minus", shiftKey: true, repeat: true }, false), null);
+  assert.equal(helpGesture({ key: "?" }, true), null);
+  assert.equal(helpGesture({ key: "Escape" }, false), "dismiss");
+  assert.equal(helpGesture({ key: "Escape" }, true), null);
+  assert.equal(helpGesture({ key: "a" }, false), null);
+  assert.equal(helpOpenAfter(false, "toggle"), true);
+  assert.equal(helpOpenAfter(true, "toggle"), false);
+  assert.equal(helpOpenAfter(true, "dismiss"), false);
+  assert.equal(helpOpenAfter(false, "dismiss"), false);
 });
 
 import "./smooth";

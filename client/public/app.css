@@ -33,7 +33,8 @@ button.primary:hover { filter:brightness(1.1); }
 .modal { position:fixed; inset:40px 0 0 0; display:grid; place-items:center; z-index:4; background:radial-gradient(ellipse at center, rgba(2,4,10,.55), rgba(2,4,10,.9)); }
 .hidden { display:none; }
 .card { width:min(720px, calc(100vw - 32px)); background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:22px 24px; box-shadow:0 0 40px rgba(34,211,238,.08); }
-#helpbox .card, .keyscard { width:min(860px, calc(100vw - 24px)); }
+#helpbox { z-index:5; background:rgba(2,4,10,.88); }
+#helpbox .card, .keyscard { width:min(920px, calc(100vw - 24px)); background:rgba(4,10,20,.98); }
 h1 { margin:0 0 4px; font-size:20px; color:#fff; font-weight:700; } h1 em { color:var(--cyan); font-style:normal; }
 h2 { margin:0 0 10px; color:var(--cyan); font-size:15px; }
 .sub { color:var(--dim); margin:0 0 16px; font-size:12px; }
@@ -60,12 +61,15 @@ kbd { display:inline-block; min-width:1.9em; padding:2px 7px 3px; margin:0 2px; 
 #keys ul { list-style:none; margin:0; padding:0; }
 #keys li { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:8px 12px; align-items:center; padding:3px 0; border-bottom:1px solid rgba(255,255,255,.05); }
 #keys li:last-child { border-bottom:0; }
-#keys .kc { display:flex; flex-wrap:nowrap; align-items:center; gap:3px; white-space:nowrap; }
+#keys .kc { display:flex; flex-wrap:wrap; align-items:center; gap:3px; }
 #keys .kc kbd { margin:0; min-width:1.5em; padding:1px 5px 2px; }
-#keys .kd { color:var(--dim); white-space:nowrap; }
+#keys .kd { color:var(--dim); }
 @media (max-width:640px) { #keys { grid-template-columns:1fr; gap:14px; } }
 .keyscard { max-height:calc(100vh - 80px); overflow:auto; }
-.khead { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; } .khead h2 { margin:0; }
+.khead { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; } .khead h2 { margin:0; }
+.khead h2 span { color:var(--dim); font-weight:400; font-size:12px; letter-spacing:.04em; margin-left:8px; }
+#bar #help { padding:2px 8px; min-width:28px; color:var(--dim); background:transparent; }
+#bar #help:hover, #bar #help.on { color:#04121a; background:var(--cyan); border-color:var(--cyan); }
 #keysclose { background:transparent; border:0; outline:none; color:var(--dim); border-radius:8px; padding:4px 6px; cursor:pointer; font-size:12px; display:inline-flex; align-items:center; gap:6px; }
 #keysclose:hover { background:rgba(34,211,238,.08); color:#fff; border:0; } #keysclose:focus-visible { box-shadow:0 0 0 2px rgba(34,211,238,.45); }
 #keyhint { position:fixed; right:12px; bottom:14px; z-index:3; padding:10px 12px 32px; border-radius:10px; background:rgba(4,10,20,.78);

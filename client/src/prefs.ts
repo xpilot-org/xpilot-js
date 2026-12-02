@@ -1,3 +1,4 @@
+import { KEYBOARD_SIZE } from "./net/proto";
 /** User overrides shared across xpilot.org: a compact JSON cookie `xpilot` (Domain=.xpilot.org, 1 year) mirrored in
  *  localStorage. Only settings the pilot actually changed are stored, so defaults can evolve; play.xpilot.org reads and
  *  writes the same cookie (pilot name). */
@@ -5,8 +6,19 @@ export type Prefs = {
   name?: string; neon?: boolean; scenery?: boolean; zoom?: number; hint?: boolean; tuneHud?: boolean;
   turnspeed?: number; turnspeedS?: number; power?: number; powerS?: number;
   turnresistance?: number; turnresistanceS?: number;
+  bindings?: Record<string, number[]>;
   [k: string]: unknown
 };
+/** Pilot key overrides (`code` → key-bit list). An empty list clears that code. Junk entries are dropped. */
+export function prefBindings(raw: unknown): Record<string, number[]> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, number[]> = {};
+  for (const [code, keys] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(keys) || keys.some(n => typeof n !== "number" || !Number.isInteger(n) || n < 0 || n >= KEYBOARD_SIZE * 8)) continue;
+    out[code] = keys as number[];
+  }
+  return out;
+}
 const KEY = "xpilot";
 function readCookie(): Prefs {
   const m = document.cookie.match(/(?:^|;\s*)xpilot=([^;]*)/);
