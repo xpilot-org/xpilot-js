@@ -212,14 +212,14 @@ export function swapBasisFrom(state: TuneState): SwapBasis {
 const samePreset = (local: ShipTuneEcho, echoed: ShipTuneEcho) => TUNE_SPECS.every(spec => sameWire(spec, local[spec.id], echoed[spec.id]));
 export type SwapJudgment = "ok" | "revert" | "same" | "wait";
 /** How a SELF relates to the values from the moment of a swap. Later edits must not matter: the echo is compared with
- *  that snapshot. `acked` is the last live bank the server confirmed. If the echo is still that bank, the swap did
- *  not land, even when the snapshot already includes an edit the server has not shown yet. */
+ *  that snapshot. `acked` is the last live bank the server confirmed. An echo that is still that bank, and is not the
+ *  spare preset, means the swap did not land. When the spare preset equals that bank, a landed swap flies the same
+ *  numbers, so the echo does not say which bank is active. */
 export function judgeSwap(basis: SwapBasis, self: ShipTuneEcho, acked?: ShipTuneEcho | null): SwapJudgment {
   const live = samePreset(basis.live, self), spare = samePreset(basis.spare, self);
   const held = !!acked && nearEcho(acked, self);
-  if (live && spare) return "same";
-  // The old live echo can equal the spare snapshot after an edit. That is the bank the server already confirmed, not a swap.
-  if (spare && !held) return "ok";
+  if ((live && spare) || (spare && held)) return "same";
+  if (spare) return "ok";
   if (live || held) return "revert";
   return "wait";
 }

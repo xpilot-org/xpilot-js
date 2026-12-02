@@ -827,10 +827,10 @@ test("reconcileTune ignores a stale SELF and follows a real bank change", () => 
   // the server is still showing the last confirmed live bank, so the swap did not land
   assert.equal(judgeSwap(swapBasisFrom(edited), main, main), "revert");
   assert.equal(judgeSwap(swapBasisFrom(edited), { power: 10, turnspeed: 10, turnresistance: 0.5 }, main), "wait");
-  // spare matches only because it still equals the last confirmed live bank; the swap has not landed
+  // spare equals the last confirmed bank, so a landed swap flies the same numbers and must not snap back
   const equalAlt = reduceTune({ ...base, powerS: base.power, turnspeedS: base.turnspeed }, { kind: "step", id: "power", dir: 1 }).state;
   assert.equal(judgeSwap(swapBasisFrom(equalAlt), main), "ok");
-  assert.equal(judgeSwap(swapBasisFrom(equalAlt), main, main), "revert");
+  assert.equal(judgeSwap(swapBasisFrom(equalAlt), main, main), "same");
   // the first echo after a click still shows the old bank; that must not end the watch or skip the revert.
   // a later echo that matches neither preset is not a rejection, so the queue is released on the optimistic bank
   assert.deepEqual(settleSwap("revert", false), { revert: false, settle: false });
