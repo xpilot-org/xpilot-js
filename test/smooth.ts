@@ -183,10 +183,9 @@ test("item glyphs: Scale2x keeps every block, smooths diagonals; HiDPI coverage 
   }
 });
 
-test("item icons: mine and triangle ships are HiDPI vectors; the rest stay classic bitmaps", () => {
-  // true geometric triangles / a smooth mine oval; Fuel, Transporter, etc. stay 16×16 XBM
-  for (const i of [8, 12, 13, 14, 15, 1, 11, 4]) assert.ok(SMOOTH_ITEMS.has(i), `item ${i} is a vector icon`);
-  for (const i of [0, 2, 3, 5, 6, 7, 9, 10, 16, 17, 18, 19, 20]) assert.ok(!SMOOTH_ITEMS.has(i), `item ${i} stays the classic bitmap`);
+test("item icons: proposed vectors match the 0.5.11 set; the rest stay classic bitmaps", () => {
+  // proposed HiDPI vectors, faithful to ITEM_BITS; Fuel, Rearshot, etc. stay 16×16 XBM
+  for (let i = 0; i < NUM_ITEMS; i++) assert.ok(SMOOTH_ITEMS.has(i), `item ${i} is a vector icon`);
   const ops: string[] = [];
   const rec = (name: string) => (..._a: unknown[]) => { ops.push(name); };
   const g = {
@@ -215,13 +214,28 @@ test("item icons: mine and triangle ships are HiDPI vectors; the rest stay class
   }
   ops.length = 0; drawItemIcon(g, 8, "#fff");
   assert.ok(ops.includes("ellipse"), "mine is a smooth oval of the classic 16×6 proportions");
-  for (const i of [1, 4, 11, 12, 13, 14, 15]) {
+  // Wideangle / Laser: open chevron (no closing stern bar)
+  for (const i of [1, 11]) {
     ops.length = 0; drawItemIcon(g, i, "#fff");
-    assert.ok(ops.includes("moveTo") && ops.includes("lineTo") && ops.includes("closePath"), `item ${i} draws a closed triangle`);
-    assert.ok(!ops.includes("roundRect"), `item ${i} is a triangle, not a rounded box`);
+    assert.ok(ops.includes("moveTo") && ops.includes("lineTo") && ops.includes("stroke"), `item ${i} draws an open ship-V`);
+    assert.ok(!ops.includes("closePath"), `item ${i} has no closing stern bar`);
+  }
+  // Closed triangles / dashed triangles / H / capsule
+  for (const i of [4, 6, 7, 12, 13, 15, 20]) {
+    ops.length = 0; drawItemIcon(g, i, "#fff");
+    assert.ok(ops.includes("moveTo") && ops.includes("lineTo") && ops.includes("closePath"), `item ${i} draws a closed path`);
+    assert.ok(!ops.includes("roundRect") || i === 19, `item ${i} is not a rounded box`);
   }
   ops.length = 0; drawItemIcon(g, 13, "#fff");
+  assert.ok(!ops.includes("roundRect"), "tractor top-right is a triangle, not a square");
   assert.equal(ops.filter(o => o === "closePath").length >= 2, true, "tractor draws two triangle ships");
+  ops.length = 0; drawItemIcon(g, 14, "#fff");
+  assert.ok(ops.includes("arc") && ops.includes("fill"), "autopilot is a ring + disc, not a triangle ship");
+  ops.length = 0; drawItemIcon(g, 10, "#fff");
+  assert.ok(ops.includes("arc"), "ECM uses circular arcs");
+  ops.length = 0; drawItemIcon(g, 18, "#fff");
+  assert.ok(ops.includes("clip") && ops.includes("stroke"), "phasing is a ship sliced by diagonal stripes");
+  for (let i = 0; i < NUM_ITEMS; i++) { ops.length = 0; drawItemIcon(g, i, "#fff"); assert.ok(!ops.includes("globalAlpha"), `item ${i}: mono, no opacity fade`); }
   // a closed rectangle's long sides stay; a closed 1-pixel staircase loses its jaggies
   const rect: [number, number][] = [[0, 0], [4, 0], [4, 2], [0, 2]];
   assert.deepEqual(cutStairs(rect), rect);

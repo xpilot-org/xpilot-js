@@ -76,19 +76,10 @@ export function itemCoverage(i: number, n: number): Uint8Array | null {
   return o;
 }
 
-/** Icons drawn as HiDPI vectors (true triangles / a smooth mine oval), not 16×16 pixel traces.
- *  Neighbouring classic details (thrust sparks, beam dots, wideangle ticks) stay crisp pixels.
- *  Everything else is the authentic 16×16 XBM, nearest-neighbour, integer-aligned. */
-export const SMOOTH_ITEMS: ReadonlySet<number> = new Set([
-  1,   // Wideangle: outlined triangle ship + shot ticks
-  4,   // Cloaking: diagonally-striped triangle ship
-  8,   // Mine: smooth ellipse
-  11,  // Laser: beam + outlined triangle ship
-  12,  // Emergency thrust: filled triangle + exhaust sparks
-  13,  // Tractor beam: two triangle ships and a dotted beam
-  14,  // Autopilot: triangle ship in a circle
-  15,  // Emergency shield: outlined triangle in a shield
-]);
+/** Every item is a HiDPI mono vector faithful to its classic 16×16 ITEM_BITS silhouette: one colour, 100 % opacity
+ *  (no shades, no globalAlpha). The XBM bitmaps stay for itemMask16 / the Scale2x tests and the preview comparison.
+ *  Proposed 0.5.11 set — not shipped until Bjørn approves the side-by-side preview. */
+export const SMOOTH_ITEMS: ReadonlySet<number> = new Set(Array.from({ length: 21 }, (_, i) => i));
 
 const TAU = Math.PI * 2;
 const at = (m: Uint8Array, x: number, y: number) => x >= 0 && x < 16 && y >= 0 && y < 16 && m[y * 16 + x] !== 0;
@@ -172,139 +163,255 @@ export function cutStairs(loop: [number, number][]): [number, number][] {
   }
   return out.length >= 3 ? out : loop;
 }
-function dotsOf(g: CanvasRenderingContext2D, m: Uint8Array) {
-  g.beginPath();
-  for (let i = 0; i < 256; i++) if (m[i]) {
-    const x = (i % 16) + 0.5, y = (i >> 4) + 0.5;
-    g.moveTo(x + 0.55, y); g.arc(x, y, 0.55, 0, TAU);
-  }
-  g.fill();
-}
-
-function componentSize(m: Uint8Array) { let n = 0; for (const v of m) n += v; return n; }
-
-function leftoverDots(g: CanvasRenderingContext2D, m: Uint8Array, used: Uint8Array) {
-  const rest = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) if (m[i] && !used[i]) rest[i] = 1;
-  dotsOf(g, rest);
-}
-
-function tri(g: CanvasRenderingContext2D, a: [number, number], b: [number, number], c: [number, number], mode: "fill" | "stroke", lw = 1.15) {
+type P = [number, number];
+const tri = (g: CanvasRenderingContext2D, a: P, b: P, c: P, mode: "fill" | "stroke", lw = 1.2) => {
   g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.lineTo(c[0], c[1]); g.closePath();
   if (mode === "fill") g.fill();
   else { g.lineJoin = "miter"; g.miterLimit = 4; g.lineWidth = lw; g.stroke(); }
-}
-
-/** Mark every 8-connected component of `m` at least `min` pixels as used. */
-function markLarge(m: Uint8Array, min: number): Uint8Array {
-  const used = new Uint8Array(256);
-  for (const c of maskComponents(m, true)) {
-    if (componentSize(c) >= min) for (let i = 0; i < 256; i++) if (c[i]) used[i] = 1;
-  }
-  return used;
-}
-
-function drawMine(g: CanvasRenderingContext2D) {
-  // Classic itemMinePack: a 16×6 disc (rows 5–10, full width in the middle).
-  g.beginPath(); g.ellipse(8, 8, 8, 3, 0, 0, TAU); g.fill();
-}
-
-function drawAutopilot(g: CanvasRenderingContext2D) {
-  g.beginPath(); g.arc(8, 8, 7.15, 0, TAU); g.lineWidth = 1.25; g.stroke();
-  tri(g, [8, 2.5], [4.3, 12.9], [11.7, 12.9], "fill");
-}
-
-function drawShield(g: CanvasRenderingContext2D) {
-  g.lineWidth = 1.15;
+};
+const line = (g: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, lw: number, cap: CanvasLineCap = "butt") => {
+  g.lineWidth = lw; g.lineCap = cap; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+};
+const dot = (g: CanvasRenderingContext2D, pts: P[], r = 0.6) => {
   g.beginPath();
-  g.moveTo(8, 1.2);
-  g.bezierCurveTo(12.4, 1.35, 14.55, 4.1, 14.55, 7.6);
-  g.bezierCurveTo(14.55, 11.0, 12.2, 13.35, 8, 13.85);
-  g.bezierCurveTo(3.8, 13.35, 1.45, 11.0, 1.45, 7.6);
-  g.bezierCurveTo(1.45, 4.1, 3.6, 1.35, 8, 1.2);
-  g.closePath(); g.stroke();
-  tri(g, [8, 3.0], [5.2, 10.7], [10.8, 10.7], "stroke");
+  for (const [x, y] of pts) { g.moveTo(x + r, y); g.arc(x, y, r, 0, TAU); }
+  g.fill();
+};
+/** Open chevron (ship nose) — two sides only, never a closing stern bar. Shared by Wideangle and Laser. */
+function shipTip(g: CanvasRenderingContext2D) {
+  g.beginPath(); g.moveTo(5.4, 15.3); g.lineTo(8, 11.1); g.lineTo(10.6, 15.3);
+  g.lineJoin = "miter"; g.miterLimit = 4; g.lineWidth = 1.3; g.lineCap = "round"; g.stroke();
 }
 
-function drawThrust(g: CanvasRenderingContext2D) {
-  const m = itemMask16(12)!;
-  // Filled dart pointing NE (nose at the top-right corner), classic exhaust sparks around it.
-  tri(g, [15.65, 0.2], [4.25, 8.05], [7.95, 11.71], "fill");
-  leftoverDots(g, m, markLarge(m, 6));
+function drawFuel(g: CanvasRenderingContext2D) {
+  // Jerrycan: slanted shoulder at the top-left, handle on top, crisp F knocked out (even-odd).
+  const r = 1.6;
+  g.beginPath();
+  g.moveTo(1, 6); g.lineTo(4, 3); g.lineTo(15, 3); g.lineTo(15, 16 - r);
+  g.arcTo(15, 15.9, 15 - r, 15.9, r); g.lineTo(1 + r, 15.9); g.arcTo(1, 15.9, 1, 15.9 - r, r); g.closePath();
+  g.moveTo(5, 6); g.lineTo(12, 6); g.lineTo(12, 8); g.lineTo(8, 8); g.lineTo(8, 10); g.lineTo(10, 10); g.lineTo(10, 11);
+  g.lineTo(8, 11); g.lineTo(8, 14); g.lineTo(5, 14); g.closePath();
+  g.fill("evenodd");
+  g.lineJoin = "round"; g.lineWidth = 1.3; g.lineCap = "round";
+  g.beginPath(); g.moveTo(6.3, 3.2); g.lineTo(8.2, 0.85); g.lineTo(13.6, 0.85); g.lineTo(13.6, 3.2); g.stroke();
 }
 
-function drawTractor(g: CanvasRenderingContext2D) {
-  const m = itemMask16(13)!;
-  // Classic XBM: a solid triangle ship at the lower left (nose up) and a triangle ship at the
-  // top-right (base along the top, nose pointing down toward the beam) — not a square.
-  tri(g, [4.4, 6.2], [0.2, 14.85], [7.0, 14.85], "fill");
-  tri(g, [12.5, 7.55], [9.05, 0.15], [15.95, 0.15], "fill");
-  leftoverDots(g, m, markLarge(m, 8));
-}
-
-function pixelTicks(g: CanvasRenderingContext2D, comps: Uint8Array[]) {
-  for (const c of comps) {
-    let x0 = 16, y0 = 16, x1 = 0, y1 = 0;
-    for (let i = 0; i < 256; i++) if (c[i]) {
-      const x = i % 16, y = i >> 4; if (x < x0) x0 = x; if (y < y0) y0 = y; if (x + 1 > x1) x1 = x + 1; if (y + 1 > y1) y1 = y + 1;
-    }
-    g.fillRect(x0, y0, x1 - x0, y1 - y0);
+function hullLegs(g: CanvasRenderingContext2D) {
+  // classic stern: two legs flaring outward and a bar across them
+  g.lineCap = "butt";
+  for (const s of [-1, 1]) {
+    const x0 = 8 + s * 4, x1 = 8 + s * 5;
+    g.beginPath(); g.moveTo(x0 - 1, 0); g.lineTo(x0 + 1, 0); g.lineTo(x1 + 1, 4.4); g.lineTo(x1 - 1, 4.4); g.closePath(); g.fill();
   }
+  g.fillRect(2, 4, 12, 1.2);
+}
+function drawRearshot(g: CanvasRenderingContext2D) {
+  hullLegs(g);
+  g.fillRect(7, 5.2, 2, 1.1); g.fillRect(7, 9, 2, 2); g.fillRect(7, 14, 2, 2);
+}
+function drawAfterburner(g: CanvasRenderingContext2D) {
+  hullLegs(g);
+  const m = itemMask16(3)!, pts: P[] = [];
+  for (let y = 5; y < 16; y++) for (let x = 0; x < 16; x++) if (m[y * 16 + x]) pts.push([x + 0.5, y + 0.5]);
+  dot(g, pts, 0.58);
 }
 
 function drawWideangle(g: CanvasRenderingContext2D) {
-  const comps = maskComponents(itemMask16(1)!, false);
-  const v = comps.reduce((a, b) => componentSize(b) > componentSize(a) ? b : a);
-  pixelTicks(g, comps.filter(c => c !== v));
-  tri(g, [8, 9.25], [4.85, 15.15], [11.15, 15.15], "stroke");
+  dot(g, [[8, 1], [3, 2], [13, 2], [8, 5], [5, 6], [11, 6]], 1.0);   // the 6 shots, symmetrical
+  shipTip(g);
 }
-
 function drawLaser(g: CanvasRenderingContext2D) {
-  g.lineWidth = 1.7; g.lineCap = "butt";
-  g.beginPath(); g.moveTo(8, 0.3); g.lineTo(8, 9.85); g.stroke();
-  g.beginPath(); g.moveTo(8, 11.15); g.lineTo(8, 12.05); g.stroke();
-  g.lineCap = "round";
-  tri(g, [8, 11.4], [5.55, 15.15], [10.45, 15.15], "stroke");
+  line(g, 8, 0.2, 8, 9.8, 2.0);
+  shipTip(g);
 }
 
 function drawCloaking(g: CanvasRenderingContext2D) {
-  // Diagonally-striped triangle ship. Clip to the triangle (safe on the game canvas; not
-  // destination-out) so the stripes cannot leak into a hashed square.
+  g.lineJoin = "miter"; g.miterLimit = 4; g.lineWidth = 1.2; g.lineCap = "butt";
+  g.setLineDash([2.15, 1.65]);
+  g.beginPath(); g.moveTo(8, 0.55); g.lineTo(2.35, 15.3); g.lineTo(14.15, 15.3); g.closePath(); g.stroke();
+  g.setLineDash([]);
+}
+
+function drawSensor(g: CanvasRenderingContext2D) {
+  // Dish + handle, both fully inside the tile (handle ends at ~14.6).
+  g.lineWidth = 1.9; g.beginPath(); g.arc(5.3, 5.3, 3.85, 0, TAU); g.stroke();
+  line(g, 8.6, 8.6, 13.4, 13.4, 2.3, "round");
+}
+
+function drawTransporter(g: CanvasRenderingContext2D) {
+  // Outlined ship; the long dashed arrow starts inside it and reaches the top-right corner, head on the shaft's 45° axis.
+  tri(g, [4.6, 1.5], [0.85, 15.0], [8.35, 15.0], "stroke", 1.5);
+  const s = Math.SQRT1_2, sx = 4.0, sy = 11.8, tipx = 15.4, tipy = 0.4, T = (tipx - sx) / s;
+  void T;
+  const hl = 3.7, hw = 1.85, bx = tipx - hl * s, by = tipy + hl * s;
+  g.setLineDash([2.1, 1.5]); line(g, sx, sy, bx, by, 1.5); g.setLineDash([]);
+  g.beginPath(); g.moveTo(tipx, tipy); g.lineTo(bx + hw * s, by + hw * s); g.lineTo(bx - hw * s, by - hw * s); g.closePath(); g.fill();
+}
+
+function drawTank(g: CanvasRenderingContext2D) {
+  // Back ship (left, tall) is cut away in a small gap around the front ship (right, shorter).
+  const back: [P, P, P] = [[5.5, 0.4], [0.5, 15.2], [10.5, 15.2]], front: [P, P, P] = [[11.5, 0.9], [7.4, 12.6], [15.5, 12.6]];
+  const [a, b, c] = front, d = (p: P, q: P) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+  const la = d(b, c), lb = d(a, c), lc = d(a, b), s = la + lb + lc;
+  const ix = (la * a[0] + lb * b[0] + lc * c[0]) / s, iy = (la * a[1] + lb * b[1] + lc * c[1]) / s;
+  const area = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2, inr = 2 * area / s, k = (inr + 1.7) / inr;
+  const grown = front.map(p => [ix + (p[0] - ix) * k, iy + (p[1] - iy) * k] as P);
   g.save();
+  g.beginPath(); g.rect(-4, -4, 24, 24);
+  g.moveTo(grown[0][0], grown[0][1]); g.lineTo(grown[1][0], grown[1][1]); g.lineTo(grown[2][0], grown[2][1]); g.closePath();
+  g.clip("evenodd");
+  tri(g, back[0], back[1], back[2], "stroke", 1.3);
+  g.restore();
+  tri(g, a, b, c, "stroke", 1.3);
+}
+
+function drawMine(g: CanvasRenderingContext2D) {
+  g.beginPath(); g.ellipse(8, 8, 8, 3, 0, 0, TAU); g.fill();
+}
+
+function drawMissile(g: CanvasRenderingContext2D) {
+  const half: P[] = [[0, 0], [1.9, 2.4], [2, 4.1], [3, 5], [2, 5.8], [2, 11], [6.1, 13.1], [6.1, 14.1], [2.3, 14.1], [1.2, 16]];
   g.beginPath();
-  g.moveTo(8, 1.15); g.lineTo(2.7, 14.35); g.lineTo(13.3, 14.35); g.closePath();
-  g.clip();
-  g.beginPath();
-  for (let s = -20; s < 36; s += 3.2) {
-    const a = s, b = s + 1.6;
-    g.moveTo(a, -2); g.lineTo(b, -2); g.lineTo(b + 22, 20); g.lineTo(a + 22, 20); g.closePath();
+  half.forEach(([x, y], i) => i ? g.lineTo(8 + x, y) : g.moveTo(8 + x, y));
+  for (let i = half.length - 1; i >= 0; i--) g.lineTo(8 - half[i][0], half[i][1]);
+  g.closePath(); g.fill();
+}
+
+function drawECM(g: CanvasRenderingContext2D) {
+  g.lineCap = "round";
+  const rings = (r: number, lw: number) => {
+    g.lineWidth = lw;
+    for (const a0 of [-Math.PI / 2, 0, Math.PI / 2, Math.PI]) { g.beginPath(); g.arc(8, 8, r, a0 - 0.54, a0 + 0.54); g.stroke(); }
+  };
+  rings(7.35, 1.2); rings(5.35, 1.15);
+  g.beginPath(); g.arc(8, 8, 1.2, 0, TAU); g.fill();
+}
+
+function drawThrust(g: CanvasRenderingContext2D) {
+  // Ship at the top-right; an organic cone of sparks starts narrow at the middle of its stern and fans out to the lower-left:
+  // dense and bigger near the nozzle, scattering wider and smaller farther back (deterministic pseudo-random placement).
+  const s = Math.SQRT1_2, bx = 10.7, by = 5.3, len = 5.8, half = 2.6;
+  tri(g, [bx + len * s, by - len * s], [bx - half * s, by - half * s], [bx + half * s, by + half * s], "stroke", 1.25);
+  let seed = 7; const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const pts: { x: number; y: number; r: number }[] = [];
+  for (let tries = 0; tries < 900 && pts.length < 34; tries++) {
+    const t = 0.9 + 10.4 * Math.pow(rnd(), 1.25), o = (rnd() - 0.5) * 2 * (0.35 + 0.5 * t);
+    const x = bx - t * s + o * s, y = by + t * s + o * s, r = Math.max(0.4, 0.78 - 0.035 * t);
+    if (x < 0.8 || x > 15.2 || y < 0.8 || y > 15.2) continue;
+    if (pts.some(q => Math.hypot(q.x - x, q.y - y) < 1.25 + (q.r + r) * 0.4)) continue;
+    pts.push({ x, y, r });
   }
-  g.fill();
+  for (const q of pts) dot(g, [[q.x, q.y]], q.r);
+}
+
+function drawTractor(g: CanvasRenderingContext2D) {
+  // Upright filled ship (lower-left) and a long hollow ship (upper-right, nose down). Beam: two dotted lines from the lower
+  // ship's nose and base corner converge on the centre of the upper ship, with a sparser, smaller-dot line down the middle.
+  tri(g, [4.2, 6.4], [0.3, 15.0], [6.6, 15.0], "fill");
+  tri(g, [12.6, 11.4], [9.7, 0.9], [15.5, 0.9], "stroke", 1.3);
+  const cx = 12.6, cy = 4.4;
+  const along = (x0: number, y0: number, step: number, r: number) => {
+    const n = Math.max(1, Math.round(Math.hypot(cx - x0, cy - y0) / step)), pts: P[] = [];
+    for (let k = 0; k <= n; k++) pts.push([x0 + (cx - x0) * k / n, y0 + (cy - y0) * k / n]);
+    dot(g, pts, r);
+  };
+  along(5.1, 6.2, 1.75, 0.6);     // from the top (nose) of the lower ship
+  along(7.2, 13.7, 1.75, 0.6);    // from the bottom (base corner)
+  along(5.9, 10.2, 2.7, 0.4);     // centre axis: sparser, smaller dots
+}
+
+function drawAutopilot(g: CanvasRenderingContext2D) {
+  // Ring, disc, and a hollow H, all centred exactly on (8,8).
+  g.beginPath(); g.arc(8, 8, 7.15, 0, TAU); g.lineWidth = 1.25; g.stroke();
+  g.beginPath(); g.arc(8, 8, 5.5, 0, TAU);
+  g.moveTo(5.6, 4.8); g.lineTo(6.9, 4.8); g.lineTo(6.9, 7.35); g.lineTo(9.1, 7.35); g.lineTo(9.1, 4.8); g.lineTo(10.4, 4.8);
+  g.lineTo(10.4, 11.2); g.lineTo(9.1, 11.2); g.lineTo(9.1, 8.65); g.lineTo(6.9, 8.65); g.lineTo(6.9, 11.2); g.lineTo(5.6, 11.2); g.closePath();
+  g.fill("evenodd");
+}
+
+function drawShield(g: CanvasRenderingContext2D) {
+  g.lineWidth = 1.2; g.lineCap = "butt"; g.setLineDash([1.55, 1.35]);
+  g.beginPath(); g.arc(8, 7.15, 6.25, 0, TAU); g.stroke();
+  g.setLineDash([]);
+  tri(g, [8, 2.9], [5.15, 10.55], [10.85, 10.55], "stroke", 1.2);
+}
+
+function drawDeflector(g: CanvasRenderingContext2D) {
+  // Tall narrow ship with eight evenly spaced rays; the lower diagonal rays start farther out so they stay well clear of the
+  // ship's bottom corners, and the bottom ray is short so nothing crowds the bottom edge.
+  const cy = 7.5;
+  tri(g, [8, cy - 3.5], [5.7, cy + 3.2], [10.3, cy + 3.2], "fill");
+  for (let k = 0; k < 8; k++) {
+    const a = k * Math.PI / 4, ux = Math.sin(a), uy = -Math.cos(a), down = k === 4, lowDiag = k === 3 || k === 5;
+    const r0 = down ? 5.6 : lowDiag ? 6.0 : 5.0, r1 = down ? 6.6 : lowDiag ? 7.1 : 6.9;
+    line(g, 8 + ux * r0, cy + uy * r0, 8 + ux * r1, cy + uy * r1, 1.2, "round");
+  }
+}
+
+function drawHyper(g: CanvasRenderingContext2D) {
+  // Eight outward arrows: four cardinal, four diagonal.
+  for (let k = 0; k < 8; k++) {
+    const a = k * Math.PI / 4, ux = Math.sin(a), uy = -Math.cos(a), px = -uy, py = ux;
+    const rt = k % 2 ? 7.2 : 7.6;
+    line(g, 8 + ux * 2.9, 8 + uy * 2.9, 8 + ux * (rt - 1.6), 8 + uy * (rt - 1.6), 1.2);
+    const tx = 8 + ux * rt, ty = 8 + uy * rt, bx = tx - ux * 2.5, by = ty - uy * 2.5;
+    g.beginPath(); g.moveTo(tx, ty); g.lineTo(bx + px * 1.6, by + py * 1.6); g.lineTo(bx - px * 1.6, by - py * 1.6); g.closePath(); g.fill();
+  }
+}
+
+function drawPhasing(g: CanvasRenderingContext2D) {
+  // Ship silhouette made only of parallel diagonal stripes (no outline) with wide empty gaps between them.
+  g.save();
+  g.beginPath(); g.moveTo(8, 0.9); g.lineTo(2.4, 15.1); g.lineTo(13.6, 15.1); g.closePath(); g.clip();
+  g.lineCap = "butt"; g.lineWidth = 1.2;
+  for (let d = 3.2; d < 32; d += 3.8) { g.beginPath(); g.moveTo(d - 18, 18); g.lineTo(d + 2, -2); g.stroke(); }
   g.restore();
 }
 
-/** Draw a HiDPI vector icon in 16×16 design space, or return false to use the 16×16 bitmap. */
+function drawMirror(g: CanvasRenderingContext2D) {
+  // Rounded vertical frame, two short parallel 45° sheen strokes upper-left, one short stroke lower-right.
+  g.lineWidth = 1.25; g.lineJoin = "round"; g.lineCap = "round";
+  const x = 3.1, y = 2.1, w = 9.8, h = 11.8, r = 3.6;
+  g.beginPath();
+  g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); g.stroke();
+  line(g, 5.8, 7.0, 8.0, 4.8, 1.25, "round");
+  line(g, 5.8, 9.6, 9.5, 5.9, 1.25, "round");
+  line(g, 9.1, 11.6, 10.3, 10.4, 1.25, "round");
+}
+
+function drawArmor(g: CanvasRenderingContext2D) {
+  // One bold hull outline wrapped in chunky studs: tip, both bottom corners, the base, and along the sides.
+  const n: P = [8, 3.3], l: P = [4.0, 13.0], r: P = [12.0, 13.0];
+  tri(g, n, l, r, "stroke", 1.9);
+  const pts: P[] = [[8, 2.3], [3.3, 13.8], [12.7, 13.8], [8, 14.2]];
+  for (const [e, sx] of [[l, -1], [r, 1]] as [P, number][]) {
+    const dx = e[0] - n[0], dy = e[1] - n[1], len = Math.hypot(dx, dy), nx = sx * dy / len, ny = -sx * dx / len;
+    for (const f of [0.36, 0.7]) pts.push([n[0] + dx * f + nx * 1.55, n[1] + dy * f + ny * 1.55]);
+  }
+  dot(g, pts, 1.0);
+}
+
+const DRAW: Record<number, (g: CanvasRenderingContext2D) => void> = {
+  0: drawFuel, 1: drawWideangle, 2: drawRearshot, 3: drawAfterburner, 4: drawCloaking, 5: drawSensor, 6: drawTransporter,
+  7: drawTank, 8: drawMine, 9: drawMissile, 10: drawECM, 11: drawLaser, 12: drawThrust, 13: drawTractor, 14: drawAutopilot,
+  15: drawShield, 16: drawDeflector, 17: drawHyper, 18: drawPhasing, 19: drawMirror, 20: drawArmor,
+};
+
+/** Draw item `i` as a mono HiDPI vector in 16×16 design space (one colour, 100 % opacity). */
 export function drawItemIcon(g: CanvasRenderingContext2D, i: number, color: string): boolean {
-  if (!SMOOTH_ITEMS.has(i)) return false;
+  const f = DRAW[i]; if (!f) return false;
   g.save();
   g.fillStyle = g.strokeStyle = color;
   g.lineCap = "round"; g.lineJoin = "round"; g.miterLimit = 4;
-  if (i === 8) drawMine(g);
-  else if (i === 14) drawAutopilot(g);
-  else if (i === 15) drawShield(g);
-  else if (i === 13) drawTractor(g);
-  else if (i === 12) drawThrust(g);
-  else if (i === 1) drawWideangle(g);
-  else if (i === 11) drawLaser(g);
-  else if (i === 4) drawCloaking(g);
-  else { g.restore(); return false; }
+  f(g);
   g.restore();
   return true;
 }
 
 const cache = new Map<string, HTMLCanvasElement>();
 /** Sprite of item `i` in `color` ("#rrggbb"), `px` device pixels square (cached).
- *  Vector icons (triangles, mine) are never rasterized below 64 device px — blitItem draws them
+ *  Vector icons are never rasterized below 64 device px — blitItem draws them
  *  directly on the main canvas so they stay crisp at any CSS size. Bitmap icons are the authentic
  *  16×16 XBM, nearest-neighbour, integer-aligned, with imageSmoothingEnabled = false. */
 export function itemSprite(i: number, color: string, px = 16): HTMLCanvasElement | null {
@@ -333,7 +440,7 @@ export function itemSprite(i: number, color: string, px = 16): HTMLCanvasElement
   cache.set(key, c); return c;
 }
 
-/** Paint item `i` at CSS top-left (`x`,`y`) and CSS size `size`. Vector icons (triangles, mine) are
+/** Paint item `i` at CSS top-left (`x`,`y`) and CSS size `size`. Vector icons are
  *  drawn directly into `g` (the main, already-DPR-scaled canvas) — never via a 16×16 bitmap.
  *  Classic bitmaps are snapped to device pixels with imageSmoothingEnabled = false. */
 export function blitItem(g: CanvasRenderingContext2D, i: number, color: string, x: number, y: number, size: number, dpr: number): boolean {
