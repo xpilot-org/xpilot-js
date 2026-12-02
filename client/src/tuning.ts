@@ -126,6 +126,35 @@ function merge(a: TuneChange, b: TuneChange): TuneChange {
   return { tuning: b.tuning, patch: { ...a.patch, ...b.patch }, messages: NO_LOG };
 }
 
+/** How long a bank-button press holds SWAP_SETTINGS. The server samples the keyboard bitmap once per tick and
+ *  swaps on the rising edge, so a down and an up in the same turn never register. Three ticks, with a floor so a
+ *  fast server still sees the bit and a cap so a slow one does not hold the key for a noticeable time. */
+export function swapHoldMs(fps: number): number {
+  const f = Number.isFinite(fps) && fps >= 8 ? fps : 14;
+  return clamp(Math.ceil(3000 / f), 120, 320);
+}
+
+/** The bank button's SWAP_SETTINGS edge. A second click during the hold is queued, not released in the same turn. */
+export class SwapPulse {
+  #down = false;
+  #extra = 0;
+  get down() { return this.#down; }
+  /** A click. True when this call is the one that presses the key. */
+  press(): boolean {
+    if (this.#down) { this.#extra++; return false; }
+    this.#down = true;
+    return true;
+  }
+  /** The hold elapsed and the key goes up. True when another press should follow a gap of the same length. */
+  release(): boolean {
+    this.#down = false;
+    if (!this.#extra) return false;
+    this.#extra--;
+    return true;
+  }
+  reset() { this.#down = false; this.#extra = 0; }
+}
+
 /** Swap the active bank with the saved one. The server does the same when it sees SWAP_SETTINGS, so no patch is sent. */
 export function swapTuning(t: ShipTuning): TuneChange {
   return {

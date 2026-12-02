@@ -11,8 +11,8 @@ import { KEY, SETUP } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
 import {
-  TUNE_SPECS, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
-  setActive, stepTuning, swapTuning, tuneFraction, tuneFromFraction, type ShipTuning, type TuneChange, type TuneId,
+  TUNE_SPECS, SwapPulse, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
+  setActive, stepTuning, swapHoldMs, swapTuning, tuneFraction, tuneFromFraction, type ShipTuning, type TuneChange, type TuneId,
 } from "./tuning";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -157,6 +157,31 @@ function applyChange(ch: TuneChange, id?: TuneId) {
   if (changed) flashTune(id);
 }
 function turning() { return !!client && (client.keyDown(KEY.TURN_LEFT) || client.keyDown(KEY.TURN_RIGHT)); }
+const swapPulse = new SwapPulse();
+let swapTimer = 0;
+function stopSwapPulse() { clearTimeout(swapTimer); swapTimer = 0; swapPulse.reset(); }
+/** Hold SWAP_SETTINGS across a server tick. Releasing it in this same turn is invisible: the server keeps the latest bitmap. */
+function serverSwap() {
+  if (!client || client.phase !== "playing" || !swapPulse.press()) return;
+  const c = client;
+  if (!held.has("Escape")) c.setKey(KEY.SWAP_SETTINGS, true);
+  const ms = swapHoldMs(c.setup?.fps ?? 14);
+  const againLater = () => {
+    swapTimer = window.setTimeout(() => {
+      swapTimer = 0;
+      if (c.phase !== "playing" || turning()) { swapPulse.reset(); return; }
+      serverSwap();
+    }, ms);
+  };
+  swapTimer = window.setTimeout(() => {
+    swapTimer = 0;
+    const again = swapPulse.release();
+    if (!held.has("Escape")) c.setKey(KEY.SWAP_SETTINGS, false);
+    if (!again) return;
+    if (c.phase !== "playing" || turning()) { swapPulse.reset(); return; }
+    againLater();
+  }, ms);
+}
 /** Local half of Escape / the bank button. Skipped while turning: the server ignores SWAP_SETTINGS then too. */
 function localSwap() {
   if (turning()) return;
@@ -220,9 +245,9 @@ function mountTune() {
   alt.addEventListener("pointerdown", e => {
     if (e.button !== 0) return;
     keep(e);
-    if (turning()) return;
-    if (client && client.phase === "playing") { client.setKey(KEY.SWAP_SETTINGS, true); client.setKey(KEY.SWAP_SETTINGS, false); }
+    if (turning() || held.has("Escape")) return;
     localSwap();
+    serverSwap();
   });
   setTuneShown(tuneShown, false); paintTune();
 }
@@ -305,7 +330,7 @@ function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
-  R.reset(); held.clear(); hud.talk = null; joinedAt = 0;
+  R.reset(); held.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
 function overlay(mode: "connecting" | "error" | null, msg = "") {
@@ -380,7 +405,7 @@ addEventListener("keydown", e => {
     else if (e.key.length === 1 && hud.talk.length < 79) hud.talk += e.key;
     return;
   }
-  if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); hud.talk = ""; return; }
+  if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); stopSwapPulse(); hud.talk = ""; return; }
   if (e.code === "Slash" && e.shiftKey) { toggleKeys(); return; }
   const adj = tuneKey(e);
   if (adj) {
@@ -394,7 +419,7 @@ addEventListener("keydown", e => {
   const b = BINDINGS[e.code]; if (!b || e.metaKey) return;
   e.preventDefault(); if (e.repeat) return;
   held.add(e.code); for (const k of b) client.setKey(k, true);
-  if (b.includes(KEY.SWAP_SETTINGS)) localSwap();
+  if (b.includes(KEY.SWAP_SETTINGS) && !swapPulse.down) localSwap();
 });
 /** Release a held key code (and the key bits no other held key still asks for). */
 function release(code: string) {
@@ -410,7 +435,7 @@ addEventListener("keyup", e => {
   e.preventDefault(); release(e.code);
 }, true);
 /** Focus/visibility loss: no keyup will come for keys held now, so drop every key bit and tell the server at once. */
-function releaseAll() { held.clear(); client?.clearKeys(true); }
+function releaseAll() { held.clear(); client?.clearKeys(true); stopSwapPulse(); }
 addEventListener("blur", releaseAll);
 document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
 addEventListener("pagehide", releaseAll);

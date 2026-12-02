@@ -19,7 +19,7 @@ import { ballTethers } from "../client/src/render";
 import { BINDINGS, HELP, helpHTML, keycaps, tuneKey } from "../client/src/input";
 import { KEY } from "../client/src/net/proto";
 import {
-  applyTuneDelta, defaultTuning, quantizeTune, reconcileTuning, stepTuning, swapTuning, tuneFromFraction, TUNE_BY_ID,
+  applyTuneDelta, defaultTuning, quantizeTune, reconcileTuning, stepTuning, swapHoldMs, swapTuning, SwapPulse, tuneFromFraction, TUNE_BY_ID,
 } from "../client/src/tuning";
 import "./infinity";
 
@@ -736,6 +736,21 @@ test("ship tuning: clamp, step, drag, swap and server sync, with no message-log 
 
   assert.deepEqual(log, [], "tuning tweaks write no message-log lines");
   for (const c of [ch, swapped, echo, flipped, adopted]) assert.deepEqual([...c.messages], []);
+});
+
+test("bank button holds SWAP_SETTINGS across a tick instead of releasing in the same turn", () => {
+  assert.equal(swapHoldMs(14), 215);
+  assert.equal(swapHoldMs(50), 120);
+  assert.equal(swapHoldMs(Number.NaN), swapHoldMs(14));
+  const p = new SwapPulse();
+  assert.equal(p.press(), true); assert.equal(p.down, true);
+  assert.equal(p.press(), false, "a second click while the key is down must not release it");
+  assert.equal(p.down, true);
+  assert.equal(p.release(), true, "the queued click gets its own rising edge after a gap");
+  assert.equal(p.down, false);
+  assert.equal(p.press(), true);
+  assert.equal(p.release(), false);
+  p.press(); p.reset(); assert.equal(p.down, false); assert.equal(p.release(), false);
 });
 
 test("setTuning clamps, sends only the changed packets, and swapTuning sends nothing", () => {
