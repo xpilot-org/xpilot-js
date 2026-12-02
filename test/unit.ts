@@ -16,7 +16,8 @@ import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/ut
 import { PKT } from "../client/src/net/proto";
 import { TileCache } from "../client/src/tiles";
 import { ballTethers } from "../client/src/render";
-import { BINDINGS, HELP, helpHTML, keycaps, tuneKey } from "../client/src/input";
+import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keycaps, tuneKey, wantsHelpToggle } from "../client/src/input";
+import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
 import "./infinity";
 
@@ -699,6 +700,58 @@ test("HELP lists both power directions and helpHTML is a sectioned two-column ov
   assert.doesNotMatch(keycaps("/"), />or</);
   assert.match(keycaps("0 / 9 / 8"), /ksep">or<\/i>/);
   assert.match(helpHTML(), /<kbd>\/<\/kbd>/);
+});
+
+test("legend keycaps are read from BINDINGS and pref overrides, not a stale copy", () => {
+  const html = helpHTML();
+  for (const code of Object.keys(BINDINGS)) {
+    const label = codeLabel(code).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    assert.match(html, new RegExp(`<kbd>${label}</kbd>`), code);
+  }
+  const moved = buildHelp(applyBindings(BINDINGS, { KeyA: [KEY.THRUST], KeyQ: [] }));
+  const turn = moved.flatMap(s => s.rows).find(([, action]) => action === "turn left");
+  const thrust = moved.flatMap(s => s.rows).find(([, action]) => action === "thrust");
+  assert.ok(turn && !turn[0].split(" / ").includes("A"));
+  assert.match(turn![0], /←/);
+  assert.match(thrust![0], /(^| \/ )A( \/ |$)/);
+  assert.equal(moved.some(s => s.rows.some(([k]) => k.split(" / ").includes("Q"))), false);
+  assert.equal(BINDINGS.KeyA[0], KEY.TURN_LEFT);
+  assert.equal(BINDINGS.KeyQ[0], KEY.HYPERJUMP);
+  const cloaked = helpHTML(applyBindings(BINDINGS, prefBindings({ KeyZ: [KEY.CLOAK], nope: "x", bad: [1.5], gone: [] })));
+  assert.match(cloaked, /<kbd>Z<\/kbd>[^]*cloak|cloak[^]*<kbd>Z<\/kbd>/);
+  const zRow = buildHelp(applyBindings(BINDINGS, prefBindings({ KeyZ: [KEY.CLOAK] }))).flatMap(s => s.rows).find(([, a]) => a === "cloak");
+  assert.match(zRow![0], /Z/);
+  assert.match(helpHTML({ F13: [99] }), /<kbd>F13<\/kbd>/);
+  assert.match(helpHTML({ F13: [99] }), /key 99/);
+  assert.deepEqual(prefBindings(undefined), {});
+  assert.deepEqual(prefBindings({ KeyA: [1, 2], nope: "x", bad: [1, "z"], empty: [] }), { KeyA: [1, 2], empty: [] });
+});
+
+test("? toggles the Controls overlay and is ignored while typing or chatting", () => {
+  const box = { tagName: "div", getAttribute: (n: string) => n === "role" ? "textbox" : null };
+  assert.equal(isTypingTarget(null), false);
+  assert.equal(isTypingTarget({ tagName: "input" }), true);
+  assert.equal(isTypingTarget({ tagName: "TEXTAREA" }), true);
+  assert.equal(isTypingTarget({ tagName: "INPUT", type: "checkbox" }), false);
+  assert.equal(isTypingTarget({ tagName: "div", isContentEditable: true }), true);
+  assert.equal(isTypingTarget(box), true);
+  assert.equal(isTypingTarget({ tagName: "button" }), false);
+  assert.equal(blocksHelpShortcut(null, true), true);
+  assert.equal(blocksHelpShortcut({ tagName: "canvas" }, false), false);
+  assert.equal(wantsHelpToggle({ key: "?" }, false), true);
+  assert.equal(wantsHelpToggle({ key: "?" }, true), false);
+  assert.equal(wantsHelpToggle({ key: "?", repeat: true }, false), false);
+  assert.equal(wantsHelpToggle({ key: "?", ctrlKey: true }, false), false);
+  assert.equal(wantsHelpToggle({ key: "/" }, false), false);
+  assert.equal(helpGesture({ key: "?" }, false), "toggle");
+  assert.equal(helpGesture({ key: "?" }, true), null);
+  assert.equal(helpGesture({ key: "Escape" }, false), "dismiss");
+  assert.equal(helpGesture({ key: "Escape" }, true), null);
+  assert.equal(helpGesture({ key: "a" }, false), null);
+  assert.equal(helpOpenAfter(false, "toggle"), true);
+  assert.equal(helpOpenAfter(true, "toggle"), false);
+  assert.equal(helpOpenAfter(true, "dismiss"), false);
+  assert.equal(helpOpenAfter(false, "dismiss"), false);
 });
 
 import "./smooth";
