@@ -17,6 +17,7 @@ import { PKT } from "../client/src/net/proto";
 import { TileCache } from "../client/src/tiles";
 import { ballTethers } from "../client/src/render";
 import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keycaps, tuneKey, wantsHelpToggle } from "../client/src/input";
+import { gamepadBits, heldByOther } from "../client/src/gamepad";
 import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
 import {
@@ -874,6 +875,32 @@ test("? toggles the Controls overlay and is ignored while typing or chatting", (
   assert.equal(helpOpenAfter(true, "toggle"), false);
   assert.equal(helpOpenAfter(true, "dismiss"), false);
   assert.equal(helpOpenAfter(false, "dismiss"), false);
+});
+
+test("gamepadBits: stick/d-pad turn with a 0.25 dead zone, A/trigger thrust, X/bumper fire, empty snapshot sets nothing", () => {
+  const gp = (axes: number[], pressed: number[] = []) =>
+    ({ axes, buttons: Array.from({ length: 16 }, (_, i) => ({ pressed: pressed.includes(i) })) });
+  assert.deepEqual(gamepadBits(null), []);
+  assert.deepEqual(gamepadBits(undefined), []);
+  assert.deepEqual(gamepadBits(gp([0, 0])), []);
+  assert.deepEqual(gamepadBits(gp([-0.2, 0])), []);   // inside the dead zone: nothing
+  assert.deepEqual(gamepadBits(gp([0.2, 0])), []);
+  assert.deepEqual(gamepadBits(gp([-0.3, 0])), [KEY.TURN_LEFT]);
+  assert.deepEqual(gamepadBits(gp([0.3, 0])), [KEY.TURN_RIGHT]);
+  assert.deepEqual(gamepadBits(gp([0, 0], [14])), [KEY.TURN_LEFT]);   // d-pad left
+  assert.deepEqual(gamepadBits(gp([0, 0], [15])), [KEY.TURN_RIGHT]);   // d-pad right
+  assert.deepEqual(gamepadBits(gp([-0.3, 0], [14])), [KEY.TURN_LEFT]);   // stick and d-pad agree
+  assert.deepEqual(gamepadBits(gp([0, 0], [0])), [KEY.THRUST]);   // A
+  assert.deepEqual(gamepadBits(gp([0, 0], [7])), [KEY.THRUST]);   // right trigger
+  assert.deepEqual(gamepadBits(gp([0, 0], [2])), [KEY.FIRE_SHOT]);   // X
+  assert.deepEqual(gamepadBits(gp([0, 0], [5])), [KEY.FIRE_SHOT]);   // right bumper
+  assert.deepEqual(new Set(gamepadBits(gp([-0.3, 0], [0, 2]))), new Set([KEY.TURN_LEFT, KEY.THRUST, KEY.FIRE_SHOT]));
+});
+
+test("heldByOther: a bit survives if any other held key's bits still include it", () => {
+  assert.equal(heldByOther(KEY.THRUST, []), false);
+  assert.equal(heldByOther(KEY.THRUST, [[KEY.TURN_LEFT]]), false);
+  assert.equal(heldByOther(KEY.THRUST, [[KEY.TURN_LEFT], [KEY.THRUST, KEY.FIRE_SHOT]]), true);
 });
 
 import "./smooth";

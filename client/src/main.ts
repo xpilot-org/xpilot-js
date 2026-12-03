@@ -6,6 +6,7 @@ import { parseJoinTarget, type JoinTarget } from "./net/target";
 import type { InfinityWebSocketTransport } from "./net/infinity";
 import { Renderer, Hud } from "./render";
 import { BINDINGS, STARTER, applyBindings, blocksHelpShortcut, helpGesture, helpHTML, helpOpenAfter, keycaps, tuneKey } from "./input";
+import { gamepadBits, heldByOther } from "./gamepad";
 import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
 import { GameMap } from "./net/map";
@@ -323,7 +324,7 @@ function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
-  R.reset(); held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
+  R.reset(); held.clear(); heldBits.clear(); gpBits.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
 function overlay(mode: "connecting" | "error" | null, msg = "") {
@@ -416,7 +417,7 @@ addEventListener("keydown", e => {
     else if (e.key.length === 1 && hud.talk.length < 79) hud.talk += e.key;
     return;
   }
-  if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = ""; return; }
+  if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); heldBits.clear(); gpBits.clear(); stopSwapPulse(); hud.talk = ""; return; }
   const adj = tuneKey(e);
   if (adj) {
     e.preventDefault();
@@ -439,7 +440,7 @@ function release(code: string) {
   heldBits.delete(code);
   for (const k of bits) {
     if (k === KEY.SWAP_SETTINGS && swapPulse.down) continue;
-    if (![...heldBits.values()].some(h => h.includes(k))) client.setKey(k, false);
+    if (!gpBits.has(k) && !heldByOther(k, heldBits.values())) client.setKey(k, false);
   }
 }
 const SHIFTS = ["ShiftLeft", "ShiftRight"];
@@ -450,8 +451,20 @@ addEventListener("keyup", e => {
   if (!client || (!held.has(e.code) && !liveBindings()[e.code])) return;
   e.preventDefault(); release(e.code);
 }, true);
+// ---------------------------------------------------------------- gamepad: polled once per frame, OR'd with the keyboard bits
+let gpBits = new Set<number>();
+function pollGamepad() {
+  // blurred/hidden/chat already released every bit (see releaseAll/KeyM below) — don't let a still-held pad reassert it
+  if (!client || document.hidden || !document.hasFocus() || hud.talk !== null) return;
+  let gp: Gamepad | null = null;
+  for (const p of navigator.getGamepads ? navigator.getGamepads() : []) if (p?.mapping === "standard") { gp = p; break; }
+  const next = new Set(gamepadBits(gp));
+  for (const k of next) if (!gpBits.has(k)) client.setKey(k, true);
+  for (const k of gpBits) if (!next.has(k) && !heldByOther(k, heldBits.values())) client.setKey(k, false);
+  gpBits = next;
+}
 /** Focus/visibility loss: no keyup will come for keys held now, so drop every key bit and tell the server at once. */
-function releaseAll() { held.clear(); heldBits.clear(); client?.clearKeys(true); stopSwapPulse(); }
+function releaseAll() { held.clear(); heldBits.clear(); gpBits.clear(); client?.clearKeys(true); stopSwapPulse(); }
 addEventListener("blur", releaseAll);
 document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
 addEventListener("pagehide", releaseAll);
@@ -503,6 +516,7 @@ function loop(now: number) {
       : "";
     Object.assign(dbg, { fps: hud.fps, serverFps: hud.serverFps, ping: hud.ping, kbps: hud.kbps, frames: stats.serverFrames, self: frame?.self ?? null, transport: transport?.label || "" });
   }
+  pollGamepad();
   hud.thrusting = !!client && client.keyDown(KEY.THRUST) && !!frame?.self && frame.self.fuelSum > 0;
   hud.hint = null;
   const playing = previewing || client?.phase === "playing";
