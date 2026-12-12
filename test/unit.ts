@@ -2,7 +2,7 @@
 import test from "node:test"; import assert from "node:assert/strict";
 import fs from "node:fs"; import crypto from "node:crypto"; import dgram from "node:dgram";
 import { spawn } from "node:child_process"; import { WebSocket } from "ws";
-import { Reader, Writer } from "../client/src/net/buf";
+import { Incomplete, Reader, Writer } from "../client/src/net/buf";
 import { uncompressMap, GameMap } from "../client/src/net/map";
 import { PolyMap, encodePolyMap, STYLE } from "../client/src/net/polymap";
 import { ClassicClient, decodeSelfItems, itemPickups } from "../client/src/net/classic";
@@ -27,6 +27,24 @@ import "./infinity";
 test("buf round-trip", () => {
   const w = new Writer(); w.c(7); w.h(-2); w.l(0x4501f4ed); w.s("pilot");
   const r = new Reader(w.take()); assert.equal(r.u8(), 7); assert.equal(r.i16(), -2); assert.equal(r.u32(), 0x4501f4ed); assert.equal(r.str(80), "pilot");
+});
+
+test("buf Reader bounds: negative, non-integer and truncated lengths throw Incomplete", () => {
+  const r = new Reader(new Uint8Array([1, 2, 3, 4]), 2);
+  for (const n of [-1, -2, 0.5, 1.5, NaN, Infinity, 3]) {
+    assert.throws(() => r.need(n), Incomplete); assert.throws(() => r.bytes(n), Incomplete); assert.equal(r.p, 2);
+  }
+  r.need(0); r.need(2); assert.deepEqual([...r.bytes(2)], [3, 4]); assert.equal(r.left, 0);
+  assert.throws(() => r.u8(), Incomplete);
+});
+
+test("buf Reader.str: UTF-8 when valid, Latin-1 fallback, max-length truncation", () => {
+  const rd = (a: number[], max?: number) => { const r = new Reader(new Uint8Array(a)); return [r.str(max), r.p] as const; };
+  assert.deepEqual(rd([0x42, 0x6a, 0xc3, 0xb8, 0x72, 0x6e, 0, 9]), ["Bjørn", 7]);
+  assert.deepEqual(rd([0x42, 0x6a, 0xf8, 0x72, 0x6e, 0]), ["Bjørn", 6]);
+  assert.deepEqual(rd([0x61, 0x62, 0x63, 0x64, 0], 3), ["ab", 5]);
+  assert.deepEqual(rd([0xc3, 0xb8, 0xc3, 0xb8, 0xc3, 0xb8, 0], 3), ["øø", 7]);
+  assert.throws(() => new Reader(new Uint8Array([0x61, 0x62])).str(), Incomplete);
 });
 
 test("map RLE matches C Uncompress_map byte-for-byte (Tournament @ game1)", () => {
