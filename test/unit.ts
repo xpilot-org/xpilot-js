@@ -48,7 +48,10 @@ test("gateway: never an open relay", async t => {
   const login = dgram.createSocket("udp4"); await new Promise<void>(r => login.bind(0, "127.0.0.1", () => r()));
   const loginPort = (login.address() as any).port; login.on("message", () => seen.push(loginPort));
   fake.on("message", (m, rinfo) => { seen.push(contact);  // reply like a server: ENTER_GAME SUCCESS + login port
-    const b = Buffer.alloc(10); b.writeUInt32BE(0x4501f4ed, 0); b[4] = 0x00; b[5] = 0; b.writeUInt16BE(loginPort, 6); fake.send(b.subarray(0, 8), rinfo.port, rinfo.address); });
+    const b = Buffer.alloc(10); b.writeUInt32BE(0x4501f4ed, 0); b[4] = 0x00; b[5] = 0; b.writeUInt16BE(loginPort, 6);
+    // Reply from the same bound port, on a CONNECTED socket: a sandboxed host's UDP broker refuses a
+    // destination-bearing sendto on an unconnected one (the real server sits outside the sandbox).
+    fake.connect(rinfo.port, rinfo.address, () => fake.send(b.subarray(0, 8))); });
   const gw = spawn(process.execPath, ["gateway/server.mjs"], { env: { ...process.env, PORT: "8197", STATIC_HOSTS: "127.0.0.1", META: "127.0.0.1:9", REFRESH_SECS: "3600" }, stdio: "ignore" });
   t.after(() => { gw.kill(); fake.close(); login.close(); });
   await new Promise(r => setTimeout(r, 700));

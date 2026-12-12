@@ -110,24 +110,33 @@ function session(ws, ip, host, addr, contactPort) {
   sessions.add(ws); perIp.set(ip, (perIp.get(ip) || 0) + 1);
   const ports = new Set([contactPort]);            // destination ports this session may use
   const pps = bucket(PPS), bps = bucket(BPS);
-  let udp = null, last = Date.now(), up = 0, down = 0, dropped = 0;
-  const open = () => {
-    if (udp) try { udp.close(); } catch {}
-    const s = udp = dgram.createSocket("udp4");
-    s.on("error", e => { log(`[${id}] udp error ${e.message}`); });
+  // One CONNECTED socket per destination port, never a destination-bearing sendto on an unconnected
+  // one: a sandboxed host's UDP broker (OpenShell) refuses the latter, and connecting also pins each
+  // socket's replies to the peer instead of trusting a source address.
+  let sockets = new Map(), last = Date.now(), up = 0, down = 0, dropped = 0;
+  const closeAll = () => { for (const s of sockets.values()) try { s.close(); } catch {} sockets = new Map(); };
+  const openPort = port => {
+    if (sockets.has(port)) return sockets.get(port);
+    const s = dgram.createSocket("udp4");
+    sockets.set(port, s);
+    s.on("error", e => { log(`[${id}] udp ${port} error ${e.message}`); });
     s.on("message", (m, r) => {
-      if (s !== udp || r.address !== addr || m.length > 65000) return;
+      if (sockets.get(port) !== s || r.address !== addr || m.length > 65000) return;
       // Learn the login port from the server's ENTER_GAME reply on the contact port (magic, 0x00, SUCCESS, port).
-      if (r.port === contactPort && m.length >= 8 && m.readUInt16BE(2) === 0xf4ed && m[4] === 0x00 && m[5] === 0x00) {
-        const lp = m.readUInt16BE(6); if (lp >= 1024) ports.add(lp);
+      if (port === contactPort && m.length >= 8 && m.readUInt16BE(2) === 0xf4ed && m[4] === 0x00 && m[5] === 0x00) {
+        const lp = m.readUInt16BE(6); if (lp >= 1024 && !ports.has(lp)) { ports.add(lp); openPort(lp); }
       }
-      ports.add(r.port);
       if (ws.bufferedAmount > 512 * 1024) { dropped++; return; }   // slow consumer: drop, it's UDP anyway
-      const out = Buffer.allocUnsafe(m.length + 2); out.writeUInt16BE(r.port, 0); m.copy(out, 2);
+      const out = Buffer.allocUnsafe(m.length + 2); out.writeUInt16BE(port, 0); m.copy(out, 2);
       down += m.length; ws.send(out, { binary: true });
     });
-    s.bind(0, () => { try { ws.send(JSON.stringify({ op: "hello", host, ip: addr, port: contactPort, local: s.address().port })); } catch {} });
+    s.connect(port, addr, () => {
+      if (sockets.get(port) !== s || port !== contactPort) return;
+      try { ws.send(JSON.stringify({ op: "hello", host, ip: addr, port: contactPort, local: s.address().port })); } catch {}
+    });
+    return s;
   };
+  const open = () => { closeAll(); ports.clear(); ports.add(contactPort); openPort(contactPort); };
   open();
   log(`[${id}] open ${ip} -> ${host} (${addr}):${contactPort}`);
   ws.on("error", e => { log(`[${id}] ws error ${e.message}`); });   // e.g. a frame over maxPayload: ws closes it; never crash
@@ -144,11 +153,12 @@ function session(ws, ip, host, addr, contactPort) {
     if (!ports.has(port)) { dropped++; return; }
     if (!pps(1) || !bps(data.length - 2)) { dropped++; return; }
     up += data.length - 2;
-    udp.send(data.subarray(2), port, addr);
+    const s = sockets.get(port); if (!s) { dropped++; return; }
+    s.send(data.subarray(2), err => { if (err) dropped++; });
   });
   const idle = setInterval(() => { if (Date.now() - last > IDLE_MS) ws.close(4408, "Disconnected after being idle."); }, 5000);
   ws.on("close", () => {
-    clearInterval(idle); try { udp.close(); } catch {}
+    clearInterval(idle); closeAll();
     sessions.delete(ws); const n = (perIp.get(ip) || 1) - 1; n ? perIp.set(ip, n) : perIp.delete(ip);
     log(`[${id}] close up=${up}B down=${down}B dropped=${dropped}`);
   });
