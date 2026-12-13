@@ -58,15 +58,21 @@ export function deriveAudioSignals(frame: Pick<Frame, "self" | "balls">, players
   return { state, tokens, snapshot: state.lowFuel ? "low_fuel" : state.locked || ballState !== "none" ? "combat" : "normal" };
 }
 /** Classic PKT_AUDIO sound ids (server sounds.h order, subset) → semantic tokens. */
-const LEGACY: Record<number, string> = { 1: "weapon.fire", 2: "weapon.fire", 3: "weapon.fire", 4: "weapon.fire", 5: "ship.explode", 13: "ship.thrust" };
+const LEGACY: Record<number, string> = { 1: "weapon.fire", 2: "weapon.fire", 3: "weapon.fire", 4: "weapon.fire", 5: "ship.explode", 13: "ship.wall_hit", 23: "ship.thrust" };
 export function legacyAudioToken(soundType: number): string | null { return LEGACY[soundType] ?? null; }
+/** PKT_AUDIO volume (0–100) → a [0, 1] per-play gain scale. */
+export const legacyAudioScale = (vol: number) => Math.min(1, Math.max(0, vol / 100)) || 0;
+/** Audio assets sit beside the bundle, so `/join/app.js` → `/join/audio/` and `/app.js` → `/audio/`. */
+export const audioBaseUrl = (scriptUrl: string) => new URL("audio/", scriptUrl).href;
 
 /** Web Audio playback: master ← world/HUD buses, snapshots, looping stems, round-robin + jitter, synth fallback. */
 export class AudioEngine {
   ctx: AudioContext | null = null; pack: AudioPackManifest | null = null; snapshot = "normal";
   private master?: GainNode; private buses: Record<string, GainNode> = {}; private stemBus?: GainNode;
   private buffers = new Map<string, AudioBuffer | null>(); private rr = new Map<string, number>(); private last = new Map<string, number>();
-  constructor(public prefs: AudioPrefs, private base = "audio/") {}
+  private stems: AudioBufferSourceNode[] = [];
+  constructor(public prefs: AudioPrefs, private base = audioBaseUrl(globalThis.location?.href ?? "http://localhost/")) {}
+  resolveAssetUrl(src: string, pack = this.pack) { return new URL(`${pack?.id}/${src}`, this.base).href; }
   /** Call from a user gesture: browsers only start audio after one. */
   unlock() {
     const AC = (globalThis as any).AudioContext ?? (globalThis as any).webkitAudioContext;
@@ -78,19 +84,20 @@ export class AudioEngine {
     if (this.ctx?.state === "suspended") void this.ctx.resume();
   }
   setPrefs(p: AudioPrefs) { this.prefs = p; if (this.master) this.master.gain.value = p.muted ? 0 : p.volume; }
-  setPack(pack: AudioPackManifest | null) { this.pack = pack; this.load(); }
+  setPack(pack: AudioPackManifest | null) { this.stopStems(); this.pack = pack; this.setSnapshot(this.snapshot); this.load(); }
+  stopStems() { for (const s of this.stems) { try { s.stop(); } catch {} s.disconnect(); } this.stems = []; }
   setSnapshot(name: string) {
     const s = this.pack?.snapshots?.[name]; this.snapshot = name; if (!s || !this.ctx) return;
     const t = this.ctx.currentTime;
     this.buses.world.gain.setTargetAtTime(s.worldGain, t, 0.15); this.buses.hud.gain.setTargetAtTime(s.hudGain, t, 0.15);
     this.stemBus!.gain.setTargetAtTime(s.stemGain ?? 1, t, 0.15);
   }
-  play(name: string) {
+  play(name: string, scale = 1) {
     const tok = this.pack?.tokens[name], c = this.ctx; if (!tok || !c || this.prefs.muted) return;
     const now = performance.now(); if (now - (this.last.get(name) ?? -1e9) < (tok.cooldownMs ?? 0)) return; this.last.set(name, now);
     const i = this.rr.get(name) ?? 0; this.rr.set(name, i + 1);
-    const g = c.createGain(); g.gain.value = (tok.gain ?? 1) * (1 + (Math.random() * 2 - 1) * (tok.gainJitter ?? 0)); g.connect(this.buses[tok.bus]);
-    const rate = 1 + (Math.random() * 2 - 1) * (tok.pitchJitter ?? 0), buf = tok.srcs.length ? this.buffers.get(tok.srcs[i % tok.srcs.length]) : null;
+    const g = c.createGain(); g.gain.value = scale * (tok.gain ?? 1) * (1 + (Math.random() * 2 - 1) * (tok.gainJitter ?? 0)); g.connect(this.buses[tok.bus]);
+    const rate = 1 + (Math.random() * 2 - 1) * (tok.pitchJitter ?? 0), buf = tok.srcs.length ? this.buffers.get(this.resolveAssetUrl(tok.srcs[i % tok.srcs.length])) : null;
     if (buf) { const s = c.createBufferSource(); s.buffer = buf; s.playbackRate.value = rate; s.connect(g); s.start(); return; }
     if (!tok.synth) return;   // procedural fallback until (or unless) the files load
     const o = c.createOscillator(), t = c.currentTime, d = tok.synth.dur; o.type = tok.synth.wave; o.frequency.value = tok.synth.freq * rate;
@@ -99,15 +106,17 @@ export class AudioEngine {
   private load() {
     const c = this.ctx, p = this.pack; if (!c || !p) return;
     const fetchBuf = (src: string) => {
-      if (this.buffers.has(src)) return Promise.resolve(this.buffers.get(src) ?? null); this.buffers.set(src, null);
-      return fetch(this.base + p.id + "/" + src).then(r => r.arrayBuffer()).then(a => c.decodeAudioData(a))
-        .then(b => (this.buffers.set(src, b), b), () => null);
+      const url = this.resolveAssetUrl(src, p);   // keyed by resolved URL: packs may share relative names
+      if (this.buffers.has(url)) return Promise.resolve(this.buffers.get(url) ?? null); this.buffers.set(url, null);
+      return fetch(url).then(r => r.arrayBuffer()).then(a => c.decodeAudioData(a))
+        .then(b => (this.buffers.set(url, b), b), () => null);
     };
     for (const t of Object.values(p.tokens)) t.srcs.forEach(fetchBuf);
     const stems = Object.values(p.stems ?? {}); if (!stems.length) return;
     Promise.all(stems.map(s => fetchBuf(s.src))).then(bufs => {   // start together so stems stay in sync
+      if (this.pack !== p) return;   // pack switched while loading
       const at = c.currentTime + 0.1;
-      bufs.forEach((b, k) => { if (!b) return; const s = c.createBufferSource(); s.buffer = b; s.loop = stems[k].loop ?? true; s.connect(this.stemBus!); s.start(at); });
+      bufs.forEach((b, k) => { if (!b) return; const s = c.createBufferSource(); s.buffer = b; s.loop = stems[k].loop ?? true; s.connect(this.stemBus!); s.start(at); this.stems.push(s); });
     });
   }
 }

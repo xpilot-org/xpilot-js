@@ -10,7 +10,7 @@ import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { AudioEngine, AUDIO_IDLE, DEFAULT_PACK, deriveAudioSignals, legacyAudioToken, readAudioPrefs, resolveAudioPack, selectAudioPack, type AudioPackManifest } from "./audio";
+import { AudioEngine, AUDIO_IDLE, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, selectAudioPack, type AudioPackManifest } from "./audio";
 import { backAction, joinButtons, type JoinMode } from "./overlay";
 import {
   TUNE_SPECS, SwapPulse, TuneVisibility, pickBank, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
@@ -315,7 +315,7 @@ async function join() {
     const sig = deriveAudioSignals(f, c.players, audioState, c.selfId); audioState = sig.state; sig.tokens.forEach(t => audio.play(t));
     if (sig.snapshot !== audio.snapshot) audio.setSnapshot(sig.snapshot);
   };
-  c.onAudio = type => { const t = legacyAudioToken(type); if (t) audio.play(t); };
+  c.onAudio = (type, vol) => { const t = legacyAudioToken(type); if (t) audio.play(t, legacyAudioScale(vol)); };
   c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
   (window as any).__xpC = c;   // e2e
   c.onPlayers = () => { dbg.players = c.players.size; dbg.selfId = c.selfId; dbg.selfName = c.players.get(c.selfId)?.name || ""; dbg.nick = c.nick; dbg.selfFlagged = c.selfFlagged; };
@@ -337,10 +337,11 @@ function ended(reason: string) {
   else overlay("error", reason || "Could not connect.");
 }
 // Sound: an AudioContext may only start after a user gesture.
-const audio = new AudioEngine(readAudioPrefs(k => getPref(k as never)));
+const audioBase = audioBaseUrl(import.meta.url);   // beside app.js, so /join deployments resolve under /join/
+const audio = new AudioEngine(readAudioPrefs(k => getPref(k as never)), audioBase);
 const audioPacks: Record<string, AudioPackManifest> = {};
 let audioState = AUDIO_IDLE;
-fetch(`audio/${DEFAULT_PACK}/pack.json`).then(r => r.json()).then((p: AudioPackManifest) => { audioPacks[p.id] = p; audio.setPack(resolveAudioPack(p.id, audioPacks)); }, () => {});
+fetch(new URL(`${DEFAULT_PACK}/pack.json`, audioBase)).then(r => r.json()).then((p: AudioPackManifest) => { audioPacks[p.id] = p; audio.setPack(resolveAudioPack(p.id, audioPacks)); }, () => {});
 for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => audio.unlock(), { capture: true });
 function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();

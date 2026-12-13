@@ -24,7 +24,7 @@ import {
   pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
-import { deriveAudioSignals, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest } from "../client/src/audio";
+import { deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest } from "../client/src/audio";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -969,6 +969,36 @@ test("? toggles the Controls overlay and is ignored while typing or chatting", (
 
 import "./smooth";
 
+test("audio: PKT_AUDIO volume scale clamps to [0, 1]; asset base follows the bundle under / and /join", () => {
+  assert.deepEqual([150, 100, 50, 0, -5, NaN].map(legacyAudioScale), [1, 1, 0.5, 0, 0, 0]);
+  assert.equal(audioBaseUrl("https://x.org/app.js?v=1"), "https://x.org/audio/");
+  assert.equal(audioBaseUrl("https://x.org/join/app.js?v=1"), "https://x.org/join/audio/");
+  assert.equal(new URL("vector-arcade/pack.json", audioBaseUrl("https://x.org/sub/join/app.js")).href, "https://x.org/sub/join/audio/vector-arcade/pack.json");
+});
+
+test("audio engine: setPack re-applies snapshot, stops old stems, caches buffers by resolved URL; play scales gain", async () => {
+  const g = globalThis as any, saved = { AC: g.AudioContext, fetch: g.fetch }, fetched: string[] = [], srcs: any[] = [], gains: any[] = [];
+  const param = () => ({ value: 1, setTargetAtTime(v: number) { this.value = v; }, setValueAtTime() {}, exponentialRampToValueAtTime() {} });
+  const node = (extra = {}) => ({ connect() {}, disconnect() { (this as any).off = true; }, ...extra });
+  g.AudioContext = class { currentTime = 0; state = "running"; destination = node();
+    createGain() { const n = node({ gain: param() }); gains.push(n); return n; }
+    createBufferSource() { const s = node({ playbackRate: param(), start() {}, stop() { (this as any).stopped = true; } }); srcs.push(s); return s; }
+    decodeAudioData(a: any) { return Promise.resolve({ a }); } };
+  g.fetch = (u: string) => { fetched.push(u); return Promise.resolve({ arrayBuffer: () => Promise.resolve(u) }); };
+  try {
+    const pk = (id: string, w: number): AudioPackManifest => ({ id, name: id, snapshots: { combat: { worldGain: w, hudGain: 1 } },
+      stems: { bed: { src: "bed.ogg" } }, tokens: { "weapon.fire": { srcs: ["f.ogg"], bus: "world" } } });
+    const e = new AudioEngine({ muted: false, volume: 1 }, "https://x.org/join/audio/"); e.unlock(); e.setSnapshot("combat");
+    const flush = () => new Promise(r => setTimeout(r, 0));
+    e.setPack(pk("a", 0.3)); await flush(); const oldStem = srcs[0];
+    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg");
+    e.setPack(pk("b", 0.6)); assert.equal((e as any).buses.world.gain.value, 0.6, "new pack's snapshot applies immediately");
+    assert.ok(oldStem.stopped && oldStem.off, "previous pack's stems stop"); await flush();
+    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f));
+    e.play("weapon.fire", 0.5); assert.equal(gains.at(-1).gain.value, 0.5);
+  } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
+});
+
 test("audio pack manifest: extends inheritance, cycle safety, fallback, Setup selection + override", () => {
   const va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
   assert.equal(va.id, "vector-arcade");
@@ -998,6 +1028,7 @@ test("audio signals: ball/fuel/speed/lock edges fire once; legacy sound tokens",
   assert.deepEqual(run({ ...self, fuelSum: 100, vx: 15, vy: 12, lockId: 4 }).tokens, []);
   assert.equal(run({ ...self, lockId: 4 }).snapshot, "combat");
   assert.equal(legacyAudioToken(1), "weapon.fire"); assert.equal(legacyAudioToken(5), "ship.explode"); assert.equal(legacyAudioToken(250), null);
+  assert.equal(legacyAudioToken(23), "ship.thrust"); assert.notEqual(legacyAudioToken(13), "ship.thrust");
 });
 test("audio prefs: mute/volume/pack round-trip, volume clamped; engine no-ops headless", () => {
   const store: Record<string, unknown> = {}; const get = (k: string) => store[k], set = (k: string, v: unknown) => { store[k] = v; };
