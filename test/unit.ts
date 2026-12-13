@@ -16,11 +16,12 @@ import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/ut
 import { PKT } from "../client/src/net/proto";
 import { TileCache } from "../client/src/tiles";
 import { ballTethers } from "../client/src/render";
-import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keycaps, tuneKey, wantsHelpToggle } from "../client/src/input";
+import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keycaps, tuneKey, tuneKeycaps, wantsHelpToggle } from "../client/src/input";
 import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
 import {
   applyTuneDelta, defaultTuning, quantizeTune, reconcileTuning, stepTuning, swapHoldMs, swapTuning, SwapPulse, tuneFromFraction, TUNE_BY_ID,
+  pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
 import { deriveAudioSignals, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest } from "../client/src/audio";
@@ -50,7 +51,10 @@ test("gateway: never an open relay", async t => {
   const login = dgram.createSocket("udp4"); await new Promise<void>(r => login.bind(0, "127.0.0.1", () => r()));
   const loginPort = (login.address() as any).port; login.on("message", () => seen.push(loginPort));
   fake.on("message", (m, rinfo) => { seen.push(contact);  // reply like a server: ENTER_GAME SUCCESS + login port
-    const b = Buffer.alloc(10); b.writeUInt32BE(0x4501f4ed, 0); b[4] = 0x00; b[5] = 0; b.writeUInt16BE(loginPort, 6); fake.send(b.subarray(0, 8), rinfo.port, rinfo.address); });
+    const b = Buffer.alloc(10); b.writeUInt32BE(0x4501f4ed, 0); b[4] = 0x00; b[5] = 0; b.writeUInt16BE(loginPort, 6);
+    // Reply from the same bound port, on a CONNECTED socket: a sandboxed host's UDP broker refuses a
+    // destination-bearing sendto on an unconnected one (the real server sits outside the sandbox).
+    fake.connect(rinfo.port, rinfo.address, () => fake.send(b.subarray(0, 8))); });
   const gw = spawn(process.execPath, ["gateway/server.mjs"], { env: { ...process.env, PORT: "8197", STATIC_HOSTS: "127.0.0.1", META: "127.0.0.1:9", REFRESH_SECS: "3600" }, stdio: "ignore" });
   t.after(() => { gw.kill(); fake.close(); login.close(); });
   await new Promise(r => setTimeout(r, 700));
@@ -67,6 +71,57 @@ test("gateway: never an open relay", async t => {
   send(loginPort); await new Promise(r => setTimeout(r, 300));
   assert.ok(seen.includes(contact) && seen.includes(loginPort), "learned login port is relayed");
   send(1234); ws.close();
+});
+
+test("gateway: rebind never crashes on a pending socket, ports are capped", async t => {
+  const fake = dgram.createSocket("udp4"); const seen: string[] = [];
+  await new Promise<void>(r => fake.bind(0, "127.0.0.1", () => r()));
+  const contact = (fake.address() as any).port;
+  const loginA = dgram.createSocket("udp4"), loginB = dgram.createSocket("udp4");
+  await new Promise<void>(r => loginA.bind(0, "127.0.0.1", () => r()));
+  await new Promise<void>(r => loginB.bind(0, "127.0.0.1", () => r()));
+  const portA = (loginA.address() as any).port, portB = (loginB.address() as any).port;
+  loginA.on("message", () => seen.push("a")); loginB.on("message", () => seen.push("b"));
+  fake.on("error", e => { if (e.code !== "ECONNREFUSED") throw e; });   // the rebound session closed its old socket
+  let reply = 0, connectedPort = 0; const announced: number[] = [];
+  // The first datagram only arrives after rebind settles, so `fake` connects once and keeps `contact`:
+  // disconnect() on Linux would reset its bound port.
+  fake.on("message", (_m, rinfo) => { seen.push("contact");   // announce a fresh login port on each reply
+    if (connectedPort && rinfo.port !== connectedPort) return;
+    const lp = reply++ === 0 ? portA : portB;
+    const b = Buffer.alloc(10); b.writeUInt32BE(0x4501f4ed, 0); b[4] = 0; b[5] = 0; b.writeUInt16BE(lp, 6);
+    const reply8 = () => { announced.push(lp); fake.send(b.subarray(0, 8)); };
+    if (connectedPort) reply8(); else { connectedPort = rinfo.port; fake.connect(rinfo.port, rinfo.address, reply8); } });
+  // MAX_PORTS=2: the contact port plus one learned login port; a second announcement must be dropped.
+  const gw = spawn(process.execPath, ["gateway/server.mjs"], { env: { ...process.env, PORT: "8198", STATIC_HOSTS: "127.0.0.1", META: "127.0.0.1:9", REFRESH_SECS: "3600", MAX_PORTS: "2" }, stdio: "ignore" });
+  t.after(() => { gw.kill(); fake.close(); loginA.close(); loginB.close(); });
+  await new Promise(r => setTimeout(r, 700));
+  const status = (qs: string) => new Promise<number>(res => { const ws = new WebSocket(`ws://127.0.0.1:8198/udp?host=127.0.0.1&${qs}`);
+    ws.on("unexpected-response", (_q, rs) => res(rs.statusCode!)); ws.on("open", () => { ws.close(); res(101); }); ws.on("error", () => res(0)); });
+  assert.equal(await status(`port=${contact}.5`), 400, "a non-integer contact port must be refused before any socket is made");
+  const ws = new WebSocket(`ws://127.0.0.1:8198/udp?host=127.0.0.1&port=${contact}`);
+  await new Promise(r => ws.on("message", (d, bin) => { if (!bin) r(0); }));
+  const send = (port: number) => { const b = Buffer.alloc(6); b.writeUInt16BE(port, 0); b.write("ping", 2); ws.send(b); };
+  ws.send(JSON.stringify({ op: "rebind" })); send(contact);   // binary frame in the connect window: must be dropped, not thrown
+  await new Promise(r => setTimeout(r, 400));
+  send(contact); await new Promise(r => setTimeout(r, 300));   // reply announces portA
+  assert.ok(seen.filter(s => s === "contact").length >= 1, "a later send on the fresh contact socket is relayed");
+  send(portA); await new Promise(r => setTimeout(r, 300));     // the one learned port works
+  assert.ok(seen.includes("a"), "the first learned port is relayed");
+  send(contact); await new Promise(r => setTimeout(r, 300));   // this reply announces portB, over the cap
+  send(portB); await new Promise(r => setTimeout(r, 300));
+  assert.ok(announced.includes(portB), "portB announcement received before asserting blocked");
+  assert.ok(!seen.includes("b"), "a port announced past MAX_PORTS is dropped");
+  const hz = await new Promise<string>(res => { const r = new WebSocket("ws://127.0.0.1:8198/udp?host=127.0.0.1&port=" + contact); r.on("open", () => { r.close(); res("alive"); }); r.on("error", () => res("dead")); });
+  assert.equal(hz, "alive", "the gateway survived the rebind window");
+});
+
+test("gateway: an invalid MAX_PORTS exits non-zero at startup", async () => {
+  for (const v of ["0", "abc", "-1", "1.5", "Infinity"]) {
+    const gw = spawn(process.execPath, ["gateway/server.mjs"], { env: { ...process.env, PORT: "8199", NO_ALLOWLIST_REFRESH: "1", MAX_PORTS: v }, stdio: "ignore" });
+    const code = await new Promise<number | null>(r => gw.on("exit", c => r(c)));
+    assert.notEqual(code, 0, `MAX_PORTS=${v} must be rejected`);
+  }
 });
 
 // ---- XPilot NG / TNG polygon protocol ----
@@ -870,6 +925,14 @@ test("#join overlay keeps an unhidden Back escape while connecting; cancelling a
   assert.equal(backAction("error", true), "lobby");
 });
 
+test("#join connecting mode keeps the Cancel button row visible; only #retry is hidden", () => {
+  const css = fs.readFileSync(new URL("../client/public/app.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /#join\[data-mode=connecting\][^{]*\.row\s*\{[^}]*display\s*:\s*none/, "connecting #join must not hide its button row");
+  assert.match(css, /\.card\.mini \.row button\[hidden\]\s*\{\s*display:\s*none;?\s*\}/);
+  assert.equal(joinButtons("connecting").retryHidden, true);
+  assert.equal(joinButtons("connecting").backHidden, false);
+});
+
 test("? toggles the Controls overlay and is ignored while typing or chatting", () => {
   const box = { tagName: "div", getAttribute: (n: string) => n === "role" ? "textbox" : null };
   assert.equal(isTypingTarget(null), false);
@@ -942,4 +1005,51 @@ test("audio prefs: mute/volume/pack round-trip, volume clamped; engine no-ops he
   saveAudioPrefs(set, { muted: true, volume: 3, pack: "ball" }); assert.deepEqual(readAudioPrefs(get), { muted: true, volume: 1, pack: "ball" });
   store.audioVolume = -2; assert.equal(readAudioPrefs(get).volume, 0);
   const e = new AudioEngine(readAudioPrefs(get)); e.unlock(); e.setSnapshot("combat"); e.play("weapon.fire"); assert.equal(e.ctx, null);
+});
+
+test("ship tuning: bank swap between Setting 1 and Setting 2; picking the active bank is a no-op", () => {
+  const t = defaultTuning();
+  assert.equal(pickBank(t, false).tuning, t);
+  const two = pickBank(t, true).tuning;
+  assert.equal(two.alt, true); assert.equal(two.power, 35);
+  assert.equal(pickBank(two, true).tuning, two);
+  assert.equal(pickBank(two, false).tuning.alt, false);
+});
+
+test("ship tuning HUD strip: full labels and live keycaps", () => {
+  assert.deepEqual(TUNE_SPECS.map(s => s.label), ["Thrust power", "Turn speed", "Turn resistance"]);
+  const kc = tuneKeycaps(BINDINGS);
+  assert.equal(kc.swap, "Esc");
+  assert.deepEqual(kc.power, ["Shift −", "Shift ="]); assert.deepEqual(kc.turnspeed, ["−", "="]); assert.deepEqual(kc.turnresistance, ["", ""]);
+  assert.equal(tuneKeycaps(applyBindings(BINDINGS, { Escape: [], KeyY: [KEY.SWAP_SETTINGS] })).swap, "Y");
+  assert.equal(tuneKeycaps(applyBindings(BINDINGS, { Escape: [], Equal: [KEY.SWAP_SETTINGS] })).swap, "Ctrl =");
+});
+
+test("ship tuning strip: compact rule keeps <, bar, value and > inside the 768px strip", () => {
+  const css = fs.readFileSync(new URL("../client/public/app.css", import.meta.url), "utf8");
+  const media = css.match(/@media \(max-width:900px\) \{\n  #tune \.trow \{([^}]*)\}([\s\S]*?)\n\}/);
+  assert.ok(media, "#tune needs a ≤900px compact rule");
+  assert.match(media[2], /#tune \.trow \.tkc \{ display:none; \}/);
+  const tracks = media[1].match(/grid-template-columns:([^;]+);/)![1].split(/ (?![^(]*\))/);
+  const min = tracks.reduce((n, t) => n + Number((t.match(/^minmax\((\d+)px/) ?? t.match(/^(\d+)px/))![1]), 0);
+  const gap = Number(media[1].match(/gap:(\d+)px/)![1]);
+  const inner = (768 - 288 - 244) - 2 * 6 - 2;   // #tune width at 768px, less #tunerows padding and border
+  assert.equal(tracks.length, 5);
+  assert.ok(min + gap * (tracks.length - 1) <= inner, `${min}+gaps must fit ${inner}px`);
+});
+
+test("ship tuning strip auto-hide: 5000ms after poke, held while hovered or dragging", () => {
+  let now = 0; const timers: { at: number; fn: () => void; live: boolean }[] = [];
+  const tick = (ms: number) => { now += ms; for (const t of timers) if (t.live && t.at <= now) { t.live = false; t.fn(); } };
+  const seen: boolean[] = [];
+  const v = new TuneVisibility(on => seen.push(on), (fn, ms) => { const t = { at: now + ms, fn, live: true }; timers.push(t); return () => { t.live = false; }; });
+  assert.equal(TUNE_AUTO_HIDE_MS, 5000);
+  v.poke(); assert.equal(v.shown, true);
+  tick(4999); assert.equal(v.shown, true);
+  v.poke(); tick(4999); assert.equal(v.shown, true, "an adjust or swap restarts the countdown");
+  tick(1); assert.equal(v.shown, false);
+  v.poke(); v.setHover(true); tick(20000); assert.equal(v.shown, true);
+  v.setDrag(true); v.setHover(false); tick(20000); assert.equal(v.shown, true);
+  v.setDrag(false); tick(4999); assert.equal(v.shown, true); tick(1); assert.equal(v.shown, false);
+  assert.deepEqual(seen, [true, false, true, false]);
 });

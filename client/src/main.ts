@@ -5,7 +5,7 @@ import { authority, connectTransport, lookupListing, type DatagramTransport, typ
 import { parseJoinTarget, type JoinTarget } from "./net/target";
 import type { InfinityWebSocketTransport } from "./net/infinity";
 import { Renderer, Hud } from "./render";
-import { BINDINGS, STARTER, applyBindings, blocksHelpShortcut, helpGesture, helpHTML, helpOpenAfter, keycaps, tuneKey } from "./input";
+import { BINDINGS, STARTER, applyBindings, blocksHelpShortcut, helpGesture, helpHTML, helpOpenAfter, keycaps, tuneKey, tuneKeycaps } from "./input";
 import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
 import { GameMap } from "./net/map";
@@ -13,7 +13,7 @@ import { PlayoutClock } from "./clock";
 import { AudioEngine, AUDIO_IDLE, DEFAULT_PACK, deriveAudioSignals, legacyAudioToken, readAudioPrefs, resolveAudioPack, selectAudioPack, type AudioPackManifest } from "./audio";
 import { backAction, joinButtons, type JoinMode } from "./overlay";
 import {
-  TUNE_SPECS, SwapPulse, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
+  TUNE_SPECS, SwapPulse, TuneVisibility, pickBank, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
   setActive, stepTuning, swapHoldMs, swapTuning, tuneFraction, tuneFromFraction, type ShipTuning, type TuneChange, type TuneId,
 } from "./tuning";
 
@@ -132,10 +132,15 @@ function paintTune() {
     const bar = row.querySelector(".tbar");
     if (bar) { bar.setAttribute("aria-valuenow", String(v)); bar.setAttribute("aria-valuetext", `${s.name} ${formatTune(s.id, v)}`); }
   }
-  const alt = $("tunealt");
-  alt.textContent = tuning.alt ? "2" : "1";
-  alt.classList.toggle("on", tuning.alt); alt.setAttribute("aria-pressed", String(tuning.alt));
-  alt.title = tuning.alt ? "Bank 2 in use — Esc swaps back" : "Bank 1 — Esc swaps to the other settings";
+  for (const [id, on] of [["bank1", !tuning.alt], ["bank2", tuning.alt]] as const) {
+    $(id).classList.toggle("on", on); $(id).setAttribute("aria-pressed", String(on));
+  }
+}
+/** Keycaps from the live bindings: the swap key in the bank strip, decrease / increase keys beside each bar. */
+function paintTuneKeys() {
+  const kc = tuneKeycaps(liveBindings());
+  $("swapkc").innerHTML = keycaps(kc.swap);
+  for (const s of TUNE_SPECS) document.querySelectorAll(`#tune [data-id="${s.id}"] .tkc`).forEach((el, i) => { el.innerHTML = keycaps(kc[s.id][i]); });
 }
 const hotTimers = new Map<string, number>();
 function flashTune(id?: TuneId) {
@@ -146,12 +151,8 @@ function flashTune(id?: TuneId) {
     hotTimers.set(k, window.setTimeout(() => row.classList.remove("hot"), 700));
   }
 }
-let peekTimer = 0;
-function peekTune() {
-  const el = $("tune"); if (el.classList.contains("on")) return;
-  el.classList.add("peek"); clearTimeout(peekTimer);
-  peekTimer = window.setTimeout(() => el.classList.remove("peek"), 4000);
-}
+const tuneVis = new TuneVisibility(on => $("tune").classList.toggle("peek", on), (fn, ms) => { const t = window.setTimeout(fn, ms); return () => clearTimeout(t); });
+const peekTune = () => tuneVis.poke();
 /** Apply a tuning change. `messages` is always empty — the bars are the feedback, so nothing is written to the log. */
 function applyChange(ch: TuneChange, id?: TuneId) {
   if (ch.tuning === tuning && !Object.keys(ch.patch).length) return;
@@ -162,6 +163,8 @@ function applyChange(ch: TuneChange, id?: TuneId) {
   noteTuneEdit(); saveTuningPrefs(); paintTune(); peekTune();
   if (changed) flashTune(id);
 }
+/** A held key bound (live, so rebinds count) to SWAP_SETTINGS. */
+const swapHeld = () => [...heldBits.values()].some(b => b.includes(KEY.SWAP_SETTINGS));
 function turning() { return !!client && (client.keyDown(KEY.TURN_LEFT) || client.keyDown(KEY.TURN_RIGHT)); }
 const swapPulse = new SwapPulse();
 let swapTimer = 0;
@@ -174,10 +177,10 @@ function serverSwap() {
   swapTimer = window.setTimeout(() => {
     swapTimer = 0;
     swapPulse.release();
-    if (!held.has("Escape")) c.setKey(KEY.SWAP_SETTINGS, false);
+    if (!swapHeld()) c.setKey(KEY.SWAP_SETTINGS, false);
   }, swapHoldMs(c.setup?.fps ?? 14));
 }
-/** Local half of Escape / the bank button. Skipped while turning: the server ignores SWAP_SETTINGS then too. */
+/** Local half of the swap key / the bank button. Skipped while turning: the server ignores SWAP_SETTINGS then too. */
 function localSwap() {
   if (turning()) return;
   client?.swapTuning();
@@ -199,7 +202,7 @@ function syncReported(self: Pick<Self, "power" | "turnspeed" | "turnresistance">
 let tuneShown = getPref("tunehud") !== false;
 function setTuneShown(on: boolean, save: boolean) {
   tuneShown = on; const el = $("tune"), b = $("tunetog") as HTMLButtonElement;
-  el.classList.toggle("on", on); if (on) el.classList.remove("peek");
+  el.classList.toggle("on", on); if (!on) tuneVis.poke();
   b.setAttribute("aria-pressed", String(on)); b.classList.toggle("on", on);
   if (save) setPref("tunehud", on ? undefined : false);
   b.blur(); canvas.focus({ preventScroll: true });
@@ -229,22 +232,29 @@ function mountTune() {
       const r = bar.getBoundingClientRect(), f = r.width > 0 ? (e.clientX - r.left) / r.width : 0;
       applyChange(setActive(tuning, s.id, tuneFromFraction(s.id, f)), s.id);
     };
-    bar.addEventListener("pointerdown", e => { if (e.button !== 0) return; keep(e); bar.setPointerCapture(e.pointerId); fromEvent(e); });
+    bar.addEventListener("pointerdown", e => { if (e.button !== 0) return; keep(e); bar.setPointerCapture(e.pointerId); tuneVis.setDrag(true); fromEvent(e); });
+    bar.addEventListener("lostpointercapture", () => tuneVis.setDrag(false));
     bar.addEventListener("pointermove", e => { if (bar.hasPointerCapture(e.pointerId)) fromEvent(e); });
     retake(bar);
     const lbl = document.createElement("span"); lbl.className = "tlbl"; lbl.textContent = s.label;
     const val = document.createElement("span"); val.className = "tval";
-    row.append(mk(-1), lbl, bar, val, mk(1)); rows.appendChild(row);
+    const kc = (cls: string) => { const k = document.createElement("span"); k.className = cls; return k; };
+    row.append(kc("tkc r"), mk(-1), lbl, bar, val, mk(1), kc("tkc")); rows.appendChild(row);
   }
-  const alt = $("tunealt") as HTMLButtonElement; alt.tabIndex = -1; retake(alt);
-  alt.addEventListener("pointerdown", e => {
-    if (e.button !== 0) return;
-    keep(e);
-    if (turning() || held.has("Escape") || swapPulse.down) return;
-    localSwap();
-    serverSwap();
-  });
-  setTuneShown(tuneShown, false); paintTune();
+  for (const [id, alt] of [["bank1", false], ["bank2", true], ["tuneswap", null]] as const) {
+    const b = $(id) as HTMLButtonElement; b.tabIndex = -1; retake(b);
+    b.addEventListener("pointerdown", e => {
+      if (e.button !== 0) return;
+      keep(e);
+      if (turning() || swapHeld() || swapPulse.down) return;
+      if (alt !== null && pickBank(tuning, alt).tuning === tuning) return;
+      localSwap();
+      serverSwap();
+    });
+  }
+  const el = $("tune");
+  el.addEventListener("mouseenter", () => tuneVis.setHover(true)); el.addEventListener("mouseleave", () => tuneVis.setHover(false));
+  setTuneShown(tuneShown, false); paintTune(); paintTuneKeys();
 }
 mountTune();
 $("tunetog").onclick = () => setTuneShown(!tuneShown, true);
@@ -298,7 +308,7 @@ async function join() {
   const c = client = new ClassicClient((p, d) => t.send(p, d), { nick, contactPort: target.port, view: { w: view.viewW, h: view.viewH } });
   c.rebind = () => t.rebind();
   c.setTuning(bankOf(tuning)); quietTune(1800);
-  c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); canvas.focus({ preventScroll: true }); } };
+  c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); tuneVis.poke(); canvas.focus({ preventScroll: true }); } };
   c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; audio.setPack(resolveAudioPack(selectAudioPack(m.setup, audioPacks, audio.prefs.pack), audioPacks)); };
   c.onFrame = f => {
     prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f);
@@ -357,7 +367,7 @@ $("leave").onclick = () => { if (previewing) return; leave(); if (underLobby) lo
 $("help").onclick = () => toggleHelp();
 $("helpbox").onclick = () => closeOverlays();
 function liveBindings() { return applyBindings(BINDINGS, prefBindings(getPref("bindings"))); }
-function renderHelp() { $("keys").innerHTML = helpHTML(liveBindings()); }
+function renderHelp() { $("keys").innerHTML = helpHTML(liveBindings()); paintTuneKeys(); }
 renderHelp();
 // bottom-right starter-key card. "?" (header, HUD, or the key) toggles the full Controls overlay;
 // Esc / Close / a click outside dismisses it. The first open retires the starter card.
@@ -424,7 +434,7 @@ addEventListener("keydown", e => {
       applyChange(applyTuneDelta(tuning, adj[0], adj[1]), id);
       return;
     }
-    if (e.code === "Escape" && !e.repeat) { e.preventDefault(); localSwap(); return; }
+    if (liveBindings()[e.code]?.includes(KEY.SWAP_SETTINGS) && !e.repeat) { e.preventDefault(); localSwap(); return; }
   }
   if (!client || client.phase !== "playing" || !$("join").classList.contains("hidden")) return;
   if (hud.talk !== null) {
