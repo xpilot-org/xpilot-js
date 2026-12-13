@@ -116,6 +116,8 @@ export class ClassicClient {
    *  PKT_SELF and no PKT_SELF_ITEMS means an empty inventory (after a death, or the last item used or lost). */
   items: number[] = new Array(32).fill(0); private itemsSeen = false; private frameItems = false;
   onMap: (m: AnyMap) => void = () => {};
+  /** classic PKT_AUDIO: server sound id + volume (0..100) */
+  onAudio?: (soundType: number, volume: number) => void;
   onClose: (reason: string) => void = () => {};
 
   /** Optional: ask the transport for a new local UDP socket (new NAT flows) before a re-join. */
@@ -463,7 +465,7 @@ export class ClassicClient {
       case PKT.EYES: r.u8(); F().eyes = r.i16(); return true;
       case PKT.MODIFIERS: r.u8(); F().modifiers = r.str(); return true;
       case PKT.LOSEITEM: r.u8(); r.u8(); return true;
-      case PKT.AUDIO: r.u8(); r.u8(); r.u8(); return true;
+      case PKT.AUDIO: { r.u8(); const type = r.u8(), vol = r.u8(); this.onAudio?.(type, vol); return true; }
       case PKT.TARGET: { r.u8(); const num = r.u16(), dead = r.u16(), dmg = r.u16(); const t = this.map?.targets[num];
         if (t) { t.deadTime = dead; t.damage = dmg; } if (this.w.length < 500) this.w.c(PKT.ACK_TARGET).l(this.lastLoops).h(num); return true; }
       case PKT.FUEL: { r.u8(); const num = r.u16(), fuel = r.u16(); const fs = this.map?.fuels[num];
