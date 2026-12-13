@@ -921,6 +921,20 @@ test("ship tuning HUD strip: full labels and live keycaps", () => {
   assert.equal(kc.swap, "Esc");
   assert.deepEqual(kc.power, ["Shift −", "Shift ="]); assert.deepEqual(kc.turnspeed, ["−", "="]); assert.deepEqual(kc.turnresistance, ["", ""]);
   assert.equal(tuneKeycaps(applyBindings(BINDINGS, { Escape: [], KeyY: [KEY.SWAP_SETTINGS] })).swap, "Y");
+  assert.equal(tuneKeycaps(applyBindings(BINDINGS, { Escape: [], Equal: [KEY.SWAP_SETTINGS] })).swap, "Ctrl =");
+});
+
+test("ship tuning strip: compact rule keeps <, bar, value and > inside the 768px strip", () => {
+  const css = fs.readFileSync(new URL("../client/public/app.css", import.meta.url), "utf8");
+  const media = css.match(/@media \(max-width:900px\) \{\n  #tune \.trow \{([^}]*)\}([\s\S]*?)\n\}/);
+  assert.ok(media, "#tune needs a ≤900px compact rule");
+  assert.match(media[2], /#tune \.trow \.tkc \{ display:none; \}/);
+  const tracks = media[1].match(/grid-template-columns:([^;]+);/)![1].split(/ (?![^(]*\))/);
+  const min = tracks.reduce((n, t) => n + Number((t.match(/^minmax\((\d+)px/) ?? t.match(/^(\d+)px/))![1]), 0);
+  const gap = Number(media[1].match(/gap:(\d+)px/)![1]);
+  const inner = (768 - 288 - 244) - 2 * 6 - 2;   // #tune width at 768px, less #tunerows padding and border
+  assert.equal(tracks.length, 5);
+  assert.ok(min + gap * (tracks.length - 1) <= inner, `${min}+gaps must fit ${inner}px`);
 });
 
 test("ship tuning strip auto-hide: 5000ms after poke, held while hovered or dragging", () => {

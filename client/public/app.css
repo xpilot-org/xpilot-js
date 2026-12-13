@@ -147,3 +147,9 @@ body.playing #tune.on, body.playing #tune.peek { display:flex; }
 #tune .tfill { position:absolute; left:0; top:0; bottom:0; width:0; border-radius:2px; background:var(--cyan); pointer-events:none; }
 #tune .trow.hot .tfill { background:#f2fdff; box-shadow:0 0 8px rgba(34,211,238,.85); }
 #tune .trow.hot .tval { color:#fff; }
+/* ≤900px the strip is ~236px at 768: drop the keycap hints and tighten the label so <, bar, value and > all fit */
+@media (max-width:900px) {
+  #tune .trow { grid-template-columns:16px minmax(40px,72px) minmax(20px,1fr) 30px 16px; gap:3px; }
+  #tune .trow .tkc { display:none; }
+  #tune .tlbl { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+}

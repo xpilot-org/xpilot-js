@@ -66,8 +66,8 @@ export function codeLabel(code: string): string {
 }
 /** Keycap text for the tuning strip: the live SWAP_SETTINGS key, and each bar's [decrease, increase] keys (tuneKey). */
 export function tuneKeycaps(bindings: BindingMap): { swap: string; power: [string, string]; turnspeed: [string, string]; turnresistance: [string, string] } {
-  const swap = Object.keys(bindings).filter(c => bindings[c].includes(K.SWAP_SETTINGS)).map(codeLabel);
-  return { swap: swap.join(" / "), power: ["Shift −", "Shift ="], turnspeed: ["−", "="], turnresistance: ["", ""] };
+  const swap = rowLabel(Object.keys(bindings).filter(c => bindings[c].includes(K.SWAP_SETTINGS)));
+  return { swap, power: ["Shift −", "Shift ="], turnspeed: ["−", "="], turnresistance: ["", ""] };
 }
 const sig = (keys: number[]) => keys.slice().sort((a, b) => a - b).join(",");
 /** Keydown takes these before the binding map (fullscreen, talk, zoom), so a pref cannot retarget them.

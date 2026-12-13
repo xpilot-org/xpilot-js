@@ -162,6 +162,8 @@ function applyChange(ch: TuneChange, id?: TuneId) {
   noteTuneEdit(); saveTuningPrefs(); paintTune(); peekTune();
   if (changed) flashTune(id);
 }
+/** A held key bound (live, so rebinds count) to SWAP_SETTINGS. */
+const swapHeld = () => [...heldBits.values()].some(b => b.includes(KEY.SWAP_SETTINGS));
 function turning() { return !!client && (client.keyDown(KEY.TURN_LEFT) || client.keyDown(KEY.TURN_RIGHT)); }
 const swapPulse = new SwapPulse();
 let swapTimer = 0;
@@ -174,10 +176,10 @@ function serverSwap() {
   swapTimer = window.setTimeout(() => {
     swapTimer = 0;
     swapPulse.release();
-    if (!held.has("Escape")) c.setKey(KEY.SWAP_SETTINGS, false);
+    if (!swapHeld()) c.setKey(KEY.SWAP_SETTINGS, false);
   }, swapHoldMs(c.setup?.fps ?? 14));
 }
-/** Local half of Escape / the bank button. Skipped while turning: the server ignores SWAP_SETTINGS then too. */
+/** Local half of the swap key / the bank button. Skipped while turning: the server ignores SWAP_SETTINGS then too. */
 function localSwap() {
   if (turning()) return;
   client?.swapTuning();
@@ -243,7 +245,7 @@ function mountTune() {
     b.addEventListener("pointerdown", e => {
       if (e.button !== 0) return;
       keep(e);
-      if (turning() || held.has("Escape") || swapPulse.down) return;
+      if (turning() || swapHeld() || swapPulse.down) return;
       if (alt !== null && pickBank(tuning, alt).tuning === tuning) return;
       localSwap();
       serverSwap();
@@ -420,7 +422,7 @@ addEventListener("keydown", e => {
       applyChange(applyTuneDelta(tuning, adj[0], adj[1]), id);
       return;
     }
-    if (e.code === "Escape" && !e.repeat) { e.preventDefault(); localSwap(); return; }
+    if (liveBindings()[e.code]?.includes(KEY.SWAP_SETTINGS) && !e.repeat) { e.preventDefault(); localSwap(); return; }
   }
   if (!client || client.phase !== "playing" || !$("join").classList.contains("hidden")) return;
   if (hud.talk !== null) {
