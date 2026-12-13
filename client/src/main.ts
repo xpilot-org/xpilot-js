@@ -5,6 +5,7 @@ import { authority, connectTransport, lookupListing, type DatagramTransport, typ
 import { parseJoinTarget, type JoinTarget } from "./net/target";
 import type { InfinityWebSocketTransport } from "./net/infinity";
 import { Canvas2DRenderer } from "./render";
+import { runHeavyCombatBench } from "./bench";
 import type { Renderer as WorldRenderer, Hud } from "./renderer";
 import { BINDINGS, STARTER, applyBindings, blocksHelpShortcut, helpGesture, helpHTML, helpOpenAfter, keycaps, tuneKey } from "./input";
 import { getPref, setPref, callsign, prefBindings } from "./prefs";
@@ -28,6 +29,7 @@ const R: WorldRenderer = new Canvas2DRenderer(canvas);
 { const z = Number(getPref("zoom")); R.zoom = R.zoomTarget = z > 0 ? R.clampZoom(z) : 1; }
 let view = R.resize();
 (window as any).__xpR = R;   // debug / e2e: camera and smoothed ship state
+(window as any).__xpBench = runHeavyCombatBench;   // perf: __xpBench({ canvas: document.getElementById("c"), frames: 120, neon: true })
 // ---------------------------------------------------------------- look toggles: Neon (bloom + light) and Scenery (stars, nebula, wall texture)
 for (const [id, key] of [["neon", "neon"], ["scenery", "scenery"]] as const) {
   const q = new URLSearchParams(location.search).get(key);

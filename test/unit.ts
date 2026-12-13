@@ -17,6 +17,7 @@ import { PKT } from "../client/src/net/proto";
 import { TileCache } from "../client/src/tiles";
 import { ballTethers, Canvas2DRenderer, Renderer as LegacyRenderer } from "../client/src/render";
 import type { Renderer } from "../client/src/renderer";
+import { runHeavyCombatBench, summarizeFrameTimes } from "../client/src/bench";
 import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keycaps, tuneKey, wantsHelpToggle } from "../client/src/input";
 import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
@@ -926,4 +927,18 @@ test("Renderer: Canvas2DRenderer satisfies the backend-agnostic Renderer contrac
     for (const k of ["fx", "wallStyle", "predictTurns", "navLights", "starfield", "zoom", "turnInput", "inputLagMs"] as const) assert.ok(k in R, k);
     for (const k of ["clampZoom", "setZoom", "resize", "setMap", "reset", "pickup", "draw"] as const) assert.equal(typeof R[k], "function", k);
   } finally { for (const [k, d] of saved) if (d) Object.defineProperty(g, k, d); else delete g[k]; }
+});
+
+test("bench: summarizeFrameTimes gives nearest-rank p50/p95/p99, mean and max", () => {
+  assert.deepEqual(summarizeFrameTimes(Array.from({ length: 100 }, (_, i) => 100 - i)), { count: 100, p50: 50, p95: 95, p99: 99, mean: 50.5, max: 100 });
+  assert.deepEqual(summarizeFrameTimes([]), { count: 0, p50: 0, p95: 0, p99: 0, mean: 0, max: 0 });
+});
+
+test("bench: heavy-combat frame-time baseline through the Renderer (headless, Neon on vs off)", () => {
+  for (const neon of [true, false]) {
+    const r = runHeavyCombatBench({ frames: 40, warmup: 5, neon, wallStyle: "grid" });
+    console.log(`heavy-combat baseline (headless mock Canvas2D, JS/dispatch CPU) ${JSON.stringify(r)}`);
+    for (const k of ["p50", "p95", "p99", "mean", "max"] as const) assert.ok(Number.isFinite(r[k]) && r[k] >= 0, k);
+    assert.equal(r.frames, 40); assert.equal(r.neon, neon); assert.ok(r.drawCalls > 0); assert.ok(r.p50 <= r.p95 && r.p95 <= r.p99 && r.p99 <= r.max);
+  }
 });
