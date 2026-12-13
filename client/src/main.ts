@@ -7,12 +7,12 @@ import type { InfinityWebSocketTransport } from "./net/infinity";
 import { Canvas2DRenderer } from "./render";
 import { runHeavyCombatBench } from "./bench";
 import type { Renderer as WorldRenderer, Hud } from "./renderer";
-import { BINDINGS, STARTER, applyBindings, blocksHelpShortcut, helpGesture, helpHTML, helpOpenAfter, keycaps, tuneKey, tuneKeycaps } from "./input";
+import { BINDINGS, STARTER, applyBindings, chatKey, helpGesture, helpHTML, helpOpenAfter, keyFocus, keycaps, shouldIgnoreGameKey, tuneKey, tuneKeycaps } from "./input";
 import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { AudioEngine, AUDIO_IDLE, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, selectAudioPack, type AudioPackManifest } from "./audio";
+import { AudioEngine, AUDIO_IDLE, audioControls, isMuteShortcut, type AudioPrefs, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, selectAudioPack, type AudioPackManifest } from "./audio";
 import { backAction, joinButtons, type JoinMode } from "./overlay";
 import {
   TUNE_SPECS, SwapPulse, TuneVisibility, pickBank, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
@@ -312,7 +312,7 @@ async function join() {
   c.rebind = () => t.rebind();
   c.setTuning(bankOf(tuning)); quietTune(1800);
   c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); tuneVis.poke(); canvas.focus({ preventScroll: true }); } };
-  c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; audio.setPack(resolveAudioPack(selectAudioPack(m.setup, audioPacks, audio.prefs.pack), audioPacks)); };
+  c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; audioCtl.setup = m.setup; audio.setPack(resolveAudioPack(selectAudioPack(m.setup, audioPacks, audio.prefs.pack), audioPacks)); };
   c.onFrame = f => {
     prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f);
     const sig = deriveAudioSignals(f, c.players, audioState, c.selfId); audioState = sig.state; sig.tokens.forEach(t => audio.play(t));
@@ -344,13 +344,25 @@ const audioBase = audioBaseUrl(import.meta.url);   // beside app.js, so /join de
 const audio = new AudioEngine(readAudioPrefs(k => getPref(k as never)), audioBase);
 const audioPacks: Record<string, AudioPackManifest> = {};
 let audioState = AUDIO_IDLE;
-fetch(new URL(`${DEFAULT_PACK}/pack.json`, audioBase)).then(r => r.json()).then((p: AudioPackManifest) => { audioPacks[p.id] = p; audio.setPack(resolveAudioPack(p.id, audioPacks)); }, () => {});
+function renderAudio(p: AudioPrefs) {   // the #bar toggle and the Controls overlay mirror the same prefs
+  const b = $("mute"), pct = Math.round(p.volume * 100), sel = $("apack") as HTMLSelectElement;
+  b.textContent = p.muted ? "🔇" : "🔊"; b.classList.toggle("on", p.muted); b.setAttribute("aria-pressed", String(p.muted)); b.title = `${p.muted ? "Unmute" : "Mute"} sound (F9)`;
+  ($("amute") as HTMLInputElement).checked = p.muted; ($("avol") as HTMLInputElement).value = String(pct); $("avolv").textContent = `${pct}%`;
+  sel.replaceChildren(new Option("Auto (by map)", ""), ...Object.values(audioPacks).map(k => new Option(k.name, k.id))); sel.value = p.pack && audioPacks[p.pack] ? p.pack : "";
+}
+const audioCtl = audioControls(audio, audioPacks, (k, v) => setPref(k as never, v as never), renderAudio);
+$("mute").onclick = () => audioCtl.toggleMute();
+$("amute").onchange = e => audioCtl.update({ muted: (e.target as HTMLInputElement).checked });
+$("avol").oninput = e => audioCtl.update({ volume: Number((e.target as HTMLInputElement).value) / 100 });
+$("apack").onchange = e => audioCtl.update({ pack: (e.target as HTMLSelectElement).value });
+renderAudio(audio.prefs);
+fetch(new URL(`${DEFAULT_PACK}/pack.json`, audioBase)).then(r => r.json()).then((p: AudioPackManifest) => { audioPacks[p.id] = p; audio.setPack(resolveAudioPack(p.id, audioPacks)); renderAudio(audio.prefs); }, () => {});
 for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => audio.unlock(), { capture: true });
 function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
-  R.reset(); audioState = AUDIO_IDLE; held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
+  R.reset(); audio.stopStems(); audioState = AUDIO_IDLE; audioCtl.setup = null; held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message + Cancel; "error" = message + Retry + Back to servers. */
 function overlay(mode: JoinMode, msg = "") {
@@ -423,12 +435,24 @@ function closeOverlays(): boolean {
 }
 addEventListener("keydown", e => {
   if (e.code === "F11") { e.preventDefault(); toggleFullscreen(); return; }
-  const domTyping = blocksHelpShortcut(e.target as HTMLElement) || blocksHelpShortcut(document.activeElement as HTMLElement);
+  const focus = keyFocus([e.target as HTMLElement, document.activeElement as HTMLElement]);
+  const domTyping = focus === "typing";
   const gesture = helpGesture(e, domTyping || hud.talk !== null);
   if (gesture === "toggle") { e.preventDefault(); toggleHelp(); return; }
   if (gesture === "ignore") { e.preventDefault(); return; }
   if (gesture === "dismiss" && closeOverlays()) { e.preventDefault(); e.stopPropagation(); return; }
+  const chat = chatKey(focus, hud.talk !== null, e.key, hud.talk?.length);
+  if (chat && hud.talk !== null) {   // active chat beats a focused button/slider/checkbox/select
+    e.preventDefault();
+    if (chat === "submit") { if (hud.talk.trim()) client?.talk(hud.talk.trim()); hud.talk = null; }
+    else if (chat === "cancel") hud.talk = null;
+    else if (chat === "erase") hud.talk = hud.talk.slice(0, -1);
+    else if (chat === "type") hud.talk += e.key;
+    return;
+  }
   if (domTyping) return;   // a text field owns the key — never the help shortcut, and never the ship
+  if (isMuteShortcut(e, hud.talk !== null)) { e.preventDefault(); audioCtl.toggleMute(); return; }
+  if (shouldIgnoreGameKey(focus, "keydown") === "ignore") return;   // a native control (slider, checkbox, select, button) owns it
   // the HUD preview has no connection; the bars still follow the same keys
   if (previewing && $("join").classList.contains("hidden") && hud.talk === null) {
     const adj = tuneKey(e);
@@ -441,14 +465,6 @@ addEventListener("keydown", e => {
     if (liveBindings()[e.code]?.includes(KEY.SWAP_SETTINGS) && !e.repeat) { e.preventDefault(); localSwap(); return; }
   }
   if (!client || client.phase !== "playing" || !$("join").classList.contains("hidden")) return;
-  if (hud.talk !== null) {
-    e.preventDefault();
-    if (e.key === "Enter") { if (hud.talk.trim()) client.talk(hud.talk.trim()); hud.talk = null; }
-    else if (e.key === "Escape") hud.talk = null;
-    else if (e.key === "Backspace") hud.talk = hud.talk.slice(0, -1);
-    else if (e.key.length === 1 && hud.talk.length < 79) hud.talk += e.key;
-    return;
-  }
   if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = ""; return; }
   const adj = tuneKey(e);
   if (adj) {
@@ -477,6 +493,10 @@ function release(code: string) {
 }
 const SHIFTS = ["ShiftLeft", "ShiftRight"];
 addEventListener("keyup", e => {
+  if (shouldIgnoreGameKey(keyFocus([e.target as HTMLElement, document.activeElement as HTMLElement]), "keyup") === "release") {
+    if (e.key === "Shift" || SHIFTS.includes(e.code)) SHIFTS.forEach(release); else release(e.code);
+    return;   // drop what this key held, but leave the native control's keyup alone
+  }
   // Shift: release BOTH sides whatever e.code says (one side's keyup can be lost or reported as the other, e.g. after
   // focus left the window mid-press), so a Shift tap always stops thrusting.
   if (e.key === "Shift" || SHIFTS.includes(e.code)) { e.preventDefault(); SHIFTS.forEach(release); return; }

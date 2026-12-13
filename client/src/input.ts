@@ -72,7 +72,7 @@ export function tuneKeycaps(bindings: BindingMap): { swap: string; power: [strin
 const sig = (keys: number[]) => keys.slice().sort((a, b) => a - b).join(",");
 /** Keydown takes these before the binding map (fullscreen, talk, zoom), so a pref cannot retarget them.
  *  Tune keys stay: the plain press tunes the ship and Ctrl reaches the binding, which the legend shows as a chord. */
-const CLAIMED = new Set(["F11", "KeyM", "Digit0", "Digit8", "Digit9"]);
+const CLAIMED = new Set(["F11", "F9", "KeyM", "Digit0", "Digit8", "Digit9"]);
 /** Copy `base`, then apply pilot overrides. An empty list removes that code. Claimed codes are left as the client handles them. */
 export function applyBindings(base: BindingMap, overrides?: BindingMap | null): BindingMap {
   const out: BindingMap = {};
@@ -124,6 +124,7 @@ const SPECS: Spec[] = [
   { section: "View & Game", keys: "Wheel / pinch", phrase: "zoom" },
   { section: "View & Game", keys: "F11 / ⛶", phrase: "full screen" },
   { section: "View & Game", keys: "M", phrase: "talk" },
+  { section: "View & Game", keys: "F9", phrase: "mute / unmute sound" },
   { section: "View & Game", phrase: "close this · swap settings", sets: [[K.SWAP_SETTINGS]] },
   { section: "View & Game", phrase: "self destruct", sets: [[K.SELF_DESTRUCT]] },
   { section: "View & Game", phrase: "pause", sets: [[K.PAUSE]] },
@@ -213,6 +214,37 @@ export function isTypingTarget(el: TypingEl): boolean {
   if (el.isContentEditable) return true;
   const role = (el.getAttribute?.("role") || "").toLowerCase();
   return role === "textbox" || role === "searchbox" || role === "combobox";
+}
+const CONTROL_ROLES = new Set(["button", "checkbox", "switch", "slider", "radio", "spinbutton", "menuitem", "tab", "option", "listbox"]);
+/** Native non-text control (button, checkbox, range, select, ARIA widget): it owns arrows / Space / Enter natively. */
+export function isControlTarget(el: TypingEl): boolean {
+  if (!el) return false;
+  const tag = (el.tagName || "").toUpperCase();
+  if (tag === "BUTTON" || tag === "SELECT") return true;
+  if (tag === "INPUT") return TEXTLESS.has((el.type || "text").toLowerCase());
+  return CONTROL_ROLES.has((el.getAttribute?.("role") || "").toLowerCase());
+}
+export type KeyFocus = "typing" | "control" | "game";
+/** Who owns keys for these focused elements (event target, activeElement). A text field or chat beats a control. */
+export function keyFocus(els: TypingEl[], chatting = false): KeyFocus {
+  if (chatting || els.some(el => isTypingTarget(el) && !isControlTarget(el))) return "typing";
+  return els.some(isControlTarget) ? "control" : "game";
+}
+/** Keydown for the active in-game chat (`hud.talk`). It beats a focused control (Enter must not press the mute button,
+ *  Space must not toggle a checkbox); only a real text field keeps its keys. `null`: chat inactive or a text field owns it. */
+export function chatKey(focus: KeyFocus, chatting: boolean, key: string, talkLen = 0): "submit" | "cancel" | "erase" | "type" | "swallow" | null {
+  if (!chatting || focus === "typing") return null;
+  if (key === "Enter") return "submit";
+  if (key === "Escape") return "cancel";
+  if (key === "Backspace") return "erase";
+  return key.length === 1 && talkLen < 79 ? "type" : "swallow";
+}
+/** Game routing for a key event. `handle`: the ship may take it (and preventDefault). `release`: only drop bits a key
+ *  already asserted, never preventDefault (so focus moving mid-press cannot leave a key stuck). `ignore`: hands off.
+ *  F9 mute and Esc dismissal are checked separately, before this. */
+export function shouldIgnoreGameKey(focus: KeyFocus, type: "keydown" | "keyup"): "handle" | "release" | "ignore" {
+  if (focus === "game") return "handle";
+  return type === "keyup" ? "release" : "ignore";
 }
 /** Text field or the in-game chat composer (`hud.talk`) — both swallow the help shortcut. */
 export function blocksHelpShortcut(el: TypingEl, chatting = false): boolean {

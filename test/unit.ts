@@ -18,7 +18,7 @@ import { TileCache } from "../client/src/tiles";
 import { ballTethers, Canvas2DRenderer, Renderer as LegacyRenderer } from "../client/src/render";
 import type { Renderer } from "../client/src/renderer";
 import { runHeavyCombatBench, summarizeFrameTimes } from "../client/src/bench";
-import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keycaps, tuneKey, tuneKeycaps, wantsHelpToggle } from "../client/src/input";
+import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, chatKey, isControlTarget, isTypingTarget, keyFocus, keycaps, shouldIgnoreGameKey, tuneKey, tuneKeycaps, wantsHelpToggle } from "../client/src/input";
 import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
 import {
@@ -26,7 +26,7 @@ import {
   pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
-import { deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest } from "../client/src/audio";
+import { audioControls, isMuteShortcut, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest } from "../client/src/audio";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -1087,6 +1087,36 @@ test("audio prefs: mute/volume/pack round-trip, volume clamped; engine no-ops he
   const e = new AudioEngine(readAudioPrefs(get)); e.unlock(); e.setSnapshot("combat"); e.play("weapon.fire"); assert.equal(e.ctx, null);
 });
 
+test("audio controls: mute/volume/pack apply live + persist; Auto clears the override; NaN volume rejected; F9 guard", () => {
+  const store: Record<string, unknown> = {}, set = (k: string, v: unknown) => { store[k] = v; }, shown: any[] = [], packs: Record<string, AudioPackManifest> = {
+    "vector-arcade": { id: "vector-arcade", name: "VA", tokens: {} }, ball: { id: "ball", name: "Ball", tokens: {} } };
+  const e = new AudioEngine({ muted: false, volume: 0.7 }), picked: (string | undefined)[] = []; e.setPack = p => { picked.push(p?.id); };
+  const ctl = audioControls(e, packs, set, p => shown.push(p));
+  ctl.update({ pack: "ball" }); assert.deepEqual(picked, [], "no map yet: nothing to re-pick"); assert.equal(store.audioPack, "ball");
+  ctl.setup = { name: "Default", author: "", mode: 0 };
+  ctl.toggleMute(); assert.equal(e.prefs.muted, true); assert.equal(store.audioMuted, true); assert.equal(shown.at(-1).muted, true);
+  ctl.update({ volume: 0.25 }); ctl.update({ volume: NaN }); ctl.update({ volume: 4 });
+  assert.equal(e.prefs.volume, 1); assert.equal(readAudioPrefs(k => store[k]).volume, 1); assert.deepEqual(picked, []);
+  ctl.update({ pack: "vector-arcade" }); ctl.update({ pack: "" });
+  assert.deepEqual(picked, ["vector-arcade", "vector-arcade"]); assert.equal(store.audioPack, undefined); assert.equal(e.prefs.pack, undefined);
+  assert.ok(isMuteShortcut({ code: "F9" }, false)); assert.ok(!isMuteShortcut({ code: "F9" }, true), "chat / text field");
+  assert.ok(!isMuteShortcut({ code: "KeyM" }, false)); assert.ok(!isMuteShortcut({ code: "F9", repeat: true }, false));
+  assert.equal(applyBindings(BINDINGS, { F9: [KEY.FIRE_SHOT] }).F9, undefined, "F9 cannot be rebound");
+});
+test("audio stems: a stem load resolving after stopStems() (leave) never starts playback", async () => {
+  const g = globalThis as any, saved = { AC: g.AudioContext, fetch: g.fetch }, started: any[] = []; let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; }), node = (x = {}) => ({ connect() {}, disconnect() {}, ...x });
+  g.AudioContext = class { currentTime = 0; state = "running"; destination = node(); createGain() { return node({ gain: { value: 1, setTargetAtTime() {} } }); }
+    createBufferSource() { return node({ start() { started.push(this); }, stop() {} }); } decodeAudioData(a: any) { return Promise.resolve({ a }); } };
+  g.fetch = () => gate.then(() => ({ arrayBuffer: () => Promise.resolve(1) }));
+  try {
+    const e = new AudioEngine({ muted: false, volume: 1 }, "https://x.org/audio/"); e.unlock();
+    e.setPack({ id: "a", name: "a", stems: { bed: { src: "bed.ogg" } }, tokens: {} }); e.stopStems();
+    release(); await new Promise(r => setTimeout(r, 5));
+    assert.equal(started.length, 0); assert.equal((e as any).stems.length, 0);
+  } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
+});
+
 test("ship tuning: bank swap between Setting 1 and Setting 2; picking the active bank is a no-op", () => {
   const t = defaultTuning();
   assert.equal(pickBank(t, false).tuning, t);
@@ -1132,4 +1162,47 @@ test("ship tuning strip auto-hide: 5000ms after poke, held while hovered or drag
   v.setDrag(true); v.setHover(false); tick(20000); assert.equal(v.shown, true);
   v.setDrag(false); tick(4999); assert.equal(v.shown, true); tick(1); assert.equal(v.shown, false);
   assert.deepEqual(seen, [true, false, true, false]);
+});
+
+test("focused native controls keep their keys: no game keydown/keyup, but F9 mute and Esc dismiss still work", () => {
+  const range = { tagName: "INPUT", type: "range" }, check = { tagName: "input", type: "checkbox" };
+  const select = { tagName: "SELECT" }, button = { tagName: "button" }, text = { tagName: "INPUT", type: "text" };
+  for (const el of [range, check, select, button]) {
+    assert.equal(isControlTarget(el), true);
+    const focus = keyFocus([el, el]);
+    assert.equal(focus, "control");
+    assert.equal(shouldIgnoreGameKey(focus, "keydown"), "ignore", "ArrowRight on range / Space on checkbox stay native");
+    assert.equal(shouldIgnoreGameKey(focus, "keyup"), "release", "keyup only drops held bits, never preventDefault");
+    assert.ok(isMuteShortcut({ code: "F9" }, focus === "typing"), "F9 still mutes");
+    assert.equal(helpGesture({ key: "Escape" }, focus === "typing"), "dismiss", "Esc still closes #helpbox");
+  }
+  assert.equal(isControlTarget(text), false); assert.equal(isControlTarget(null), false);
+  assert.equal(keyFocus([text, range]), "typing", "a text field beats a control");
+  assert.equal(keyFocus([{ tagName: "canvas" }, null]), "game");
+  assert.equal(keyFocus([button, button], true), "typing", "hud.talk");
+  assert.equal(shouldIgnoreGameKey("game", "keydown"), "handle"); assert.equal(shouldIgnoreGameKey("game", "keyup"), "handle");
+  assert.equal(shouldIgnoreGameKey("typing", "keydown"), "ignore");
+  assert.ok(!isMuteShortcut({ code: "F9" }, keyFocus([text, text]) === "typing"), "text field suppresses F9");
+  assert.ok(!isMuteShortcut({ code: "F9" }, keyFocus([null], true) === "typing"), "chat suppresses F9");
+  assert.equal(helpGesture({ key: "Escape" }, keyFocus([text, text]) === "typing"), null);
+});
+
+test("active chat (hud.talk) beats a focused control: Enter/Escape/typing route to chat; inactive chat leaves controls native", () => {
+  const els = [{ tagName: "INPUT", type: "range" }, { tagName: "input", type: "checkbox" }, { tagName: "SELECT" }, { tagName: "button" }];
+  for (const el of els) {
+    const focus = keyFocus([el, el]);
+    assert.equal(chatKey(focus, true, "Enter", 3), "submit", "Enter submits chat, not the focused button");
+    assert.equal(chatKey(focus, true, "Escape", 3), "cancel");
+    assert.equal(chatKey(focus, true, "Backspace", 3), "erase");
+    assert.equal(chatKey(focus, true, " ", 3), "type", "Space types, never toggles the mute button/checkbox");
+    assert.equal(chatKey(focus, true, "a", 79), "swallow", "79-char cap");
+    assert.equal(chatKey(focus, true, "ArrowRight", 3), "swallow", "slider does not move while chatting");
+    for (const key of ["Enter", "Escape", " ", "ArrowRight"]) assert.equal(chatKey(focus, false, key), null, "chat inactive: native");
+    assert.equal(shouldIgnoreGameKey(focus, "keydown"), "ignore");
+    assert.ok(isMuteShortcut({ code: "F9" }, false)); assert.equal(helpGesture({ key: "Escape" }, false), "dismiss");
+  }
+  const text = { tagName: "INPUT", type: "text" };
+  assert.equal(keyFocus([text, text]), "typing", "a real text field is still DOM typing");
+  assert.equal(chatKey(keyFocus([text, text]), true, "Enter"), null, "chat never hijacks a text field");
+  assert.equal(chatKey(keyFocus([{ tagName: "canvas" }, null]), true, "x", 0), "type");
 });

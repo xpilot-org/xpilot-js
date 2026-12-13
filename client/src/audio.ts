@@ -33,13 +33,31 @@ export function selectAudioPack(setup: Pick<Setup, "name" | "author" | "mode">, 
 }
 
 export type AudioPrefs = { muted: boolean; volume: number; pack?: string };
+/** [0, 1]; NaN / non-finite / non-numbers fall back to `dflt`. */
+export const clampVolume = (v: unknown, dflt = 0.7) => typeof v === "number" && isFinite(v) ? Math.min(1, Math.max(0, v)) : dflt;
 export function readAudioPrefs(get: (k: string) => unknown): AudioPrefs {
   const v = get("audioVolume"), p = get("audioPack");
-  return { muted: get("audioMuted") === true, volume: typeof v === "number" && isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.7, pack: typeof p === "string" && p ? p : undefined };
+  return { muted: get("audioMuted") === true, volume: clampVolume(v), pack: typeof p === "string" && p ? p : undefined };
 }
 export function saveAudioPrefs(set: (k: string, v: unknown) => void, s: AudioPrefs) {
-  set("audioMuted", s.muted || undefined); set("audioVolume", Math.min(1, Math.max(0, s.volume))); set("audioPack", s.pack || undefined);
+  set("audioMuted", s.muted || undefined); set("audioVolume", clampVolume(s.volume)); set("audioPack", s.pack || undefined);
 }
+
+/** UI → prefs → engine: persist, apply live, and re-pick the pack for the current map when the override changes. */
+export function audioControls(audio: AudioEngine, packs: Record<string, AudioPackManifest>, save: (k: string, v: unknown) => void, render: (p: AudioPrefs) => void) {
+  const ctl = { setup: null as Pick<Setup, "name" | "author" | "mode"> | null,
+    update(patch: Partial<AudioPrefs>) {
+      const prev = audio.prefs, p: AudioPrefs = { ...prev, ...patch, volume: clampVolume(patch.volume ?? prev.volume, prev.volume) };
+      p.pack ||= undefined; saveAudioPrefs(save, p); audio.unlock(); audio.setPrefs(p);
+      if (p.pack !== prev.pack && ctl.setup) audio.setPack(resolveAudioPack(selectAudioPack(ctl.setup, packs, p.pack), packs));
+      render(p);
+    },
+    toggleMute() { ctl.update({ muted: !audio.prefs.muted }); } };
+  return ctl;
+}
+/** F9 (unbound everywhere) toggles mute, but never while a text field or the chat composer has the keyboard. */
+export const isMuteShortcut = (e: { code: string; repeat?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }, typing: boolean) =>
+  e.code === "F9" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !typing;
 
 export type AudioState = { ballState: "none" | "team" | "enemy"; lowFuel: boolean; highSpeed: boolean; locked: boolean };
 export const AUDIO_IDLE: AudioState = { ballState: "none", lowFuel: false, highSpeed: false, locked: false };
@@ -70,7 +88,7 @@ export class AudioEngine {
   ctx: AudioContext | null = null; pack: AudioPackManifest | null = null; snapshot = "normal";
   private master?: GainNode; private buses: Record<string, GainNode> = {}; private stemBus?: GainNode;
   private buffers = new Map<string, AudioBuffer | null>(); private rr = new Map<string, number>(); private last = new Map<string, number>();
-  private stems: AudioBufferSourceNode[] = [];
+  private stems: AudioBufferSourceNode[] = []; private stemGen = 0;   // bumped on every stop: late loads must not start
   constructor(public prefs: AudioPrefs, private base = audioBaseUrl(globalThis.location?.href ?? "http://localhost/")) {}
   resolveAssetUrl(src: string, pack = this.pack) { return new URL(`${pack?.id}/${src}`, this.base).href; }
   /** Call from a user gesture: browsers only start audio after one. */
@@ -85,7 +103,7 @@ export class AudioEngine {
   }
   setPrefs(p: AudioPrefs) { this.prefs = p; if (this.master) this.master.gain.value = p.muted ? 0 : p.volume; }
   setPack(pack: AudioPackManifest | null) { this.stopStems(); this.pack = pack; this.setSnapshot(this.snapshot); this.load(); }
-  stopStems() { for (const s of this.stems) { try { s.stop(); } catch {} s.disconnect(); } this.stems = []; }
+  stopStems() { for (const s of this.stems) { try { s.stop(); } catch {} s.disconnect(); } this.stems = []; this.stemGen++; }
   setSnapshot(name: string) {
     const s = this.pack?.snapshots?.[name]; this.snapshot = name; if (!s || !this.ctx) return;
     const t = this.ctx.currentTime;
@@ -104,7 +122,7 @@ export class AudioEngine {
     g.gain.setValueAtTime(g.gain.value, t); g.gain.exponentialRampToValueAtTime(1e-4, t + d); o.connect(g); o.start(t); o.stop(t + d);
   }
   private load() {
-    const c = this.ctx, p = this.pack; if (!c || !p) return;
+    const c = this.ctx, p = this.pack, gen = this.stemGen; if (!c || !p) return;
     const fetchBuf = (src: string) => {
       const url = this.resolveAssetUrl(src, p);   // keyed by resolved URL: packs may share relative names
       if (this.buffers.has(url)) return Promise.resolve(this.buffers.get(url) ?? null); this.buffers.set(url, null);
@@ -114,7 +132,7 @@ export class AudioEngine {
     for (const t of Object.values(p.tokens)) t.srcs.forEach(fetchBuf);
     const stems = Object.values(p.stems ?? {}); if (!stems.length) return;
     Promise.all(stems.map(s => fetchBuf(s.src))).then(bufs => {   // start together so stems stay in sync
-      if (this.pack !== p) return;   // pack switched while loading
+      if (this.pack !== p || this.stemGen !== gen) return;   // pack switched or stems stopped (leave) while loading
       const at = c.currentTime + 0.1;
       bufs.forEach((b, k) => { if (!b) return; const s = c.createBufferSource(); s.buffer = b; s.loop = stems[k].loop ?? true; s.connect(this.stemBus!); s.start(at); this.stems.push(s); });
     });
