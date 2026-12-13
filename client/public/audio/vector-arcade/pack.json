@@ -15,6 +15,8 @@
     "ball.team_pickup": { "srcs": [], "bus": "hud", "gain": 0.5, "synth": { "wave": "triangle", "freq": 660, "dur": 0.25 } },
     "ball.enemy_pickup": { "srcs": [], "bus": "hud", "gain": 0.6, "synth": { "wave": "square", "freq": 220, "dur": 0.35 } },
     "hud.low_fuel": { "srcs": [], "bus": "hud", "gain": 0.5, "cooldownMs": 2000, "synth": { "wave": "triangle", "freq": 440, "dur": 0.3 } },
-    "ship.high_speed": { "srcs": [], "bus": "world", "gain": 0.3, "cooldownMs": 1000, "synth": { "wave": "sine", "freq": 180, "dur": 0.4 } }
+    "ship.high_speed": { "srcs": [], "bus": "world", "gain": 0.3, "cooldownMs": 1000, "synth": { "wave": "sine", "freq": 180, "dur": 0.4 } },
+    "ship.shield": { "srcs": [], "bus": "world", "gain": 0.4, "cooldownMs": 200, "synth": { "wave": "sine", "freq": 330, "dur": 0.2 } },
+    "item.pickup": { "srcs": [], "bus": "hud", "gain": 0.5, "cooldownMs": 80, "synth": { "wave": "triangle", "freq": 990, "dur": 0.1 } }
   }
 }

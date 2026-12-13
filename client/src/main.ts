@@ -12,7 +12,7 @@ import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { AudioEngine, AUDIO_IDLE, audioControls, isMuteShortcut, type AudioPrefs, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, selectAudioPack, type AudioPackManifest } from "./audio";
+import { AudioEngine, AUDIO_IDLE, combatGate, createCombatSfxState, deriveCombatSignals, audioControls, isMuteShortcut, type AudioPrefs, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, selectAudioPack, type AudioPackManifest } from "./audio";
 import { backAction, joinButtons, type JoinMode } from "./overlay";
 import {
   TUNE_SPECS, SwapPulse, TuneVisibility, pickBank, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
@@ -312,17 +312,18 @@ async function join() {
   c.rebind = () => t.rebind();
   c.setTuning(bankOf(tuning)); quietTune(1800);
   c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); tuneVis.poke(); canvas.focus({ preventScroll: true }); } };
-  c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; audioCtl.setup = m.setup; audio.setPack(resolveAudioPack(selectAudioPack(m.setup, audioPacks, audio.prefs.pack), audioPacks)); };
+  c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; audioCtl.setup = m.setup; audio.setPack(resolveAudioPack(selectAudioPack(m.setup, audioPacks, audio.prefs.pack), audioPacks)); combatSfx = createCombatSfxState(); };
   c.onFrame = f => {
     prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f);
     const sig = deriveAudioSignals(f, c.players, audioState, c.selfId); audioState = sig.state; sig.tokens.forEach(t => audio.play(t));
+    const cs = deriveCombatSignals(prev, f, c.selfId, combatSfx, performance.now()); combatSfx = cs.state; cs.tokens.forEach(t => audio.play(t.token, t.scale));
     if (sig.snapshot !== audio.snapshot) audio.setSnapshot(sig.snapshot);
   };
-  c.onAudio = (type, vol) => { const t = legacyAudioToken(type); if (t) audio.play(t, legacyAudioScale(vol)); };
+  c.onAudio = (type, vol) => { const t = legacyAudioToken(type); if (combatGate(combatSfx, t, performance.now(), "server")) audio.play(t, legacyAudioScale(vol)); };
   c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
   (window as any).__xpC = c;   // e2e
   c.onPlayers = () => { dbg.players = c.players.size; dbg.selfId = c.selfId; dbg.selfName = c.players.get(c.selfId)?.name || ""; dbg.nick = c.nick; dbg.selfFlagged = c.selfFlagged; };
-  c.onPickup = (item, n) => { if (performance.now() - joinedAt > 1500) R.pickup(item, n); };
+  c.onPickup = (item, n) => { if (performance.now() - joinedAt > 1500) R.pickup(item, n); combatSfx.pickup = true; };   // played by the next onFrame, capped + priority-ordered
   c.onClose = r => { if (client === c) { hud.messages.push({ text: `*** ${sentence(r, true)}`, t: performance.now() }); ended(r); } };
   if (iws?.admitted) {   // XPilot Infinity: admitted by the transport already; no contact/verify, and the session can resume
     c.onSessionToken = tok => iws.setResumeToken(tok);
@@ -343,7 +344,7 @@ function ended(reason: string) {
 const audioBase = audioBaseUrl(import.meta.url);   // beside app.js, so /join deployments resolve under /join/
 const audio = new AudioEngine(readAudioPrefs(k => getPref(k as never)), audioBase);
 const audioPacks: Record<string, AudioPackManifest> = {};
-let audioState = AUDIO_IDLE;
+let audioState = AUDIO_IDLE, combatSfx = createCombatSfxState();
 function renderAudio(p: AudioPrefs) {   // the #bar toggle and the Controls overlay mirror the same prefs
   const b = $("mute"), pct = Math.round(p.volume * 100), sel = $("apack") as HTMLSelectElement;
   b.textContent = p.muted ? "🔇" : "🔊"; b.classList.toggle("on", p.muted); b.setAttribute("aria-pressed", String(p.muted)); b.title = `${p.muted ? "Unmute" : "Mute"} sound (F9)`;
@@ -362,7 +363,7 @@ function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
-  R.reset(); audio.stopStems(); audioState = AUDIO_IDLE; audioCtl.setup = null; held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
+  R.reset(); audio.stopStems(); audioState = AUDIO_IDLE; combatSfx = createCombatSfxState(); audioCtl.setup = null; held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message + Cancel; "error" = message + Retry + Back to servers. */
 function overlay(mode: JoinMode, msg = "") {

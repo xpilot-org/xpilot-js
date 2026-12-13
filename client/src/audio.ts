@@ -1,7 +1,8 @@
 // Thin Web Audio engine: semantic sound tokens from a pack.json manifest, world/HUD buses, mix snapshots, and
 // adaptive game-state signals. Pure helpers are DOM-free (unit-tested); AudioEngine no-ops without an AudioContext.
 import type { Setup } from "./net/map";
-import type { Frame, Player } from "./net/classic";
+import type { Frame, Player, Self } from "./net/classic";
+import { DEBRIS_TYPES } from "./net/proto";
 
 export type AudioToken = { srcs: string[]; bus: "world" | "hud"; gain?: number; pitchJitter?: number; gainJitter?: number;
   cooldownMs?: number; synth?: { wave: OscillatorType; freq: number; dur: number } };
@@ -80,6 +81,58 @@ const LEGACY: Record<number, string> = { 1: "weapon.fire", 2: "weapon.fire", 3: 
 export function legacyAudioToken(soundType: number): string | null { return LEGACY[soundType] ?? null; }
 /** PKT_AUDIO volume (0–100) → a [0, 1] per-play gain scale. */
 export const legacyAudioScale = (vol: number) => Math.min(1, Math.max(0, vol / 100)) || 0;
+/** Client-side combat SFX from Frame deltas (servers without PKT_AUDIO), deduped against server PKT_AUDIO. Priority order: */
+export const COMBAT_TOKENS = ["ship.explode", "ship.wall_hit", "ship.shield", "weapon.fire", "item.pickup", "ship.thrust"];
+export const MAX_COMBAT_TOKENS_PER_FRAME = 3;
+export const PKT_AUDIO_DEDUP_MS = 200;   // a server and a derived play of one token this close together are one event
+/** Minimum gap between derived plays per token (on top of the pack's cooldownMs); thrust re-fires while held. */
+export const COMBAT_MIN_INTERVAL_MS: Record<string, number> = { "ship.explode": 500, "ship.wall_hit": 150, "ship.shield": 250, "weapon.fire": 60, "item.pickup": 80, "ship.thrust": 150 };
+// px radius counting as "near self"; |dv| px/frame that only a bounce causes; position jump = respawn/warp; sparks in a burst
+const NEAR = 160, WALL_DV = 6, TELEPORT = 100, DEBRIS_BURST = 12;
+// pickup: an item.pickup queued by onPickup, consumed (capped + gated with the rest) by the next deriveCombatSignals
+export type CombatSfxState = { seeded: boolean; derived: Record<string, number>; server: Record<string, number>; pickup?: boolean };
+export const createCombatSfxState = (): CombatSfxState => ({ seeded: false, derived: {}, server: {} });
+/** Shared dedup gate (records into `st`). Server play of T: recorded, dropped if derived T played within PKT_AUDIO_DEDUP_MS.
+ *  Derived T: dropped before the first post-reset frame, inside its min interval, or if the server played T within the window. */
+export function combatGate(st: CombatSfxState, token: string | null, nowMs: number, from: "server" | "derived"): token is string {
+  if (!token) return false;   // unmapped PKT_AUDIO: ignored, dedup state untouched
+  const since = (m: Record<string, number>) => nowMs - (m[token] ?? -1e9);
+  if (from === "server") { st.server[token] = nowMs; return since(st.derived) >= PKT_AUDIO_DEDUP_MS; }
+  if (!st.seeded || since(st.derived) < (COMBAT_MIN_INTERVAL_MS[token] ?? 0) || since(st.server) < PKT_AUDIO_DEDUP_MS) return false;
+  st.derived[token] = nowMs; return true;
+}
+/** Near-self points; fastshot/debris pts are byte offsets in 256 px areas of the view (origin = self - view/2).
+ *  Fastshot types carry a DEBRIS_TYPES team offset (as in render.ts); pass `teamOff` to strip it. */
+function nearPts(s: Self, list: { type: number; pts: Uint8Array }[], teamOff = 0) {
+  const vw = s.viewW || 1024, vh = s.viewH || 1024, xa = (vw + 255) >> 8, areas = xa * ((vh + 255) >> 8); let n = 0;
+  for (const d of list) { const a = (teamOff && d.type >= teamOff ? d.type - teamOff : d.type) % areas;
+    for (let j = 0; j < d.pts.length; j += 2) if (Math.hypot((a % xa) * 256 + d.pts[j] - vw / 2, Math.floor(a / xa) * 256 + d.pts[j + 1] - vh / 2) < NEAR) n++; }
+  return n;
+}
+function combatCounts(f: Frame, selfId: number) {
+  const s = f.self; if (!s) return null;
+  const me = f.ships.find(o => o.id === selfId), near = (o: { x: number; y: number }) => Math.hypot(o.x - s.x, o.y - s.y) < NEAR;
+  return { shots: nearPts(s, f.fastshots, DEBRIS_TYPES) + f.missiles.filter(near).length + f.lasers.filter(near).length,
+    debris: nearPts(s, f.debris), wreck: f.wreckage.filter(near).length, shield: !!me && (me.shield || me.eshield) };
+}
+/** Frame delta -> combat tokens (priority-ordered, capped, gated). No prev frame / first frame after reset: baseline, emits nothing. */
+export function deriveCombatSignals(prev: Frame | null, curr: Frame, selfId: number, state: CombatSfxState, nowMs: number) {
+  const st: CombatSfxState = { seeded: true, derived: { ...state.derived }, server: { ...state.server } }, tokens: { token: string; scale?: number }[] = [];
+  if (!prev || !state.seeded) return { state: st, tokens };
+  const p = prev.self, s = curr.self, a = combatCounts(prev, selfId), b = combatCounts(curr, selfId), both = !!p && !!s;
+  const want: Record<string, boolean> = {
+    // death edge, or a new wreck / spark burst crossing DEBRIS_BURST near us (edge: a persisting cloud never re-fires)
+    "ship.explode": (!!p && !s) || (!!a && !!b && (b.wreck > a.wreck || (b.debris >= DEBRIS_BURST && a.debris < DEBRIS_BURST))),
+    // damage counter rose, or a velocity snap without a position jump (respawn / wormhole jumps excluded)
+    "ship.wall_hit": curr.damaged > prev.damaged || (both && Math.hypot(s!.x - p!.x, s!.y - p!.y) <= TELEPORT && Math.hypot(s!.vx - p!.vx, s!.vy - p!.vy) > WALL_DV),
+    "ship.shield": !!a && !!b && b.shield && !a.shield,
+    "weapon.fire": !!a && !!b && b.shots > a.shots,   // more shots near us: our muzzle (distant enemy fire is out of range)
+    "item.pickup": !!state.pickup,   // queued by onPickup; consumed this frame whether or not it wins a slot
+    // PKT_THRUSTTIME countdown running, or fuel burnt while speeding up
+    "ship.thrust": both && ((curr.thrustTime?.[0] ?? 0) > 0 || (s!.fuelSum < p!.fuelSum && Math.hypot(s!.vx, s!.vy) > Math.hypot(p!.vx, p!.vy))) };
+  for (const t of COMBAT_TOKENS) if (want[t] && tokens.length < MAX_COMBAT_TOKENS_PER_FRAME && combatGate(st, t, nowMs, "derived")) tokens.push({ token: t });
+  return { state: st, tokens };
+}
 /** Audio assets sit beside the bundle, so `/join/app.js` → `/join/audio/` and `/app.js` → `/audio/`. */
 export const audioBaseUrl = (scriptUrl: string) => new URL("audio/", scriptUrl).href;
 
