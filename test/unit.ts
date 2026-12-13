@@ -18,7 +18,7 @@ import { TileCache } from "../client/src/tiles";
 import { ballTethers, Canvas2DRenderer, Renderer as LegacyRenderer } from "../client/src/render";
 import type { Renderer } from "../client/src/renderer";
 import { runHeavyCombatBench, summarizeFrameTimes } from "../client/src/bench";
-import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keycaps, tuneKey, tuneKeycaps, wantsHelpToggle } from "../client/src/input";
+import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isControlTarget, isTypingTarget, keyFocus, keycaps, shouldIgnoreGameKey, tuneKey, tuneKeycaps, wantsHelpToggle } from "../client/src/input";
 import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
 import {
@@ -1162,4 +1162,27 @@ test("ship tuning strip auto-hide: 5000ms after poke, held while hovered or drag
   v.setDrag(true); v.setHover(false); tick(20000); assert.equal(v.shown, true);
   v.setDrag(false); tick(4999); assert.equal(v.shown, true); tick(1); assert.equal(v.shown, false);
   assert.deepEqual(seen, [true, false, true, false]);
+});
+
+test("focused native controls keep their keys: no game keydown/keyup, but F9 mute and Esc dismiss still work", () => {
+  const range = { tagName: "INPUT", type: "range" }, check = { tagName: "input", type: "checkbox" };
+  const select = { tagName: "SELECT" }, button = { tagName: "button" }, text = { tagName: "INPUT", type: "text" };
+  for (const el of [range, check, select, button]) {
+    assert.equal(isControlTarget(el), true);
+    const focus = keyFocus([el, el]);
+    assert.equal(focus, "control");
+    assert.equal(shouldIgnoreGameKey(focus, "keydown"), "ignore", "ArrowRight on range / Space on checkbox stay native");
+    assert.equal(shouldIgnoreGameKey(focus, "keyup"), "release", "keyup only drops held bits, never preventDefault");
+    assert.ok(isMuteShortcut({ code: "F9" }, focus === "typing"), "F9 still mutes");
+    assert.equal(helpGesture({ key: "Escape" }, focus === "typing"), "dismiss", "Esc still closes #helpbox");
+  }
+  assert.equal(isControlTarget(text), false); assert.equal(isControlTarget(null), false);
+  assert.equal(keyFocus([text, range]), "typing", "a text field beats a control");
+  assert.equal(keyFocus([{ tagName: "canvas" }, null]), "game");
+  assert.equal(keyFocus([button, button], true), "typing", "hud.talk");
+  assert.equal(shouldIgnoreGameKey("game", "keydown"), "handle"); assert.equal(shouldIgnoreGameKey("game", "keyup"), "handle");
+  assert.equal(shouldIgnoreGameKey("typing", "keydown"), "ignore");
+  assert.ok(!isMuteShortcut({ code: "F9" }, keyFocus([text, text]) === "typing"), "text field suppresses F9");
+  assert.ok(!isMuteShortcut({ code: "F9" }, keyFocus([null], true) === "typing"), "chat suppresses F9");
+  assert.equal(helpGesture({ key: "Escape" }, keyFocus([text, text]) === "typing"), null);
 });

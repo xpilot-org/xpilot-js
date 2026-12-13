@@ -215,6 +215,28 @@ export function isTypingTarget(el: TypingEl): boolean {
   const role = (el.getAttribute?.("role") || "").toLowerCase();
   return role === "textbox" || role === "searchbox" || role === "combobox";
 }
+const CONTROL_ROLES = new Set(["button", "checkbox", "switch", "slider", "radio", "spinbutton", "menuitem", "tab", "option", "listbox"]);
+/** Native non-text control (button, checkbox, range, select, ARIA widget): it owns arrows / Space / Enter natively. */
+export function isControlTarget(el: TypingEl): boolean {
+  if (!el) return false;
+  const tag = (el.tagName || "").toUpperCase();
+  if (tag === "BUTTON" || tag === "SELECT") return true;
+  if (tag === "INPUT") return TEXTLESS.has((el.type || "text").toLowerCase());
+  return CONTROL_ROLES.has((el.getAttribute?.("role") || "").toLowerCase());
+}
+export type KeyFocus = "typing" | "control" | "game";
+/** Who owns keys for these focused elements (event target, activeElement). A text field or chat beats a control. */
+export function keyFocus(els: TypingEl[], chatting = false): KeyFocus {
+  if (chatting || els.some(el => isTypingTarget(el) && !isControlTarget(el))) return "typing";
+  return els.some(isControlTarget) ? "control" : "game";
+}
+/** Game routing for a key event. `handle`: the ship may take it (and preventDefault). `release`: only drop bits a key
+ *  already asserted, never preventDefault (so focus moving mid-press cannot leave a key stuck). `ignore`: hands off.
+ *  F9 mute and Esc dismissal are checked separately, before this. */
+export function shouldIgnoreGameKey(focus: KeyFocus, type: "keydown" | "keyup"): "handle" | "release" | "ignore" {
+  if (focus === "game") return "handle";
+  return type === "keyup" ? "release" : "ignore";
+}
 /** Text field or the in-game chat composer (`hud.talk`) — both swallow the help shortcut. */
 export function blocksHelpShortcut(el: TypingEl, chatting = false): boolean {
   return chatting || isTypingTarget(el);

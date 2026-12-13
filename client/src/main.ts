@@ -7,7 +7,7 @@ import type { InfinityWebSocketTransport } from "./net/infinity";
 import { Canvas2DRenderer } from "./render";
 import { runHeavyCombatBench } from "./bench";
 import type { Renderer as WorldRenderer, Hud } from "./renderer";
-import { BINDINGS, STARTER, applyBindings, blocksHelpShortcut, helpGesture, helpHTML, helpOpenAfter, keycaps, tuneKey, tuneKeycaps } from "./input";
+import { BINDINGS, STARTER, applyBindings, helpGesture, helpHTML, helpOpenAfter, keyFocus, keycaps, shouldIgnoreGameKey, tuneKey, tuneKeycaps } from "./input";
 import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
 import { GameMap } from "./net/map";
@@ -435,13 +435,15 @@ function closeOverlays(): boolean {
 }
 addEventListener("keydown", e => {
   if (e.code === "F11") { e.preventDefault(); toggleFullscreen(); return; }
-  const domTyping = blocksHelpShortcut(e.target as HTMLElement) || blocksHelpShortcut(document.activeElement as HTMLElement);
+  const focus = keyFocus([e.target as HTMLElement, document.activeElement as HTMLElement]);
+  const domTyping = focus === "typing";
   const gesture = helpGesture(e, domTyping || hud.talk !== null);
   if (gesture === "toggle") { e.preventDefault(); toggleHelp(); return; }
   if (gesture === "ignore") { e.preventDefault(); return; }
   if (gesture === "dismiss" && closeOverlays()) { e.preventDefault(); e.stopPropagation(); return; }
   if (domTyping) return;   // a text field owns the key — never the help shortcut, and never the ship
   if (isMuteShortcut(e, hud.talk !== null)) { e.preventDefault(); audioCtl.toggleMute(); return; }
+  if (shouldIgnoreGameKey(focus, "keydown") === "ignore") return;   // a native control (slider, checkbox, select, button) owns it
   // the HUD preview has no connection; the bars still follow the same keys
   if (previewing && $("join").classList.contains("hidden") && hud.talk === null) {
     const adj = tuneKey(e);
@@ -490,6 +492,10 @@ function release(code: string) {
 }
 const SHIFTS = ["ShiftLeft", "ShiftRight"];
 addEventListener("keyup", e => {
+  if (shouldIgnoreGameKey(keyFocus([e.target as HTMLElement, document.activeElement as HTMLElement]), "keyup") === "release") {
+    if (e.key === "Shift" || SHIFTS.includes(e.code)) SHIFTS.forEach(release); else release(e.code);
+    return;   // drop what this key held, but leave the native control's keyup alone
+  }
   // Shift: release BOTH sides whatever e.code says (one side's keyup can be lost or reported as the other, e.g. after
   // focus left the window mid-press), so a Shift tap always stops thrusting.
   if (e.key === "Shift" || SHIFTS.includes(e.code)) { e.preventDefault(); SHIFTS.forEach(release); return; }
