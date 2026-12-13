@@ -1,6 +1,6 @@
 // Heavy-combat frame-time benchmark (#14): drives Canvas2DRenderer.draw over a deterministic busy scene. Runs headless in
 // Node on a Proxy stub Canvas2D (measures JS/dispatch CPU cost) or in a browser on a real <canvas> (window.__xpBench).
-import { Canvas2DRenderer } from "./render";
+import { Canvas2DRenderer, MESSAGE_LIFE_MS } from "./render";
 import type { Hud, WallStyle } from "./renderer";
 import type { ClassicClient, Frame, Self } from "./net/classic";
 import { GameMap } from "./net/map";
@@ -79,16 +79,31 @@ export function runHeavyCombatBench(opts: { canvas?: HTMLCanvasElement; frames?:
   try {
     const R = new Canvas2DRenderer(opts.canvas ?? head!.canvas), { map, client, frames: seq } = createHeavyCombatScene();
     R.fx.neon = neon; R.wallStyle = wallStyle; R.resize(); R.setMap(map);
+    // render.ts ages HUD messages against performance.now(), not the synthetic frame clock, so anchor them to it
+    const basePerf = performance.now();
     const hud: Hud = { fps: 60, serverFps: 14, ping: 40, kbps: 30, server: "bench", thrusting: true, talk: null, hint: null,
-      messages: Array.from({ length: 6 }, (_, i) => ({ text: `Pilot${i + 1} was killed by Pilot${i + 2}'s shot`, t: -i * 500 })) };
-    const times: number[] = []; let dc0 = 0, sb0 = 0;
-    for (let i = 0; i < warmup + frames; i++) {
-      if (i === warmup && head) { dc0 = head.stats.drawCalls; sb0 = head.stats.shadowBlurCalls; }
-      const n = seq.length, f = seq[i % n], p = seq[(i + n - 1) % n], now = i * 1000 / 14 + 35, t = performance.now();
+      messages: Array.from({ length: 6 }, (_, i) => ({ text: `Pilot${i + 1} was killed by Pilot${i + 2}'s shot`, t: basePerf - i * 500 })) };
+    const draw = (i: number) => {
+      const n = seq.length, f = seq[i % n], p = seq[(i + n - 1) % n], now = i * 1000 / 14 + 35;
       R.draw(client, { ...f, recvAt: now - 35, loops: 100 + i }, { ...p, loops: 99 + i }, now, hud, 0.5, 1000 / 14);
-      if (i >= warmup) times.push(performance.now() - t);
+    };
+    // Wall-cache warmup: blitWalls() only uses the tile cache once performance.now() is >= 150 ms past the first draw at
+    // this zoom (kSince), then fills the view's tiles over a few frames before going live. That timer is the real clock,
+    // so advancing synthetic `now` cannot settle it: keep drawing warmup frames until >= 200 ms of real time have passed
+    // and the cache is live (capped at 2 s), so every timed frame runs in the same (cached) wall mode.
+    let w = 0;
+    while (w < warmup || R.wallCache && !R.wallTiles.live || performance.now() - basePerf < 200) {
+      draw(w++);
+      if (performance.now() - basePerf > 2000) break;
     }
+    const times: number[] = [], live0 = R.wallTiles.live, dc0 = head?.stats.drawCalls ?? 0, sb0 = head?.stats.shadowBlurCalls ?? 0;
+    let wallCacheFlips = 0;
+    for (let i = w; i < w + frames; i++) {
+      const t = performance.now(); draw(i); times.push(performance.now() - t);
+      if (R.wallTiles.live !== live0) wallCacheFlips++;
+    }
+    const messagesLive = hud.messages.filter(m => performance.now() - m.t < MESSAGE_LIFE_MS).length;
     const { p50, p95, p99, mean, max } = summarizeFrameTimes(times), drawCalls = head ? head.stats.drawCalls - dc0 : 0, shadowBlurCalls = head ? head.stats.shadowBlurCalls - sb0 : 0;
-    return { frames, neon, wallStyle, p50, p95, p99, mean, max, drawCalls, shadowBlurCalls, drawCallsPerFrame: drawCalls / Math.max(1, frames), shadowBlurPerFrame: shadowBlurCalls / Math.max(1, frames) };
+    return { frames, neon, wallStyle, warmupFrames: w, wallCacheLive: live0, wallCacheFlips, messagesLive, p50, p95, p99, mean, max, drawCalls, shadowBlurCalls, drawCallsPerFrame: drawCalls / Math.max(1, frames), shadowBlurPerFrame: shadowBlurCalls / Math.max(1, frames) };
   } finally { restore?.(); }
 }
