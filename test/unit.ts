@@ -1002,7 +1002,7 @@ test("audio engine: setPack re-applies snapshot, stops old stems, caches buffers
 test("audio pack manifest: extends inheritance, cycle safety, fallback, Setup selection + override", () => {
   const va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
   assert.equal(va.id, "vector-arcade");
-  for (const k of ["ship.thrust", "weapon.fire", "ship.explode", "hud.lock", "ball.team_pickup", "ball.enemy_pickup", "hud.low_fuel", "ship.high_speed"])
+  for (const k of ["ship.thrust", "weapon.fire", "ship.explode", "hud.lock", "ball.team_pickup", "ball.enemy_pickup", "hud.low_fuel", "ship.high_speed", "ship.wall_hit"])
     assert.ok(["world", "hud"].includes(va.tokens[k].bus) && va.tokens[k].synth, k);
   for (const k of ["normal", "low_fuel", "combat"]) assert.equal(typeof va.snapshots![k].worldGain, "number");
   const packs: Record<string, AudioPackManifest> = { "vector-arcade": va,
@@ -1029,6 +1029,9 @@ test("audio signals: ball/fuel/speed/lock edges fire once; legacy sound tokens",
   assert.equal(run({ ...self, lockId: 4 }).snapshot, "combat");
   assert.equal(legacyAudioToken(1), "weapon.fire"); assert.equal(legacyAudioToken(5), "ship.explode"); assert.equal(legacyAudioToken(250), null);
   assert.equal(legacyAudioToken(23), "ship.thrust"); assert.notEqual(legacyAudioToken(13), "ship.thrust");
+  assert.equal(legacyAudioToken(13), "ship.wall_hit");
+  const va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
+  for (const n of [1, 2, 3, 4, 5, 13, 23]) assert.ok(va.tokens[legacyAudioToken(n)!], `legacy sound ${n} → undefined token`);
 });
 test("audio prefs: mute/volume/pack round-trip, volume clamped; engine no-ops headless", () => {
   const store: Record<string, unknown> = {}; const get = (k: string) => store[k], set = (k: string, v: unknown) => { store[k] = v; };

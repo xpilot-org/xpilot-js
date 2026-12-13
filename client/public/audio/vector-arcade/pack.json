@@ -9,6 +9,7 @@
   "tokens": {
     "ship.thrust": { "srcs": [], "bus": "world", "gain": 0.3, "pitchJitter": 0.05, "cooldownMs": 120, "synth": { "wave": "sawtooth", "freq": 70, "dur": 0.12 } },
     "weapon.fire": { "srcs": [], "bus": "world", "gain": 0.4, "pitchJitter": 0.08, "gainJitter": 0.1, "cooldownMs": 40, "synth": { "wave": "square", "freq": 880, "dur": 0.06 } },
+    "ship.wall_hit": { "srcs": [], "bus": "world", "gain": 0.4, "pitchJitter": 0.08, "gainJitter": 0.1, "cooldownMs": 120, "synth": { "wave": "triangle", "freq": 90, "dur": 0.08 } },
     "ship.explode": { "srcs": [], "bus": "world", "gain": 0.8, "pitchJitter": 0.1, "synth": { "wave": "sawtooth", "freq": 55, "dur": 0.6 } },
     "hud.lock": { "srcs": [], "bus": "hud", "gain": 0.4, "synth": { "wave": "sine", "freq": 1320, "dur": 0.08 } },
     "ball.team_pickup": { "srcs": [], "bus": "hud", "gain": 0.5, "synth": { "wave": "triangle", "freq": 660, "dur": 0.25 } },
