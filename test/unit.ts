@@ -1247,6 +1247,19 @@ test("audio combat SFX: every trigger, baseline/reset silence, rate limit + per-
   assert.equal(combatGate(d.state, "weapon.fire", 1000 + 2 * PKT_AUDIO_DEDUP_MS, "server"), true);
   assert.equal(combatGate(d.state, "item.pickup", 2000, "derived"), true); assert.equal(combatGate(d.state, "item.pickup", 2010, "derived"), false);
   assert.equal(combatGate(createCombatSfxState(), "item.pickup", 0, "derived"), false, "reset (leave / map change): nothing until a new baseline");
+  // team fastshot: type carries the DEBRIS_TYPES (128) team offset; 1024x768 view = 12 areas, area 6 + (0,128) is self
+  const wide = fr({ self: me({ viewW: 1024, viewH: 768 }) });
+  assert.deepEqual(toks(run(wide, fr({ self: me({ viewW: 1024, viewH: 768 }), fastshots: [{ type: 134, pts: Uint8Array.of(0, 128) }] }))), ["weapon.fire"], "team fastshot at self");
+  assert.deepEqual(toks(run(wide, fr({ self: me({ viewW: 1024, viewH: 768 }), fastshots: [{ type: 128, pts: Uint8Array.of(0, 0) }] }))), [], "distant team fastshot");
+  // queued pickup: same cap + priority as frame-derived tokens; alone it plays once; reset drops it
+  const seededAt = (t: number) => ({ ...deriveCombatSignals(null, base, 7, createCombatSfxState(), t).state, pickup: true });
+  const capped = deriveCombatSignals(base, all, 7, seededAt(0), 1000);
+  assert.deepEqual(toks(capped), ["ship.explode", "ship.wall_hit", "ship.shield"], "pickup never bypasses the cap"); assert.equal(capped.state.pickup, undefined);
+  const alone = deriveCombatSignals(base, base, 7, seededAt(0), 1000); assert.deepEqual(toks(alone), ["item.pickup"], "pickup alone plays");
+  assert.deepEqual(toks(deriveCombatSignals(base, base, 7, alone.state, 2000)), [], "consumed: next steady frame is silent");
+  const reset = { ...createCombatSfxState(), pickup: true }, r0 = deriveCombatSignals(null, base, 7, reset, 0);
+  assert.deepEqual(toks(r0), []); assert.deepEqual(toks(deriveCombatSignals(base, base, 7, r0.state, 1000)), [], "stale pickup cleared by reset + seeding");
+  assert.equal(createCombatSfxState().pickup, undefined, "leave() / onMap reset starts with no queued pickup");
   const va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
   for (const t of COMBAT_TOKENS) assert.ok(va.tokens[t]?.synth, `${t} in vector-arcade`);
 });
