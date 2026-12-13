@@ -22,6 +22,7 @@ import { KEY } from "../client/src/net/proto";
 import {
   applyTuneDelta, defaultTuning, quantizeTune, reconcileTuning, stepTuning, swapHoldMs, swapTuning, SwapPulse, tuneFromFraction, TUNE_BY_ID,
 } from "../client/src/tuning";
+import { backAction, joinButtons } from "../client/src/overlay";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -852,6 +853,20 @@ test("modal overlay backdrop covers the full viewport, header strip included", (
   assert.match(modal, /width:100%; height:100%/);
   assert.ok(z("\\.modal") > z("#bar"), "backdrop must dim the header bar");
   assert.ok(z("#helpbox") > z("#bar"));
+});
+
+test("#join overlay keeps an unhidden Back escape while connecting; cancelling aborts instead of re-joining", () => {
+  const html = fs.readFileSync(new URL("../client/public/index.html", import.meta.url), "utf8");
+  const join = html.match(/<section id="join"[^>]*data-mode="connecting"[^>]*>[\s\S]*?<\/section>/)?.[0] ?? "";
+  assert.match(join, /<button id="back">Cancel<\/button>/, "initial connecting #join must show #back");
+  assert.match(join, /<button id="retry"[^>]* hidden>/);
+  assert.deepEqual(joinButtons("connecting"), { retryHidden: true, backHidden: false, backLabel: "Cancel" });
+  assert.deepEqual(joinButtons("error"), { retryHidden: false, backHidden: false, backLabel: "Back to servers" });
+  assert.equal(joinButtons(null).backHidden, true);
+  assert.equal(backAction("connecting", false), "cancel");
+  assert.equal(backAction("error", false), "join");
+  assert.equal(backAction("connecting", true), "lobby");
+  assert.equal(backAction("error", true), "lobby");
 });
 
 test("? toggles the Controls overlay and is ignored while typing or chatting", () => {
