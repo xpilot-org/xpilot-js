@@ -842,6 +842,18 @@ test("legend keycaps are read from BINDINGS and pref overrides, not a stale copy
   assert.deepEqual(prefBindings({ KeyA: [1, 2], nope: "x", bad: [1, "z"], empty: [] }), { KeyA: [1, 2], empty: [] });
 });
 
+test("modal overlay backdrop covers the full viewport, header strip included", () => {
+  const css = fs.readFileSync(new URL("../client/public/app.css", import.meta.url), "utf8");
+  const rule = (sel: string) => css.match(new RegExp(`^${sel} \\{([^}]*)\\}`, "m"))?.[1] ?? "";
+  const z = (sel: string) => Number(rule(sel).match(/z-index:(\d+)/)?.[1]);
+  const modal = rule("\\.modal");
+  assert.match(modal, /position:fixed/);
+  assert.match(modal, /inset:0;/);
+  assert.match(modal, /width:100%; height:100%/);
+  assert.ok(z("\\.modal") > z("#bar"), "backdrop must dim the header bar");
+  assert.ok(z("#helpbox") > z("#bar"));
+});
+
 test("? toggles the Controls overlay and is ignored while typing or chatting", () => {
   const box = { tagName: "div", getAttribute: (n: string) => n === "role" ? "textbox" : null };
   assert.equal(isTypingTarget(null), false);

@@ -31,10 +31,11 @@ button { font:inherit; color:var(--text); background:rgba(34,211,238,.06); borde
 button:hover { border-color:var(--cyan); color:#fff; }
 button.primary { background:var(--cyan); color:#001018; border-color:var(--cyan); font-weight:700; padding:9px 20px; }
 button.primary:hover { filter:brightness(1.1); }
-.modal { position:fixed; inset:40px 0 0 0; display:grid; place-items:center; z-index:4; background:radial-gradient(ellipse at center, rgba(2,4,10,.55), rgba(2,4,10,.9)); }
+.modal { position:fixed; inset:0; width:100%; height:100%; display:grid; place-items:center; z-index:7;   /* full viewport, over #bar too */
+  background:radial-gradient(ellipse at center, rgba(2,4,10,.55), rgba(2,4,10,.9)); }
 .hidden { display:none; }
 .card { width:min(720px, calc(100vw - 32px)); background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:22px 24px; box-shadow:0 0 40px rgba(34,211,238,.08); }
-#helpbox { z-index:5; background:rgba(2,4,10,.88); }
+#helpbox { z-index:8; background:rgba(2,4,10,.88); }
 #helpbox .card, .keyscard { width:min(920px, calc(100vw - 24px)); background:rgba(4,10,20,.98); }
 h1 { margin:0 0 4px; font-size:20px; color:#fff; font-weight:700; } h1 em { color:var(--cyan); font-style:normal; }
 h2 { margin:0 0 10px; color:var(--cyan); font-size:15px; }
