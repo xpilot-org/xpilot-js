@@ -869,6 +869,14 @@ test("#join overlay keeps an unhidden Back escape while connecting; cancelling a
   assert.equal(backAction("error", true), "lobby");
 });
 
+test("#join connecting mode keeps the Cancel button row visible; only #retry is hidden", () => {
+  const css = fs.readFileSync(new URL("../client/public/app.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /#join\[data-mode=connecting\][^{]*\.row\s*\{[^}]*display\s*:\s*none/, "connecting #join must not hide its button row");
+  assert.match(css, /\.card\.mini \.row button\[hidden\]\s*\{\s*display:\s*none;?\s*\}/);
+  assert.equal(joinButtons("connecting").retryHidden, true);
+  assert.equal(joinButtons("connecting").backHidden, false);
+});
+
 test("? toggles the Controls overlay and is ignored while typing or chatting", () => {
   const box = { tagName: "div", getAttribute: (n: string) => n === "role" ? "textbox" : null };
   assert.equal(isTypingTarget(null), false);
