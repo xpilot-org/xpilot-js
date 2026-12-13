@@ -5,7 +5,7 @@ import { spawn } from "node:child_process"; import { WebSocket } from "ws";
 import { Reader, Writer } from "../client/src/net/buf";
 import { uncompressMap, GameMap } from "../client/src/net/map";
 import { PolyMap, encodePolyMap, STYLE } from "../client/src/net/polymap";
-import { ClassicClient, decodeSelfItems, itemPickups } from "../client/src/net/classic";
+import { ClassicClient, decodeSelfItems, itemPickups, type Frame } from "../client/src/net/classic";
 import {
   choosePath, connectTransport, decodeCertHash, decodeDatagram, encodeDatagram, fetchDirectory,
   findServer, isControlJson, readUniStreamBytes, withPortQuery, TRANSPORT_LABEL, WebTransportTransport,
@@ -26,7 +26,8 @@ import {
   pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
-import { audioControls, isMuteShortcut, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest } from "../client/src/audio";
+import { audioControls, isMuteShortcut, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
+  COMBAT_TOKENS, MAX_COMBAT_TOKENS_PER_FRAME, PKT_AUDIO_DEDUP_MS, combatGate, createCombatSfxState, deriveCombatSignals } from "../client/src/audio";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -1205,4 +1206,47 @@ test("active chat (hud.talk) beats a focused control: Enter/Escape/typing route 
   assert.equal(keyFocus([text, text]), "typing", "a real text field is still DOM typing");
   assert.equal(chatKey(keyFocus([text, text]), true, "Enter"), null, "chat never hijacks a text field");
   assert.equal(chatKey(keyFocus([{ tagName: "canvas" }, null]), true, "x", 0), "type");
+});
+
+test("audio combat SFX: every trigger, baseline/reset silence, rate limit + per-frame cap, PKT_AUDIO dedup both ways, pack tokens", () => {
+  const me = (o: object = {}) => ({ x: 500, y: 500, vx: 0, vy: 0, fuelSum: 100, viewW: 512, viewH: 512, ...o }) as unknown as Frame["self"];
+  const fr = (o: Partial<Frame> = {}) => ({ self: me(), ships: [{ id: 7, shield: false, eshield: false }], fastshots: [], debris: [], lasers: [],
+    missiles: [], wreckage: [], damaged: 0, thrustTime: null, ...o }) as unknown as Frame;
+  const run = (prev: Frame | null, curr: Frame, st = createCombatSfxState(), t = 1000) => {
+    const seeded = deriveCombatSignals(null, prev ?? curr, 7, st, t - 1000).state; return deriveCombatSignals(prev, curr, 7, seeded, t); };
+  const toks = (r: { tokens: { token: string }[] }) => r.tokens.map(x => x.token);
+  const base = fr();
+  assert.deepEqual(toks(deriveCombatSignals(null, fr({ damaged: 3 }), 7, createCombatSfxState(), 0)), [], "first frame seeds only");
+  assert.deepEqual(toks(deriveCombatSignals(base, fr({ self: null }), 7, createCombatSfxState(), 0)), [], "post-reset first delta is silent");
+  assert.deepEqual(toks(run(base, fr())), [], "steady state");
+  const shot = { type: 0, pts: Uint8Array.of(250, 250) }, far = { x: 3000, y: 3000, len: 1, dir: 0 };
+  assert.deepEqual(toks(run(base, fr({ fastshots: [shot] }))), ["weapon.fire"]);
+  assert.deepEqual(toks(run(base, fr({ missiles: [far], lasers: [{ ...far, color: 1 }] }))), [], "distant enemy fire");
+  assert.deepEqual(toks(run(base, fr({ thrustTime: [5, 10] }))), ["ship.thrust"]);
+  assert.deepEqual(toks(run(base, fr({ self: me({ fuelSum: 99, vx: 2 }) }))), ["ship.thrust"]);
+  assert.deepEqual(toks(run(base, fr({ self: null }))), ["ship.explode"]);
+  assert.deepEqual(toks(run(base, fr({ wreckage: [{ x: 510, y: 500, type: 0, size: 1, rot: 0 }] }))), ["ship.explode"]);
+  const burst = fr({ debris: [{ type: 0, pts: new Uint8Array(40).fill(250) }] });
+  assert.deepEqual(toks(run(base, burst)), ["ship.explode"]); assert.deepEqual(toks(run(burst, burst)), [], "persisting debris");
+  assert.deepEqual(toks(run(base, fr({ ships: [{ id: 7, eshield: true }] as Frame["ships"] }))), ["ship.shield"]);
+  assert.deepEqual(toks(run(base, fr({ ships: [{ id: 3, shield: true }] as Frame["ships"] }))), [], "someone else's shield");
+  assert.deepEqual(toks(run(base, fr({ damaged: 2 }))), ["ship.wall_hit"]);
+  assert.deepEqual(toks(run(base, fr({ self: me({ vx: -8 }) }))), ["ship.wall_hit"]);
+  assert.deepEqual(toks(run(base, fr({ self: me({ x: 900, vx: -8 }) }))), [], "teleport is not a bounce");
+  // cap + priority: five triggers at once → the top three, thrust starved first
+  const all = fr({ self: me({ vx: 8, fuelSum: 50 }), thrustTime: [1, 1], fastshots: [shot], ships: [{ id: 7, shield: true }] as Frame["ships"], damaged: 1, wreckage: [{ x: 500, y: 500, type: 0, size: 1, rot: 0 }] });
+  const r1 = run(base, all); assert.equal(MAX_COMBAT_TOKENS_PER_FRAME, 3); assert.deepEqual(toks(r1), ["ship.explode", "ship.wall_hit", "ship.shield"]);
+  assert.deepEqual(toks(deriveCombatSignals(base, all, 7, r1.state, 1010)), ["weapon.fire", "ship.thrust"], "per-token min interval");
+  // PKT_AUDIO dedup, both directions; item.pickup goes through the same gate
+  const st = run(base, base).state;
+  assert.equal(combatGate(st, null, 1000, "server"), false); assert.deepEqual(st.server, {}, "unmapped type leaves state clean");
+  assert.equal(combatGate(st, "weapon.fire", 1000, "server"), true);
+  assert.deepEqual(toks(deriveCombatSignals(base, fr({ fastshots: [shot] }), 7, st, 1000 + PKT_AUDIO_DEDUP_MS - 1)), [], "server suppresses derived");
+  const d = deriveCombatSignals(base, fr({ fastshots: [shot] }), 7, st, 1000 + PKT_AUDIO_DEDUP_MS); assert.deepEqual(toks(d), ["weapon.fire"]);
+  assert.equal(combatGate(d.state, "weapon.fire", 1000 + PKT_AUDIO_DEDUP_MS + 50, "server"), false, "derived suppresses server");
+  assert.equal(combatGate(d.state, "weapon.fire", 1000 + 2 * PKT_AUDIO_DEDUP_MS, "server"), true);
+  assert.equal(combatGate(d.state, "item.pickup", 2000, "derived"), true); assert.equal(combatGate(d.state, "item.pickup", 2010, "derived"), false);
+  assert.equal(combatGate(createCombatSfxState(), "item.pickup", 0, "derived"), false, "reset (leave / map change): nothing until a new baseline");
+  const va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
+  for (const t of COMBAT_TOKENS) assert.ok(va.tokens[t]?.synth, `${t} in vector-arcade`);
 });
