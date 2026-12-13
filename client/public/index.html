@@ -30,7 +30,9 @@
 <button id="bartab" title="Show the top bar" aria-label="Show the top bar">⋯</button>
 <!-- ship tuning: between the player box (left) and the radar (right) while playing -->
 <div id="tune" role="group" aria-label="Ship tuning">
-  <button id="tunealt" type="button" aria-pressed="false" title="Bank 1 — Esc swaps to the other settings">1</button>
+  <div id="tunebanks"><button id="bank1" class="tbank" type="button" aria-pressed="true">Setting 1</button>
+    <button id="tuneswap" type="button" title="Swap settings">&lt; <span id="swapkc"></span> &gt;</button>
+    <button id="bank2" class="tbank" type="button" aria-pressed="false">Setting 2</button></div>
   <div id="tunerows"></div>
 </div>
 <section id="join" class="modal" data-mode="connecting">
