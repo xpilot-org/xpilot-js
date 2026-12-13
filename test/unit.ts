@@ -15,7 +15,8 @@ import { parseHostPort, parseCertHash, parseJoinTarget } from "../client/src/net
 import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/util";
 import { PKT } from "../client/src/net/proto";
 import { TileCache } from "../client/src/tiles";
-import { ballTethers } from "../client/src/render";
+import { ballTethers, Canvas2DRenderer, Renderer as LegacyRenderer } from "../client/src/render";
+import type { Renderer } from "../client/src/renderer";
 import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keycaps, tuneKey, wantsHelpToggle } from "../client/src/input";
 import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
@@ -904,3 +905,25 @@ test("? toggles the Controls overlay and is ignored while typing or chatting", (
 });
 
 import "./smooth";
+
+test("Renderer: Canvas2DRenderer satisfies the backend-agnostic Renderer contract", () => {
+  const g = globalThis as any, saved = ["window", "location", "document", "localStorage"].map(k => [k, Object.getOwnPropertyDescriptor(g, k)] as const);
+  // tiny DOM stand-ins: a Proxy context swallows every Canvas2D call; prefs write to a cookie string
+  const ctx = new Proxy({}, { get: () => () => {} }), canvas = { width: 0, height: 0, style: {} as Record<string, string>, getContext: () => ctx };
+  const def = (k: string, v: unknown) => Object.defineProperty(g, k, { value: v, configurable: true, writable: true });
+  def("window", { devicePixelRatio: 2, innerWidth: 1280, innerHeight: 720 }); def("location", { hostname: "localhost", protocol: "http:" });
+  def("document", { cookie: "" }); def("localStorage", { getItem: () => null, setItem: () => {} });
+  try {
+    const R: Renderer = new Canvas2DRenderer(canvas as unknown as HTMLCanvasElement);   // compile-time assignability
+    assert.equal(LegacyRenderer, Canvas2DRenderer);
+    const v = R.resize();
+    assert.deepEqual([canvas.width, canvas.height, canvas.style.width], [2560, 1440, "1280px"]);
+    assert.deepEqual(v, { viewW: R.viewW, viewH: R.viewH }); assert.ok(v.viewW > 0 && v.viewH > 0);
+    R.setZoom(99); assert.equal(R.zoomTarget, 3); assert.equal(R.clampZoom(NaN), 1);
+    R.pickup(1, 2); R.pickup(1, 1);
+    const c2d = R as Canvas2DRenderer; assert.equal(c2d.toasts.length, 1); assert.equal(c2d.toasts[0].n, 3);
+    R.reset(); assert.equal(c2d.toasts.length, 0);
+    for (const k of ["fx", "wallStyle", "predictTurns", "navLights", "starfield", "zoom", "turnInput", "inputLagMs"] as const) assert.ok(k in R, k);
+    for (const k of ["clampZoom", "setZoom", "resize", "setMap", "reset", "pickup", "draw"] as const) assert.equal(typeof R[k], "function", k);
+  } finally { for (const [k, d] of saved) if (d) Object.defineProperty(g, k, d); else delete g[k]; }
+});

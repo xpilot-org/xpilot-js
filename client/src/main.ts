@@ -4,7 +4,8 @@ import { GatewayTransport } from "./net/ws";
 import { authority, connectTransport, lookupListing, type DatagramTransport, type TransportKind } from "./net/transport";
 import { parseJoinTarget, type JoinTarget } from "./net/target";
 import type { InfinityWebSocketTransport } from "./net/infinity";
-import { Renderer, Hud } from "./render";
+import { Canvas2DRenderer } from "./render";
+import type { Renderer as WorldRenderer, Hud } from "./renderer";
 import { BINDINGS, STARTER, applyBindings, blocksHelpShortcut, helpGesture, helpHTML, helpOpenAfter, keycaps, tuneKey } from "./input";
 import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
@@ -20,7 +21,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const qs = new URLSearchParams(location.search);
 const previewing = qs.get("hudpreview") === "1";   // paints the HUD without joining, for layout checks
 const canvas = $<HTMLCanvasElement>("c");
-const R = new Renderer(canvas);
+const R: WorldRenderer = new Canvas2DRenderer(canvas);
 { const w = qs.get("walls"); if (w === "outline" || w === "filled" || w === "grid") R.wallStyle = w; }   // default: classic boxed grid
 { const off = (k: string) => { const v = qs.get(k); return v === "0" || v === "false"; };   // debug / taste: ?predict=0 ?lights=0 ?stars=0
   R.predictTurns = !off("predict"); R.navLights = !off("lights"); R.starfield = !off("stars"); }
