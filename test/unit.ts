@@ -876,4 +876,14 @@ test("? toggles the Controls overlay and is ignored while typing or chatting", (
   assert.equal(helpOpenAfter(false, "dismiss"), false);
 });
 
+test("narrow mobile header #bar scrolls horizontally instead of clipping controls", () => {
+  const css = fs.readFileSync(new URL("../client/public/app.css", import.meta.url), "utf8");
+  const m = css.match(/@media \(max-width:640px\) \{ #bar \{([^}]*)\}(\n.*)/);
+  assert.ok(m, "missing max-width:640px #bar rule");
+  for (const d of ["overflow-x:auto", "scrollbar-width:none", "-webkit-overflow-scrolling:touch"]) assert.ok(m[1].includes(d), d);
+  assert.match(m[2], /#bar::-webkit-scrollbar \{ display:none; \}/);
+  assert.match(m[2], /#bar > \*:not\(\.sp\) \{ flex-shrink:0; \}/);
+  assert.match(css, /#bar \{ position:fixed; top:0; left:0; right:0; height:40px; display:flex;/);
+});
+
 import "./smooth";
