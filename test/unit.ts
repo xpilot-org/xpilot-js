@@ -23,6 +23,7 @@ import {
   applyTuneDelta, defaultTuning, quantizeTune, reconcileTuning, stepTuning, swapHoldMs, swapTuning, SwapPulse, tuneFromFraction, TUNE_BY_ID,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
+import { deriveAudioSignals, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest } from "../client/src/audio";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -904,3 +905,41 @@ test("? toggles the Controls overlay and is ignored while typing or chatting", (
 });
 
 import "./smooth";
+
+test("audio pack manifest: extends inheritance, cycle safety, fallback, Setup selection + override", () => {
+  const va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
+  assert.equal(va.id, "vector-arcade");
+  for (const k of ["ship.thrust", "weapon.fire", "ship.explode", "hud.lock", "ball.team_pickup", "ball.enemy_pickup", "hud.low_fuel", "ship.high_speed"])
+    assert.ok(["world", "hud"].includes(va.tokens[k].bus) && va.tokens[k].synth, k);
+  for (const k of ["normal", "low_fuel", "combat"]) assert.equal(typeof va.snapshots![k].worldGain, "number");
+  const packs: Record<string, AudioPackManifest> = { "vector-arcade": va,
+    ball: { id: "ball", name: "Ball", extends: "vector-arcade", match: { namePattern: "ball" }, tokens: { "hud.lock": { srcs: ["l.ogg"], bus: "hud" } } },
+    a: { id: "a", name: "A", extends: "b", tokens: { x: { srcs: [], bus: "world" } } }, b: { id: "b", name: "B", extends: "a", tokens: { y: { srcs: [], bus: "hud" } } } };
+  const r = resolveAudioPack("ball", packs)!;
+  assert.deepEqual(r.tokens["hud.lock"].srcs, ["l.ogg"]); assert.ok(r.tokens["weapon.fire"]); assert.ok(r.snapshots!.combat);
+  assert.deepEqual(Object.keys(resolveAudioPack("a", packs)!.tokens).sort(), ["x", "y"]);
+  assert.equal(resolveAudioPack("nope", packs)!.id, "vector-arcade"); assert.equal(resolveAudioPack("x", {}), null);
+  assert.equal(selectAudioPack({ name: "Blood's Ball Arena", author: "", mode: 0 }, packs), "ball");
+  assert.equal(selectAudioPack({ name: "Teamball", author: "", mode: 0 }, packs, "a"), "a");
+  assert.equal(selectAudioPack({ name: "Default", author: "", mode: 0 }, packs, "missing"), "vector-arcade");
+});
+test("audio signals: ball/fuel/speed/lock edges fire once; legacy sound tokens", () => {
+  const self = { fuelSum: 500, fuelMax: 1000, vx: 0, vy: 0, lockId: -1 } as any;
+  const players = new Map([[1, { team: 2 }], [7, { team: 2 }], [9, { team: 3 }]]);
+  let st = AUDIO_IDLE; const run = (s: any, balls: any[] = []) => { const o = deriveAudioSignals({ self: s, balls }, players, st, 1); st = o.state; return o; };
+  assert.deepEqual(run(self).tokens, []); assert.equal(run(self).snapshot, "normal");
+  assert.deepEqual(run(self, [{ id: 7 }]).tokens, ["ball.team_pickup"]); assert.deepEqual(run(self, [{ id: 7 }]).tokens, []);
+  assert.deepEqual(run(self, [{ id: 9 }]).tokens, ["ball.enemy_pickup"]); run(self);
+  const o = run({ ...self, fuelSum: 100, vx: 15, vy: 12, lockId: 4 });
+  assert.deepEqual(o.tokens, ["hud.low_fuel", "ship.high_speed", "hud.lock"]); assert.equal(o.snapshot, "low_fuel");
+  assert.deepEqual(run({ ...self, fuelSum: 100, vx: 15, vy: 12, lockId: 4 }).tokens, []);
+  assert.equal(run({ ...self, lockId: 4 }).snapshot, "combat");
+  assert.equal(legacyAudioToken(1), "weapon.fire"); assert.equal(legacyAudioToken(5), "ship.explode"); assert.equal(legacyAudioToken(250), null);
+});
+test("audio prefs: mute/volume/pack round-trip, volume clamped; engine no-ops headless", () => {
+  const store: Record<string, unknown> = {}; const get = (k: string) => store[k], set = (k: string, v: unknown) => { store[k] = v; };
+  assert.deepEqual(readAudioPrefs(get), { muted: false, volume: 0.7, pack: undefined });
+  saveAudioPrefs(set, { muted: true, volume: 3, pack: "ball" }); assert.deepEqual(readAudioPrefs(get), { muted: true, volume: 1, pack: "ball" });
+  store.audioVolume = -2; assert.equal(readAudioPrefs(get).volume, 0);
+  const e = new AudioEngine(readAudioPrefs(get)); e.unlock(); e.setSnapshot("combat"); e.play("weapon.fire"); assert.equal(e.ctx, null);
+});
