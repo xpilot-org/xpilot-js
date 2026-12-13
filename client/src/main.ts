@@ -7,7 +7,7 @@ import type { InfinityWebSocketTransport } from "./net/infinity";
 import { Canvas2DRenderer } from "./render";
 import { runHeavyCombatBench } from "./bench";
 import type { Renderer as WorldRenderer, Hud } from "./renderer";
-import { BINDINGS, STARTER, applyBindings, helpGesture, helpHTML, helpOpenAfter, keyFocus, keycaps, shouldIgnoreGameKey, tuneKey, tuneKeycaps } from "./input";
+import { BINDINGS, STARTER, applyBindings, chatKey, helpGesture, helpHTML, helpOpenAfter, keyFocus, keycaps, shouldIgnoreGameKey, tuneKey, tuneKeycaps } from "./input";
 import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
 import { GameMap } from "./net/map";
@@ -441,6 +441,15 @@ addEventListener("keydown", e => {
   if (gesture === "toggle") { e.preventDefault(); toggleHelp(); return; }
   if (gesture === "ignore") { e.preventDefault(); return; }
   if (gesture === "dismiss" && closeOverlays()) { e.preventDefault(); e.stopPropagation(); return; }
+  const chat = chatKey(focus, hud.talk !== null, e.key, hud.talk?.length);
+  if (chat && hud.talk !== null) {   // active chat beats a focused button/slider/checkbox/select
+    e.preventDefault();
+    if (chat === "submit") { if (hud.talk.trim()) client?.talk(hud.talk.trim()); hud.talk = null; }
+    else if (chat === "cancel") hud.talk = null;
+    else if (chat === "erase") hud.talk = hud.talk.slice(0, -1);
+    else if (chat === "type") hud.talk += e.key;
+    return;
+  }
   if (domTyping) return;   // a text field owns the key — never the help shortcut, and never the ship
   if (isMuteShortcut(e, hud.talk !== null)) { e.preventDefault(); audioCtl.toggleMute(); return; }
   if (shouldIgnoreGameKey(focus, "keydown") === "ignore") return;   // a native control (slider, checkbox, select, button) owns it
@@ -456,14 +465,6 @@ addEventListener("keydown", e => {
     if (liveBindings()[e.code]?.includes(KEY.SWAP_SETTINGS) && !e.repeat) { e.preventDefault(); localSwap(); return; }
   }
   if (!client || client.phase !== "playing" || !$("join").classList.contains("hidden")) return;
-  if (hud.talk !== null) {
-    e.preventDefault();
-    if (e.key === "Enter") { if (hud.talk.trim()) client.talk(hud.talk.trim()); hud.talk = null; }
-    else if (e.key === "Escape") hud.talk = null;
-    else if (e.key === "Backspace") hud.talk = hud.talk.slice(0, -1);
-    else if (e.key.length === 1 && hud.talk.length < 79) hud.talk += e.key;
-    return;
-  }
   if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = ""; return; }
   const adj = tuneKey(e);
   if (adj) {

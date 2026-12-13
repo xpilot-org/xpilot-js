@@ -230,6 +230,15 @@ export function keyFocus(els: TypingEl[], chatting = false): KeyFocus {
   if (chatting || els.some(el => isTypingTarget(el) && !isControlTarget(el))) return "typing";
   return els.some(isControlTarget) ? "control" : "game";
 }
+/** Keydown for the active in-game chat (`hud.talk`). It beats a focused control (Enter must not press the mute button,
+ *  Space must not toggle a checkbox); only a real text field keeps its keys. `null`: chat inactive or a text field owns it. */
+export function chatKey(focus: KeyFocus, chatting: boolean, key: string, talkLen = 0): "submit" | "cancel" | "erase" | "type" | "swallow" | null {
+  if (!chatting || focus === "typing") return null;
+  if (key === "Enter") return "submit";
+  if (key === "Escape") return "cancel";
+  if (key === "Backspace") return "erase";
+  return key.length === 1 && talkLen < 79 ? "type" : "swallow";
+}
 /** Game routing for a key event. `handle`: the ship may take it (and preventDefault). `release`: only drop bits a key
  *  already asserted, never preventDefault (so focus moving mid-press cannot leave a key stuck). `ignore`: hands off.
  *  F9 mute and Esc dismissal are checked separately, before this. */

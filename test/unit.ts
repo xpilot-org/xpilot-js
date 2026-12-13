@@ -18,7 +18,7 @@ import { TileCache } from "../client/src/tiles";
 import { ballTethers, Canvas2DRenderer, Renderer as LegacyRenderer } from "../client/src/render";
 import type { Renderer } from "../client/src/renderer";
 import { runHeavyCombatBench, summarizeFrameTimes } from "../client/src/bench";
-import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isControlTarget, isTypingTarget, keyFocus, keycaps, shouldIgnoreGameKey, tuneKey, tuneKeycaps, wantsHelpToggle } from "../client/src/input";
+import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, chatKey, isControlTarget, isTypingTarget, keyFocus, keycaps, shouldIgnoreGameKey, tuneKey, tuneKeycaps, wantsHelpToggle } from "../client/src/input";
 import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
 import {
@@ -1185,4 +1185,24 @@ test("focused native controls keep their keys: no game keydown/keyup, but F9 mut
   assert.ok(!isMuteShortcut({ code: "F9" }, keyFocus([text, text]) === "typing"), "text field suppresses F9");
   assert.ok(!isMuteShortcut({ code: "F9" }, keyFocus([null], true) === "typing"), "chat suppresses F9");
   assert.equal(helpGesture({ key: "Escape" }, keyFocus([text, text]) === "typing"), null);
+});
+
+test("active chat (hud.talk) beats a focused control: Enter/Escape/typing route to chat; inactive chat leaves controls native", () => {
+  const els = [{ tagName: "INPUT", type: "range" }, { tagName: "input", type: "checkbox" }, { tagName: "SELECT" }, { tagName: "button" }];
+  for (const el of els) {
+    const focus = keyFocus([el, el]);
+    assert.equal(chatKey(focus, true, "Enter", 3), "submit", "Enter submits chat, not the focused button");
+    assert.equal(chatKey(focus, true, "Escape", 3), "cancel");
+    assert.equal(chatKey(focus, true, "Backspace", 3), "erase");
+    assert.equal(chatKey(focus, true, " ", 3), "type", "Space types, never toggles the mute button/checkbox");
+    assert.equal(chatKey(focus, true, "a", 79), "swallow", "79-char cap");
+    assert.equal(chatKey(focus, true, "ArrowRight", 3), "swallow", "slider does not move while chatting");
+    for (const key of ["Enter", "Escape", " ", "ArrowRight"]) assert.equal(chatKey(focus, false, key), null, "chat inactive: native");
+    assert.equal(shouldIgnoreGameKey(focus, "keydown"), "ignore");
+    assert.ok(isMuteShortcut({ code: "F9" }, false)); assert.equal(helpGesture({ key: "Escape" }, false), "dismiss");
+  }
+  const text = { tagName: "INPUT", type: "text" };
+  assert.equal(keyFocus([text, text]), "typing", "a real text field is still DOM typing");
+  assert.equal(chatKey(keyFocus([text, text]), true, "Enter"), null, "chat never hijacks a text field");
+  assert.equal(chatKey(keyFocus([{ tagName: "canvas" }, null]), true, "x", 0), "type");
 });
