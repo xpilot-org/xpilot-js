@@ -72,7 +72,7 @@ export function tuneKeycaps(bindings: BindingMap): { swap: string; power: [strin
 const sig = (keys: number[]) => keys.slice().sort((a, b) => a - b).join(",");
 /** Keydown takes these before the binding map (fullscreen, talk, zoom), so a pref cannot retarget them.
  *  Tune keys stay: the plain press tunes the ship and Ctrl reaches the binding, which the legend shows as a chord. */
-const CLAIMED = new Set(["F11", "KeyM", "Digit0", "Digit8", "Digit9"]);
+const CLAIMED = new Set(["F11", "F9", "KeyM", "Digit0", "Digit8", "Digit9"]);
 /** Copy `base`, then apply pilot overrides. An empty list removes that code. Claimed codes are left as the client handles them. */
 export function applyBindings(base: BindingMap, overrides?: BindingMap | null): BindingMap {
   const out: BindingMap = {};
@@ -124,6 +124,7 @@ const SPECS: Spec[] = [
   { section: "View & Game", keys: "Wheel / pinch", phrase: "zoom" },
   { section: "View & Game", keys: "F11 / ⛶", phrase: "full screen" },
   { section: "View & Game", keys: "M", phrase: "talk" },
+  { section: "View & Game", keys: "F9", phrase: "mute / unmute sound" },
   { section: "View & Game", phrase: "close this · swap settings", sets: [[K.SWAP_SETTINGS]] },
   { section: "View & Game", phrase: "self destruct", sets: [[K.SELF_DESTRUCT]] },
   { section: "View & Game", phrase: "pause", sets: [[K.PAUSE]] },

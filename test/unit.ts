@@ -26,7 +26,7 @@ import {
   pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
-import { deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest } from "../client/src/audio";
+import { audioControls, isMuteShortcut, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest } from "../client/src/audio";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -1085,6 +1085,36 @@ test("audio prefs: mute/volume/pack round-trip, volume clamped; engine no-ops he
   saveAudioPrefs(set, { muted: true, volume: 3, pack: "ball" }); assert.deepEqual(readAudioPrefs(get), { muted: true, volume: 1, pack: "ball" });
   store.audioVolume = -2; assert.equal(readAudioPrefs(get).volume, 0);
   const e = new AudioEngine(readAudioPrefs(get)); e.unlock(); e.setSnapshot("combat"); e.play("weapon.fire"); assert.equal(e.ctx, null);
+});
+
+test("audio controls: mute/volume/pack apply live + persist; Auto clears the override; NaN volume rejected; F9 guard", () => {
+  const store: Record<string, unknown> = {}, set = (k: string, v: unknown) => { store[k] = v; }, shown: any[] = [], packs: Record<string, AudioPackManifest> = {
+    "vector-arcade": { id: "vector-arcade", name: "VA", tokens: {} }, ball: { id: "ball", name: "Ball", tokens: {} } };
+  const e = new AudioEngine({ muted: false, volume: 0.7 }), picked: (string | undefined)[] = []; e.setPack = p => { picked.push(p?.id); };
+  const ctl = audioControls(e, packs, set, p => shown.push(p));
+  ctl.update({ pack: "ball" }); assert.deepEqual(picked, [], "no map yet: nothing to re-pick"); assert.equal(store.audioPack, "ball");
+  ctl.setup = { name: "Default", author: "", mode: 0 };
+  ctl.toggleMute(); assert.equal(e.prefs.muted, true); assert.equal(store.audioMuted, true); assert.equal(shown.at(-1).muted, true);
+  ctl.update({ volume: 0.25 }); ctl.update({ volume: NaN }); ctl.update({ volume: 4 });
+  assert.equal(e.prefs.volume, 1); assert.equal(readAudioPrefs(k => store[k]).volume, 1); assert.deepEqual(picked, []);
+  ctl.update({ pack: "vector-arcade" }); ctl.update({ pack: "" });
+  assert.deepEqual(picked, ["vector-arcade", "vector-arcade"]); assert.equal(store.audioPack, undefined); assert.equal(e.prefs.pack, undefined);
+  assert.ok(isMuteShortcut({ code: "F9" }, false)); assert.ok(!isMuteShortcut({ code: "F9" }, true), "chat / text field");
+  assert.ok(!isMuteShortcut({ code: "KeyM" }, false)); assert.ok(!isMuteShortcut({ code: "F9", repeat: true }, false));
+  assert.equal(applyBindings(BINDINGS, { F9: [KEY.FIRE_SHOT] }).F9, undefined, "F9 cannot be rebound");
+});
+test("audio stems: a stem load resolving after stopStems() (leave) never starts playback", async () => {
+  const g = globalThis as any, saved = { AC: g.AudioContext, fetch: g.fetch }, started: any[] = []; let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; }), node = (x = {}) => ({ connect() {}, disconnect() {}, ...x });
+  g.AudioContext = class { currentTime = 0; state = "running"; destination = node(); createGain() { return node({ gain: { value: 1, setTargetAtTime() {} } }); }
+    createBufferSource() { return node({ start() { started.push(this); }, stop() {} }); } decodeAudioData(a: any) { return Promise.resolve({ a }); } };
+  g.fetch = () => gate.then(() => ({ arrayBuffer: () => Promise.resolve(1) }));
+  try {
+    const e = new AudioEngine({ muted: false, volume: 1 }, "https://x.org/audio/"); e.unlock();
+    e.setPack({ id: "a", name: "a", stems: { bed: { src: "bed.ogg" } }, tokens: {} }); e.stopStems();
+    release(); await new Promise(r => setTimeout(r, 5));
+    assert.equal(started.length, 0); assert.equal((e as any).stems.length, 0);
+  } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
 });
 
 test("ship tuning: bank swap between Setting 1 and Setting 2; picking the active bank is a no-op", () => {
