@@ -10,6 +10,7 @@ import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
+import { backAction, joinButtons, type JoinMode } from "./overlay";
 import {
   TUNE_SPECS, SwapPulse, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
   setActive, stepTuning, swapHoldMs, swapTuning, tuneFraction, tuneFromFraction, type ShipTuning, type TuneChange, type TuneId,
@@ -325,15 +326,21 @@ function leave() {
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
   R.reset(); held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
 }
-/** Minimal overlay: null = hidden; "connecting" = message only; "error" = message + Retry + Back to servers. */
-function overlay(mode: "connecting" | "error" | null, msg = "") {
+/** Minimal overlay: null = hidden; "connecting" = message + Cancel; "error" = message + Retry + Back to servers. */
+function overlay(mode: JoinMode, msg = "") {
   $("join").classList.toggle("hidden", !mode); $("join").dataset.mode = mode || "";
   if (mode) { if (msg) setStatus(msg, mode === "error", mode === "error"); }
   statusEl.scrollTop = statusEl.scrollHeight;
-  $("retry").hidden = $("back").hidden = mode !== "error";
+  const b = joinButtons(mode);
+  $("retry").hidden = b.retryHidden; $("back").hidden = b.backHidden; $("back").textContent = b.backLabel;
 }
 $("retry").onclick = () => { if (!previewing) join(); };
-$("back").onclick = () => { if (previewing) return; if (underLobby) location.href = LOBBY; else join(); };
+$("back").onclick = () => {
+  if (previewing) return;
+  const act = backAction($("join").dataset.mode === "connecting" ? "connecting" : "error", underLobby);
+  leave();
+  if (act === "lobby") location.href = LOBBY; else if (act === "cancel") overlay("error", "Connection cancelled."); else join();
+};
 $("leave").onclick = () => { if (previewing) return; leave(); if (underLobby) location.href = LOBBY; else overlay("error", "You left the game."); };
 $("help").onclick = () => toggleHelp();
 $("helpbox").onclick = () => closeOverlays();

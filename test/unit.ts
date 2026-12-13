@@ -22,6 +22,7 @@ import { KEY } from "../client/src/net/proto";
 import {
   applyTuneDelta, defaultTuning, quantizeTune, reconcileTuning, stepTuning, swapHoldMs, swapTuning, SwapPulse, tuneFromFraction, TUNE_BY_ID,
 } from "../client/src/tuning";
+import { backAction, joinButtons } from "../client/src/overlay";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -840,6 +841,32 @@ test("legend keycaps are read from BINDINGS and pref overrides, not a stale copy
   assert.match(helpHTML({ F13: [99] }), /key 99/);
   assert.deepEqual(prefBindings(undefined), {});
   assert.deepEqual(prefBindings({ KeyA: [1, 2], nope: "x", bad: [1, "z"], empty: [] }), { KeyA: [1, 2], empty: [] });
+});
+
+test("modal overlay backdrop covers the full viewport, header strip included", () => {
+  const css = fs.readFileSync(new URL("../client/public/app.css", import.meta.url), "utf8");
+  const rule = (sel: string) => css.match(new RegExp(`^${sel} \\{([^}]*)\\}`, "m"))?.[1] ?? "";
+  const z = (sel: string) => Number(rule(sel).match(/z-index:(\d+)/)?.[1]);
+  const modal = rule("\\.modal");
+  assert.match(modal, /position:fixed/);
+  assert.match(modal, /inset:0;/);
+  assert.match(modal, /width:100%; height:100%/);
+  assert.ok(z("\\.modal") > z("#bar"), "backdrop must dim the header bar");
+  assert.ok(z("#helpbox") > z("#bar"));
+});
+
+test("#join overlay keeps an unhidden Back escape while connecting; cancelling aborts instead of re-joining", () => {
+  const html = fs.readFileSync(new URL("../client/public/index.html", import.meta.url), "utf8");
+  const join = html.match(/<section id="join"[^>]*data-mode="connecting"[^>]*>[\s\S]*?<\/section>/)?.[0] ?? "";
+  assert.match(join, /<button id="back">Cancel<\/button>/, "initial connecting #join must show #back");
+  assert.match(join, /<button id="retry"[^>]* hidden>/);
+  assert.deepEqual(joinButtons("connecting"), { retryHidden: true, backHidden: false, backLabel: "Cancel" });
+  assert.deepEqual(joinButtons("error"), { retryHidden: false, backHidden: false, backLabel: "Back to servers" });
+  assert.equal(joinButtons(null).backHidden, true);
+  assert.equal(backAction("connecting", false), "cancel");
+  assert.equal(backAction("error", false), "join");
+  assert.equal(backAction("connecting", true), "lobby");
+  assert.equal(backAction("error", true), "lobby");
 });
 
 test("? toggles the Controls overlay and is ignored while typing or chatting", () => {
