@@ -16,11 +16,12 @@ import { clamp, mod, wrapDelta, rng, hashStr, tileNoise } from "../client/src/ut
 import { PKT } from "../client/src/net/proto";
 import { TileCache } from "../client/src/tiles";
 import { ballTethers } from "../client/src/render";
-import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keycaps, tuneKey, wantsHelpToggle } from "../client/src/input";
+import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, isTypingTarget, keycaps, tuneKey, tuneKeycaps, wantsHelpToggle } from "../client/src/input";
 import { prefBindings } from "../client/src/prefs";
 import { KEY } from "../client/src/net/proto";
 import {
   applyTuneDelta, defaultTuning, quantizeTune, reconcileTuning, stepTuning, swapHoldMs, swapTuning, SwapPulse, tuneFromFraction, TUNE_BY_ID,
+  pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
 import "./infinity";
@@ -904,3 +905,36 @@ test("? toggles the Controls overlay and is ignored while typing or chatting", (
 });
 
 import "./smooth";
+
+test("ship tuning: bank swap between Setting 1 and Setting 2; picking the active bank is a no-op", () => {
+  const t = defaultTuning();
+  assert.equal(pickBank(t, false).tuning, t);
+  const two = pickBank(t, true).tuning;
+  assert.equal(two.alt, true); assert.equal(two.power, 35);
+  assert.equal(pickBank(two, true).tuning, two);
+  assert.equal(pickBank(two, false).tuning.alt, false);
+});
+
+test("ship tuning HUD strip: full labels and live keycaps", () => {
+  assert.deepEqual(TUNE_SPECS.map(s => s.label), ["Thrust power", "Turn speed", "Turn resistance"]);
+  const kc = tuneKeycaps(BINDINGS);
+  assert.equal(kc.swap, "Esc");
+  assert.deepEqual(kc.power, ["Shift −", "Shift ="]); assert.deepEqual(kc.turnspeed, ["−", "="]); assert.deepEqual(kc.turnresistance, ["", ""]);
+  assert.equal(tuneKeycaps(applyBindings(BINDINGS, { Escape: [], KeyY: [KEY.SWAP_SETTINGS] })).swap, "Y");
+});
+
+test("ship tuning strip auto-hide: 5000ms after poke, held while hovered or dragging", () => {
+  let now = 0; const timers: { at: number; fn: () => void; live: boolean }[] = [];
+  const tick = (ms: number) => { now += ms; for (const t of timers) if (t.live && t.at <= now) { t.live = false; t.fn(); } };
+  const seen: boolean[] = [];
+  const v = new TuneVisibility(on => seen.push(on), (fn, ms) => { const t = { at: now + ms, fn, live: true }; timers.push(t); return () => { t.live = false; }; });
+  assert.equal(TUNE_AUTO_HIDE_MS, 5000);
+  v.poke(); assert.equal(v.shown, true);
+  tick(4999); assert.equal(v.shown, true);
+  v.poke(); tick(4999); assert.equal(v.shown, true, "an adjust or swap restarts the countdown");
+  tick(1); assert.equal(v.shown, false);
+  v.poke(); v.setHover(true); tick(20000); assert.equal(v.shown, true);
+  v.setDrag(true); v.setHover(false); tick(20000); assert.equal(v.shown, true);
+  v.setDrag(false); tick(4999); assert.equal(v.shown, true); tick(1); assert.equal(v.shown, false);
+  assert.deepEqual(seen, [true, false, true, false]);
+});

@@ -18,9 +18,9 @@ export interface TuneSpec {
 }
 
 export const TUNE_SPECS: readonly TuneSpec[] = [
-  { id: "power", label: "PWR", name: "Power", min: 5, max: 55, step: 5, def: 45, altDef: 35, digits: 0 },
-  { id: "turnspeed", label: "TRN", name: "Turn speed", min: 4, max: 64, step: 4, def: 40, altDef: 35, digits: 0 },
-  { id: "turnresistance", label: "RES", name: "Turn resistance", min: 0, max: 1, step: 0.02, def: 0.22, altDef: 0.22, digits: 2 },
+  { id: "power", label: "Thrust power", name: "Thrust power", min: 5, max: 55, step: 5, def: 45, altDef: 35, digits: 0 },
+  { id: "turnspeed", label: "Turn speed", name: "Turn speed", min: 4, max: 64, step: 4, def: 40, altDef: 35, digits: 0 },
+  { id: "turnresistance", label: "Turn resistance", name: "Turn resistance", min: 0, max: 1, step: 0.02, def: 0.22, altDef: 0.22, digits: 2 },
 ];
 
 export const TUNE_BY_ID: Record<TuneId, TuneSpec> = {
@@ -148,6 +148,28 @@ export class SwapPulse {
   /** The hold elapsed. The key may go up; nothing is queued behind it. */
   release() { this.#down = false; }
   reset() { this.#down = false; }
+}
+
+/** A bank button: pick bank 2 (`alt`) or bank 1. Choosing the bank already in use changes nothing. */
+export function pickBank(t: ShipTuning, alt: boolean): TuneChange {
+  return t.alt === alt ? { tuning: t, patch: {}, messages: NO_LOG } : swapTuning(t);
+}
+
+export const TUNE_AUTO_HIDE_MS = 5000;
+/** When the tuning strip shows: for TUNE_AUTO_HIDE_MS after each poke (join, adjust, swap), and for as long as it is
+ *  hovered or dragged, with a fresh countdown once both end. `schedule` returns a cancel, so tests drive a fake clock. */
+export class TuneVisibility {
+  #shown = false; #hover = false; #drag = false; #cancel: (() => void) | null = null;
+  constructor(private onChange: (shown: boolean) => void, private schedule: (fn: () => void, ms: number) => () => void) {}
+  get shown() { return this.#shown; }
+  poke() { if (!this.#shown) { this.#shown = true; this.onChange(true); } this.#arm(); }
+  setHover(on: boolean) { this.#hover = on; this.#arm(); }
+  setDrag(on: boolean) { this.#drag = on; this.#arm(); }
+  #arm() {
+    this.#cancel?.(); this.#cancel = null;
+    if (!this.#shown || this.#hover || this.#drag) return;
+    this.#cancel = this.schedule(() => { this.#cancel = null; this.#shown = false; this.onChange(false); }, TUNE_AUTO_HIDE_MS);
+  }
 }
 
 /** Swap the active bank with the saved one. The server does the same when it sees SWAP_SETTINGS, so no patch is sent. */
