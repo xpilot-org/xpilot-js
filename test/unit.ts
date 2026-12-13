@@ -50,7 +50,10 @@ test("gateway: never an open relay", async t => {
   const login = dgram.createSocket("udp4"); await new Promise<void>(r => login.bind(0, "127.0.0.1", () => r()));
   const loginPort = (login.address() as any).port; login.on("message", () => seen.push(loginPort));
   fake.on("message", (m, rinfo) => { seen.push(contact);  // reply like a server: ENTER_GAME SUCCESS + login port
-    const b = Buffer.alloc(10); b.writeUInt32BE(0x4501f4ed, 0); b[4] = 0x00; b[5] = 0; b.writeUInt16BE(loginPort, 6); fake.send(b.subarray(0, 8), rinfo.port, rinfo.address); });
+    const b = Buffer.alloc(10); b.writeUInt32BE(0x4501f4ed, 0); b[4] = 0x00; b[5] = 0; b.writeUInt16BE(loginPort, 6);
+    // Reply from the same bound port, on a CONNECTED socket: a sandboxed host's UDP broker refuses a
+    // destination-bearing sendto on an unconnected one (the real server sits outside the sandbox).
+    fake.connect(rinfo.port, rinfo.address, () => fake.send(b.subarray(0, 8))); });
   const gw = spawn(process.execPath, ["gateway/server.mjs"], { env: { ...process.env, PORT: "8197", STATIC_HOSTS: "127.0.0.1", META: "127.0.0.1:9", REFRESH_SECS: "3600" }, stdio: "ignore" });
   t.after(() => { gw.kill(); fake.close(); login.close(); });
   await new Promise(r => setTimeout(r, 700));
@@ -67,6 +70,57 @@ test("gateway: never an open relay", async t => {
   send(loginPort); await new Promise(r => setTimeout(r, 300));
   assert.ok(seen.includes(contact) && seen.includes(loginPort), "learned login port is relayed");
   send(1234); ws.close();
+});
+
+test("gateway: rebind never crashes on a pending socket, ports are capped", async t => {
+  const fake = dgram.createSocket("udp4"); const seen: string[] = [];
+  await new Promise<void>(r => fake.bind(0, "127.0.0.1", () => r()));
+  const contact = (fake.address() as any).port;
+  const loginA = dgram.createSocket("udp4"), loginB = dgram.createSocket("udp4");
+  await new Promise<void>(r => loginA.bind(0, "127.0.0.1", () => r()));
+  await new Promise<void>(r => loginB.bind(0, "127.0.0.1", () => r()));
+  const portA = (loginA.address() as any).port, portB = (loginB.address() as any).port;
+  loginA.on("message", () => seen.push("a")); loginB.on("message", () => seen.push("b"));
+  fake.on("error", e => { if (e.code !== "ECONNREFUSED") throw e; });   // the rebound session closed its old socket
+  let reply = 0, connectedPort = 0; const announced: number[] = [];
+  // The first datagram only arrives after rebind settles, so `fake` connects once and keeps `contact`:
+  // disconnect() on Linux would reset its bound port.
+  fake.on("message", (_m, rinfo) => { seen.push("contact");   // announce a fresh login port on each reply
+    if (connectedPort && rinfo.port !== connectedPort) return;
+    const lp = reply++ === 0 ? portA : portB;
+    const b = Buffer.alloc(10); b.writeUInt32BE(0x4501f4ed, 0); b[4] = 0; b[5] = 0; b.writeUInt16BE(lp, 6);
+    const reply8 = () => { announced.push(lp); fake.send(b.subarray(0, 8)); };
+    if (connectedPort) reply8(); else { connectedPort = rinfo.port; fake.connect(rinfo.port, rinfo.address, reply8); } });
+  // MAX_PORTS=2: the contact port plus one learned login port; a second announcement must be dropped.
+  const gw = spawn(process.execPath, ["gateway/server.mjs"], { env: { ...process.env, PORT: "8198", STATIC_HOSTS: "127.0.0.1", META: "127.0.0.1:9", REFRESH_SECS: "3600", MAX_PORTS: "2" }, stdio: "ignore" });
+  t.after(() => { gw.kill(); fake.close(); loginA.close(); loginB.close(); });
+  await new Promise(r => setTimeout(r, 700));
+  const status = (qs: string) => new Promise<number>(res => { const ws = new WebSocket(`ws://127.0.0.1:8198/udp?host=127.0.0.1&${qs}`);
+    ws.on("unexpected-response", (_q, rs) => res(rs.statusCode!)); ws.on("open", () => { ws.close(); res(101); }); ws.on("error", () => res(0)); });
+  assert.equal(await status(`port=${contact}.5`), 400, "a non-integer contact port must be refused before any socket is made");
+  const ws = new WebSocket(`ws://127.0.0.1:8198/udp?host=127.0.0.1&port=${contact}`);
+  await new Promise(r => ws.on("message", (d, bin) => { if (!bin) r(0); }));
+  const send = (port: number) => { const b = Buffer.alloc(6); b.writeUInt16BE(port, 0); b.write("ping", 2); ws.send(b); };
+  ws.send(JSON.stringify({ op: "rebind" })); send(contact);   // binary frame in the connect window: must be dropped, not thrown
+  await new Promise(r => setTimeout(r, 400));
+  send(contact); await new Promise(r => setTimeout(r, 300));   // reply announces portA
+  assert.ok(seen.filter(s => s === "contact").length >= 1, "a later send on the fresh contact socket is relayed");
+  send(portA); await new Promise(r => setTimeout(r, 300));     // the one learned port works
+  assert.ok(seen.includes("a"), "the first learned port is relayed");
+  send(contact); await new Promise(r => setTimeout(r, 300));   // this reply announces portB, over the cap
+  send(portB); await new Promise(r => setTimeout(r, 300));
+  assert.ok(announced.includes(portB), "portB announcement received before asserting blocked");
+  assert.ok(!seen.includes("b"), "a port announced past MAX_PORTS is dropped");
+  const hz = await new Promise<string>(res => { const r = new WebSocket("ws://127.0.0.1:8198/udp?host=127.0.0.1&port=" + contact); r.on("open", () => { r.close(); res("alive"); }); r.on("error", () => res("dead")); });
+  assert.equal(hz, "alive", "the gateway survived the rebind window");
+});
+
+test("gateway: an invalid MAX_PORTS exits non-zero at startup", async () => {
+  for (const v of ["0", "abc", "-1", "1.5", "Infinity"]) {
+    const gw = spawn(process.execPath, ["gateway/server.mjs"], { env: { ...process.env, PORT: "8199", NO_ALLOWLIST_REFRESH: "1", MAX_PORTS: v }, stdio: "ignore" });
+    const code = await new Promise<number | null>(r => gw.on("exit", c => r(c)));
+    assert.notEqual(code, 0, `MAX_PORTS=${v} must be rejected`);
+  }
 });
 
 // ---- XPilot NG / TNG polygon protocol ----

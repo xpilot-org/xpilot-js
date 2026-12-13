@@ -141,9 +141,10 @@ the classic set; arrow keys work as aliases. Join query parameters are documente
 - **Destination allowlist:** the host must resolve to a server in the live meta list or `STATIC_HOSTS`. Both the resolved IP
   and the hostname are checked. Private, CGNAT, multicast and 198.18/15 addresses are rejected, and DNS goes over DoH when the system resolver lies.
 - **Port learning:** a session may only send to the contact port it opened with. Login ports are added only when the
-  allowlisted server says so (the `ENTER_GAME` reply) or sends from them. Datagrams from any other source are dropped.
+  allowlisted server names them in its `ENTER_GAME` reply. Datagrams from any other source are dropped.
 - **Limits:** Origin check (same host or `ALLOWED_ORIGINS`), 4 sessions per IP and 400 in total, token buckets at 120 pkt/s and 64 KiB/s, 2048 B
-  max datagram, WS backpressure drop above 512 KB, 120 s idle timeout, one ephemeral UDP socket per session (closed on WS close).
+  max datagram, WS backpressure drop above 512 KB, 120 s idle timeout, at most 8 destination ports per session, one connected UDP
+  socket per destination port (closed on WS close).
 - `test/unit.ts` proves the refusal of non-allowlisted hosts and of unlearned ports.
 
 ### Wire framing & WebTransport upgrade path
