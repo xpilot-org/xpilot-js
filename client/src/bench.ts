@@ -96,6 +96,10 @@ export function runHeavyCombatBench(opts: { canvas?: HTMLCanvasElement; frames?:
       draw(w++);
       if (performance.now() - basePerf > 2000) break;
     }
+    // keep drawing (same monotonic clock, cache stays warm) to the end of the scene cycle, so timing always starts at
+    // phase 0 (seq[0], prev = seq[n - 1]) whatever the machine speed or Neon setting
+    while (w % seq.length !== 0) draw(w++);
+    const startPhase = w % seq.length;
     const times: number[] = [], live0 = R.wallTiles.live, dc0 = head?.stats.drawCalls ?? 0, sb0 = head?.stats.shadowBlurCalls ?? 0;
     let wallCacheFlips = 0;
     for (let i = w; i < w + frames; i++) {
@@ -104,6 +108,6 @@ export function runHeavyCombatBench(opts: { canvas?: HTMLCanvasElement; frames?:
     }
     const messagesLive = hud.messages.filter(m => performance.now() - m.t < MESSAGE_LIFE_MS).length;
     const { p50, p95, p99, mean, max } = summarizeFrameTimes(times), drawCalls = head ? head.stats.drawCalls - dc0 : 0, shadowBlurCalls = head ? head.stats.shadowBlurCalls - sb0 : 0;
-    return { frames, neon, wallStyle, warmupFrames: w, wallCacheLive: live0, wallCacheFlips, messagesLive, p50, p95, p99, mean, max, drawCalls, shadowBlurCalls, drawCallsPerFrame: drawCalls / Math.max(1, frames), shadowBlurPerFrame: shadowBlurCalls / Math.max(1, frames) };
+    return { frames, neon, wallStyle, warmupFrames: w, startPhase, wallCacheLive: live0, wallCacheFlips, messagesLive, p50, p95, p99, mean, max, drawCalls, shadowBlurCalls, drawCallsPerFrame: drawCalls / Math.max(1, frames), shadowBlurPerFrame: shadowBlurCalls / Math.max(1, frames) };
   } finally { restore?.(); }
 }

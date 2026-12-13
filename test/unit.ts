@@ -1006,10 +1006,12 @@ test("bench: heavy-combat frame-time baseline through the Renderer (headless, Ne
 
     assert.equal(r.messagesLive, 6, "HUD messages are anchored to performance.now() and stay fresh");
     assert.ok(r.warmupFrames >= 5 && r.wallCacheLive && r.wallCacheFlips === 0, "warmup settles the wall cache before timing");
+    assert.ok(r.warmupFrames % 32 === 0 && r.startPhase === 0, "timing starts at scene phase 0");
   }
   const f = runHeavyCombatBench({ frames: 40, warmup: 5, neon: true, wallStyle: "filled" });
   console.log(`heavy-combat baseline (headless mock Canvas2D, JS/dispatch CPU) ${JSON.stringify(f)}`);
   assert.ok(f.wallCacheLive && f.wallCacheFlips === 0 && f.messagesLive === 6);
+  assert.ok(f.warmupFrames % 32 === 0 && f.startPhase === 0, "timing starts at scene phase 0");
 });
 
 test("ship tuning: bank swap between Setting 1 and Setting 2; picking the active bank is a no-op", () => {
