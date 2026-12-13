@@ -12,6 +12,8 @@ import { setPref } from "./prefs";
 import { clamp, mod, wrapDelta, mkCanvas } from "./util";
 import { TileCache } from "./tiles";
 import { TurnPredictor, lerpDir } from "./clock";
+import type { Renderer, Hud, WallStyle, RendererView } from "./renderer";
+export type { Renderer as WorldRenderer, RendererFx, RendererView, Hud, WallStyle } from "./renderer";
 
 export const COLORS = {
   bg: BG, wall: "#4e7cff", wallFill: "rgba(78,124,255,0.12)", accent: "#22d3ee", text: "#d6ecff", dim: "#7088a6",
@@ -51,7 +53,6 @@ export function starHash(i: number, j: number, seed: number) {
   let h = Math.imul(i | 0, 0x27d4eb2d) ^ Math.imul(j | 0, 0x165667b1) ^ seed;
   h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d); h = Math.imul(h ^ (h >>> 12), 0x297a2d39); return (h ^ (h >>> 15)) >>> 0;
 }
-export type WallStyle = "grid" | "outline" | "filled";
 const FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
 const NAME_FONT = '"Inter", system-ui, -apple-system, "Segoe UI", sans-serif';
 /** Near-opaque dark ink shared by ship names and fresh feed lines. */
@@ -136,11 +137,6 @@ export function paintFeedText(g: CanvasRenderingContext2D, text: string, x: numb
   g.restore();
 }
 
-export interface Hud {
-  fps: number; serverFps: number; ping: number; kbps: number; server: string; thrusting: boolean;
-  messages: { text: string; t: number; outAt?: number }[]; talk: string | null; hint: string | null;
-}
-
 type Pt = [number, number];
 const DEFAULT_PTS: Pt[] = [[15, 0], [-9, 8], [-9, -8]];
 
@@ -197,7 +193,7 @@ const TILE = 256, FEAT_PAD = 128;
 /** block types painted into the static wall layer (everything else is a map object drawn every frame) */
 const wallLayer = (t: number) => t === SETUP.FILLED || t === SETUP.FILLED_NO_DRAW || t === SETUP.FUEL || (t >= SETUP.REC_RU && t <= SETUP.REC_LD) || t === SETUP.SPACE_DOT;
 
-export class Renderer {
+export class Canvas2DRenderer implements Renderer {
   ctx: CanvasRenderingContext2D;
   map: GameMap | PolyMap | null = null;
   private polyPaths: { fill: Path2D; edges: { path: Path2D; es: number }[] }[] = []; private polyVer = -1;
@@ -231,7 +227,7 @@ export class Renderer {
     this.shapes.clear(); this.shapeSrc.clear(); this.lights.clear(); this.shipSX = this.shipSY = NaN; this.dynZoom = 1; this.lastDrawT = 0; this.fx.nLights = 0;
   }
   /** Fit canvas to the window; choose the server view (<=1024 px world) that covers the screen. */
-  resize(): { viewW: number; viewH: number } {
+  resize(): RendererView {
     const dpr = Math.min(window.devicePixelRatio || 1, 3), w = window.innerWidth, h = window.innerHeight;
     this.cssW = w; this.cssH = h; this.dpr = dpr;
     this.canvas.width = Math.round(w * dpr); this.canvas.height = Math.round(h * dpr);
@@ -1247,3 +1243,6 @@ export class Renderer {
     if (hud.talk !== null) this.drawComposer(client, hud.talk, W, H, nowMs);
   }
 }
+
+/** backward-compatible name for the Canvas2D backend */
+export { Canvas2DRenderer as Renderer };
