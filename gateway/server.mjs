@@ -35,7 +35,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const STATIC = path.resolve(here, env.STATIC_DIR || "../client/public");
 const PORT = +(env.PORT || 8095), PPS = +(env.PPS || 120), BPS = +(env.BPS || 65536);
 const MAX_PER_IP = +(env.MAX_PER_IP || 4), MAX_SESSIONS = +(env.MAX_SESSIONS || 400), IDLE_MS = +(env.IDLE_SECS || 120) * 1000;
-const MAX_PORTS = +(env.MAX_PORTS || 8);   // destination ports (connected sockets) one session may hold
+const MAX_PORTS = env.MAX_PORTS === undefined || env.MAX_PORTS === "" ? 8 : Number(env.MAX_PORTS);   // destination ports (connected sockets) one session may hold
+if (!Number.isSafeInteger(MAX_PORTS) || MAX_PORTS < 1) throw new RangeError(`MAX_PORTS must be a positive integer, got ${env.MAX_PORTS}`);
 const MAX_DGRAM = 2048;
 const pins = Object.fromEntries((env.DNS_OVERRIDE || "").split(",").filter(Boolean).map(p => p.split("=")));
 const origins = (env.ALLOWED_ORIGINS || "").split(",").map(s => s.trim()).filter(Boolean);
@@ -123,12 +124,14 @@ function session(ws, ip, host, addr, contactPort) {
     if (sockets.has(port)) return sockets.get(port);
     const s = dgram.createSocket("udp4");
     sockets.set(port, s);
-    s.on("error", e => {
-      log(`[${id}] udp ${port} error ${e.message}`);
-      // A socket that never connected cannot be used and would block a retry through the `sockets.has`
-      // guard: forget it, and its learned port, so a repeated ENTER_GAME reply opens a fresh one.
-      if (!ready.has(s) && sockets.get(port) === s) { sockets.delete(port); if (port !== contactPort) ports.delete(port); }
-    });
+    // A socket that never connected cannot be used and would block a retry through the `sockets.has`
+    // guard: close it (no leaked fd) and forget it, and its learned port, so a repeated ENTER_GAME reply opens a fresh one.
+    const dropFailed = () => {
+      if (ready.has(s) || sockets.get(port) !== s) return;
+      sockets.delete(port); if (port !== contactPort) ports.delete(port);
+      try { s.close(); } catch {}
+    };
+    s.on("error", e => { log(`[${id}] udp ${port} error ${e.message}`); dropFailed(); });
     s.on("message", (m, r) => {
       if (sockets.get(port) !== s || r.address !== addr || m.length > 65000) return;
       // Learn the login port from the server's ENTER_GAME reply on the contact port (magic, 0x00, SUCCESS, port).
@@ -137,16 +140,20 @@ function session(ws, ip, host, addr, contactPort) {
         if (lp >= 1024 && !ports.has(lp)) {
           // Bound socket ownership per session, independently of the WebSocket admission caps: one
           // admitted peer must not be able to hold a process-wide set of sockets by announcing ports.
-          if (ports.size >= MAX_PORTS) dropped++; else { ports.add(lp); openPort(lp); }
+          // Past the cap, don't forward a successful ENTER_GAME for a login port the client can't use.
+          if (ports.size >= MAX_PORTS) { dropped++; return; }
+          ports.add(lp); openPort(lp);
         }
       }
       if (ws.bufferedAmount > 512 * 1024) { dropped++; return; }   // slow consumer: drop, it's UDP anyway
       const out = Buffer.allocUnsafe(m.length + 2); out.writeUInt16BE(port, 0); m.copy(out, 2);
       down += m.length; ws.send(out, { binary: true });
     });
-    s.connect(port, addr, () => {
+    s.connect(port, addr, err => {
+      if (err) { log(`[${id}] udp ${port} connect error ${err.message}`); dropFailed(); return; }
+      if (sockets.get(port) !== s) { try { s.close(); } catch {} return; }
       ready.add(s);
-      if (sockets.get(port) !== s || port !== contactPort) return;
+      if (port !== contactPort) return;
       try { ws.send(JSON.stringify({ op: "hello", host, ip: addr, port: contactPort, local: s.address().port })); } catch {}
     });
     return s;
