@@ -506,8 +506,9 @@ addEventListener("keyup", e => {
   if (!client || (!held.has(e.code) && !liveBindings()[e.code])) return;
   e.preventDefault(); release(e.code);
 }, true);
-/** Focus/visibility loss: no keyup will come for keys held now, so drop every key bit and tell the server at once. */
-function releaseAll() { held.clear(); heldBits.clear(); client?.clearKeys(true); stopSwapPulse(); }
+/** Focus/visibility loss: no keyup will come for keys held now, so drop every key bit and tell the server at once.
+ *  The thrust voice is stopped here too: requestAnimationFrame stops on hidden tabs, so the loop cannot do it. */
+function releaseAll() { held.clear(); heldBits.clear(); client?.clearKeys(true); stopSwapPulse(); audio.setThrust(false); }
 addEventListener("blur", releaseAll);
 document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
 addEventListener("pagehide", releaseAll);
