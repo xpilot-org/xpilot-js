@@ -347,11 +347,13 @@ const audioPacks: Record<string, AudioPackManifest> = {};
 let audioState = AUDIO_IDLE, combatSfx = createCombatSfxState();
 function renderAudio(p: AudioPrefs) {   // the #bar toggle and the Controls overlay mirror the same prefs
   const b = $("mute"), pct = Math.round(p.volume * 100), sel = $("apack") as HTMLSelectElement;
+  b.classList.toggle("hidden", !p.enabled); $("audioopts").classList.toggle("hidden", !p.enabled); ($("aenable") as HTMLInputElement).checked = p.enabled;
   b.textContent = p.muted ? "🔇" : "🔊"; b.classList.toggle("on", p.muted); b.setAttribute("aria-pressed", String(p.muted)); b.title = `${p.muted ? "Unmute" : "Mute"} sound (F9)`;
   ($("amute") as HTMLInputElement).checked = p.muted; ($("avol") as HTMLInputElement).value = String(pct); $("avolv").textContent = `${pct}%`;
   sel.replaceChildren(new Option("Auto (by map)", ""), ...Object.values(audioPacks).map(k => new Option(k.name, k.id))); sel.value = p.pack && audioPacks[p.pack] ? p.pack : "";
 }
 const audioCtl = audioControls(audio, audioPacks, (k, v) => setPref(k as never, v as never), renderAudio);
+$("aenable").onchange = e => audioCtl.update({ enabled: (e.target as HTMLInputElement).checked });
 $("mute").onclick = () => audioCtl.toggleMute();
 $("amute").onchange = e => audioCtl.update({ muted: (e.target as HTMLInputElement).checked });
 $("avol").oninput = e => audioCtl.update({ volume: Number((e.target as HTMLInputElement).value) / 100 });
@@ -363,7 +365,7 @@ function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
-  R.reset(); audio.stopStems(); audioState = AUDIO_IDLE; combatSfx = createCombatSfxState(); audioCtl.setup = null; held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
+  R.reset(); audio.stopStems(); audio.setThrust(false); audioState = AUDIO_IDLE; combatSfx = createCombatSfxState(); audioCtl.setup = null; held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message + Cancel; "error" = message + Retry + Back to servers. */
 function overlay(mode: JoinMode, msg = "") {
@@ -452,7 +454,7 @@ addEventListener("keydown", e => {
     return;
   }
   if (domTyping) return;   // a text field owns the key — never the help shortcut, and never the ship
-  if (isMuteShortcut(e, hud.talk !== null)) { e.preventDefault(); audioCtl.toggleMute(); return; }
+  if (isMuteShortcut(e, hud.talk !== null, audio.prefs.enabled)) { e.preventDefault(); audioCtl.toggleMute(); return; }
   if (shouldIgnoreGameKey(focus, "keydown") === "ignore") return;   // a native control (slider, checkbox, select, button) owns it
   // the HUD preview has no connection; the bars still follow the same keys
   if (previewing && $("join").classList.contains("hidden") && hud.talk === null) {
@@ -558,6 +560,7 @@ function loop(now: number) {
     Object.assign(dbg, { fps: hud.fps, serverFps: hud.serverFps, ping: hud.ping, kbps: hud.kbps, frames: stats.serverFrames, self: frame?.self ?? null, transport: transport?.label || "" });
   }
   hud.thrusting = !!client && client.keyDown(KEY.THRUST) && !!frame?.self && frame.self.fuelSum > 0;
+  audio.setThrust(hud.thrusting);   // continuous engine voice from local thrusting state (not the capped combat tokens)
   hud.hint = null;
   const playing = previewing || client?.phase === "playing";
   if (playing !== hintShown) { hintShown = playing; syncHint(); document.body.classList.toggle("playing", playing); if (!playing) $("bar").classList.remove("open"); }

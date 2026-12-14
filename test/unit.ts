@@ -1035,7 +1035,7 @@ test("audio engine: setPack re-applies snapshot, stops old stems, caches buffers
   try {
     const pk = (id: string, w: number): AudioPackManifest => ({ id, name: id, snapshots: { combat: { worldGain: w, hudGain: 1 } },
       stems: { bed: { src: "bed.ogg" } }, tokens: { "weapon.fire": { srcs: ["f.ogg"], bus: "world" } } });
-    const e = new AudioEngine({ muted: false, volume: 1 }, "https://x.org/join/audio/"); e.unlock(); e.setSnapshot("combat");
+    const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/join/audio/"); e.unlock(); e.setSnapshot("combat");
     const flush = () => new Promise(r => setTimeout(r, 0));
     e.setPack(pk("a", 0.3)); await flush(); const oldStem = srcs[0];
     assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg");
@@ -1080,19 +1080,23 @@ test("audio signals: ball/fuel/speed/lock edges fire once; legacy sound tokens",
   const va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
   for (const n of [1, 2, 3, 4, 5, 13, 23]) assert.ok(va.tokens[legacyAudioToken(n)!], `legacy sound ${n} → undefined token`);
 });
-test("audio prefs: mute/volume/pack round-trip, volume clamped; engine no-ops headless", () => {
-  const store: Record<string, unknown> = {}; const get = (k: string) => store[k], set = (k: string, v: unknown) => { store[k] = v; };
-  assert.deepEqual(readAudioPrefs(get), { muted: false, volume: 0.7, pack: undefined });
-  saveAudioPrefs(set, { muted: true, volume: 3, pack: "ball" }); assert.deepEqual(readAudioPrefs(get), { muted: true, volume: 1, pack: "ball" });
+test("audio prefs: sound is opt-in (0.5.14 saved prefs stay off), mute/volume/pack round-trip, volume clamped; engine no-ops headless", () => {
+  const store: Record<string, unknown> = { audioMuted: false, audioVolume: 0.8 }; const get = (k: string) => store[k], set = (k: string, v: unknown) => { store[k] = v; };
+  assert.deepEqual(readAudioPrefs(get), { enabled: false, muted: false, volume: 0.8, pack: undefined }, "audioMuted:false from 0.5.14 stays silent");
+  store.audioEnabled = true; delete store.audioVolume;
+  assert.deepEqual(readAudioPrefs(get), { enabled: true, muted: false, volume: 0.7, pack: undefined });
+  saveAudioPrefs(set, { enabled: true, muted: true, volume: 3, pack: "ball" }); assert.deepEqual(readAudioPrefs(get), { enabled: true, muted: true, volume: 1, pack: "ball" });
+  saveAudioPrefs(set, { enabled: false, muted: true, volume: 0.5 }); assert.equal(readAudioPrefs(get).enabled, false);
   store.audioVolume = -2; assert.equal(readAudioPrefs(get).volume, 0);
-  const e = new AudioEngine(readAudioPrefs(get)); e.unlock(); e.setSnapshot("combat"); e.play("weapon.fire"); assert.equal(e.ctx, null);
+  const e = new AudioEngine(readAudioPrefs(get)); e.unlock(); e.setSnapshot("combat"); e.play("weapon.fire"); e.setThrust(true); assert.equal(e.ctx, null); assert.equal(e.thrustActive(), false);
 });
 
 test("audio controls: mute/volume/pack apply live + persist; Auto clears the override; NaN volume rejected; F9 guard", () => {
   const store: Record<string, unknown> = {}, set = (k: string, v: unknown) => { store[k] = v; }, shown: any[] = [], packs: Record<string, AudioPackManifest> = {
     "vector-arcade": { id: "vector-arcade", name: "VA", tokens: {} }, ball: { id: "ball", name: "Ball", tokens: {} } };
-  const e = new AudioEngine({ muted: false, volume: 0.7 }), picked: (string | undefined)[] = []; e.setPack = p => { picked.push(p?.id); };
+  const e = new AudioEngine({ enabled: false, muted: false, volume: 0.7 }), picked: (string | undefined)[] = []; e.setPack = p => { picked.push(p?.id); };
   const ctl = audioControls(e, packs, set, p => shown.push(p));
+  ctl.update({ enabled: true }); assert.equal(e.prefs.enabled, true); assert.equal(store.audioEnabled, true);
   ctl.update({ pack: "ball" }); assert.deepEqual(picked, [], "no map yet: nothing to re-pick"); assert.equal(store.audioPack, "ball");
   ctl.setup = { name: "Default", author: "", mode: 0 };
   ctl.toggleMute(); assert.equal(e.prefs.muted, true); assert.equal(store.audioMuted, true); assert.equal(shown.at(-1).muted, true);
@@ -1101,6 +1105,7 @@ test("audio controls: mute/volume/pack apply live + persist; Auto clears the ove
   ctl.update({ pack: "vector-arcade" }); ctl.update({ pack: "" });
   assert.deepEqual(picked, ["vector-arcade", "vector-arcade"]); assert.equal(store.audioPack, undefined); assert.equal(e.prefs.pack, undefined);
   assert.ok(isMuteShortcut({ code: "F9" }, false)); assert.ok(!isMuteShortcut({ code: "F9" }, true), "chat / text field");
+  assert.ok(!isMuteShortcut({ code: "F9" }, false, false), "effects off: F9 does nothing (and is not swallowed)");
   assert.ok(!isMuteShortcut({ code: "KeyM" }, false)); assert.ok(!isMuteShortcut({ code: "F9", repeat: true }, false));
   assert.equal(applyBindings(BINDINGS, { F9: [KEY.FIRE_SHOT] }).F9, undefined, "F9 cannot be rebound");
 });
@@ -1111,10 +1116,45 @@ test("audio stems: a stem load resolving after stopStems() (leave) never starts 
     createBufferSource() { return node({ start() { started.push(this); }, stop() {} }); } decodeAudioData(a: any) { return Promise.resolve({ a }); } };
   g.fetch = () => gate.then(() => ({ arrayBuffer: () => Promise.resolve(1) }));
   try {
-    const e = new AudioEngine({ muted: false, volume: 1 }, "https://x.org/audio/"); e.unlock();
+    const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); e.unlock();
     e.setPack({ id: "a", name: "a", stems: { bed: { src: "bed.ogg" } }, tokens: {} }); e.stopStems();
     release(); await new Promise(r => setTimeout(r, 5));
     assert.equal(started.length, 0); assert.equal((e as any).stems.length, 0);
+  } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
+});
+
+test("audio engine: opt-in gate (no AudioContext, no fetches), runtime toggle, one continuous thrust voice", () => {
+  const g = globalThis as any, saved = { AC: g.AudioContext, fetch: g.fetch }, created: any[] = [], starts: any[] = [], fetched: string[] = [], closes: number[] = [];
+  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime(v: number) { this.value = v; }, exponentialRampToValueAtTime() {} });
+  const node = (extra: any = {}) => ({ connect() {}, disconnect() { (this as any).off = true; }, ...extra });
+  const source = (extra: any = {}) => node({ start(t?: number) { starts.push(this); }, stop() { (this as any).stopped = true; }, ...extra });
+  g.AudioContext = class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node(); constructor() { created.push(this); }
+    createGain() { return node({ gain: param() }); }
+    createOscillator() { return source({ type: "sine", frequency: param() }); }
+    createBiquadFilter() { return node({ type: "lowpass", frequency: param(), Q: param() }); }
+    createBufferSource() { return source({ playbackRate: param(), loop: false, buffer: null }); }
+    createBuffer(_ch: number, len: number) { return { getChannelData: () => new Float32Array(len) }; }
+    decodeAudioData(a: any) { return Promise.resolve({ a }); }
+    close() { this.state = "closed"; closes.push(this); return Promise.resolve(); } resume() { return Promise.resolve(); } };
+  g.fetch = (u: string) => { fetched.push(u); return Promise.resolve({ arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)) }); };
+  try {
+    const e = new AudioEngine({ enabled: false, muted: false, volume: 0.7 }, "https://x.org/audio/");
+    e.unlock(); e.play("weapon.fire"); e.setThrust(true);
+    assert.equal(created.length, 0, "disabled: unlock/play/thrust construct no AudioContext");
+    e.setPack({ id: "a", name: "a", tokens: { "weapon.fire": { srcs: ["f.ogg"], bus: "world" } } });
+    assert.deepEqual(fetched, [], "disabled: no pack assets fetched");
+    e.setPrefs({ enabled: true, muted: false, volume: 0.7 }); e.unlock();
+    assert.equal(created.length, 1, "enabling creates the context on the next gesture");
+    assert.equal(e.thrustActive(), true, "held thrust starts as soon as the engine is armed");
+    const n = starts.length; e.setThrust(true); e.setThrust(true);
+    assert.equal(starts.length, n, "sustained thrust keeps exactly one voice");
+    e.setThrust(false); assert.equal(e.thrustActive(), false, "release stops it");
+    e.setThrust(true); assert.equal(e.thrustActive(), true);
+    e.setPrefs({ enabled: true, muted: true, volume: 0.7 }); assert.equal(e.thrustActive(), false, "mute stops the voice");
+    e.setPrefs({ enabled: true, muted: false, volume: 0.7 }); assert.equal(e.thrustActive(), true, "unmute resumes while held");
+    e.setThrust(false);
+    e.setPrefs({ enabled: false, muted: false, volume: 0.7 });
+    assert.equal(e.ctx, null, "runtime disable closes the context"); assert.equal(closes.length, 1);
   } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
 });
 
@@ -1222,8 +1262,8 @@ test("audio combat SFX: every trigger, baseline/reset silence, rate limit + per-
   const shot = { type: 0, pts: Uint8Array.of(250, 250) }, far = { x: 3000, y: 3000, len: 1, dir: 0 };
   assert.deepEqual(toks(run(base, fr({ fastshots: [shot] }))), ["weapon.fire"]);
   assert.deepEqual(toks(run(base, fr({ missiles: [far], lasers: [{ ...far, color: 1 }] }))), [], "distant enemy fire");
-  assert.deepEqual(toks(run(base, fr({ thrustTime: [5, 10] }))), ["ship.thrust"]);
-  assert.deepEqual(toks(run(base, fr({ self: me({ fuelSum: 99, vx: 2 }) }))), ["ship.thrust"]);
+  assert.deepEqual(toks(run(base, fr({ thrustTime: [5, 10] }))), [], "thrust is a continuous voice, never a capped combat token");
+  assert.deepEqual(toks(run(base, fr({ self: me({ fuelSum: 99, vx: 2 }) }))), [], "fuel delta / PKT_THRUSTTIME no longer gate thrust");
   assert.deepEqual(toks(run(base, fr({ self: null }))), ["ship.explode"]);
   assert.deepEqual(toks(run(base, fr({ wreckage: [{ x: 510, y: 500, type: 0, size: 1, rot: 0 }] }))), ["ship.explode"]);
   const burst = fr({ debris: [{ type: 0, pts: new Uint8Array(40).fill(250) }] });
@@ -1233,10 +1273,10 @@ test("audio combat SFX: every trigger, baseline/reset silence, rate limit + per-
   assert.deepEqual(toks(run(base, fr({ damaged: 2 }))), ["ship.wall_hit"]);
   assert.deepEqual(toks(run(base, fr({ self: me({ vx: -8 }) }))), ["ship.wall_hit"]);
   assert.deepEqual(toks(run(base, fr({ self: me({ x: 900, vx: -8 }) }))), [], "teleport is not a bounce");
-  // cap + priority: five triggers at once → the top three, thrust starved first
+  // cap + priority: four triggers at once → the top three; the next one waits for its per-token interval
   const all = fr({ self: me({ vx: 8, fuelSum: 50 }), thrustTime: [1, 1], fastshots: [shot], ships: [{ id: 7, shield: true }] as Frame["ships"], damaged: 1, wreckage: [{ x: 500, y: 500, type: 0, size: 1, rot: 0 }] });
   const r1 = run(base, all); assert.equal(MAX_COMBAT_TOKENS_PER_FRAME, 3); assert.deepEqual(toks(r1), ["ship.explode", "ship.wall_hit", "ship.shield"]);
-  assert.deepEqual(toks(deriveCombatSignals(base, all, 7, r1.state, 1010)), ["weapon.fire", "ship.thrust"], "per-token min interval");
+  assert.deepEqual(toks(deriveCombatSignals(base, all, 7, r1.state, 1010)), ["weapon.fire"], "per-token min interval");
   // PKT_AUDIO dedup, both directions; item.pickup goes through the same gate
   const st = run(base, base).state;
   assert.equal(combatGate(st, null, 1000, "server"), false); assert.deepEqual(st.server, {}, "unmapped type leaves state clean");
