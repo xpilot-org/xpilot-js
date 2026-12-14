@@ -12,7 +12,7 @@ import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { AudioEngine, AUDIO_IDLE, combatGate, createCombatSfxState, deriveCombatSignals, audioControls, isMuteShortcut, type AudioPrefs, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, selectAudioPack, type AudioPackManifest } from "./audio";
+import { AudioEngine, AUDIO_IDLE, combatGate, createCombatSfxState, deriveCombatSignals, audioControls, isMuteShortcut, type AudioPrefs, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, lazyOnce, selectAudioPack, type AudioPackManifest } from "./audio";
 import { backAction, joinButtons, type JoinMode } from "./overlay";
 import {
   TUNE_SPECS, SwapPulse, TuneVisibility, pickBank, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
@@ -353,13 +353,15 @@ function renderAudio(p: AudioPrefs) {   // the #bar toggle and the Controls over
   sel.replaceChildren(new Option("Auto (by map)", ""), ...Object.values(audioPacks).map(k => new Option(k.name, k.id))); sel.value = p.pack && audioPacks[p.pack] ? p.pack : "";
 }
 const audioCtl = audioControls(audio, audioPacks, (k, v) => setPref(k as never, v as never), renderAudio);
-$("aenable").onchange = e => audioCtl.update({ enabled: (e.target as HTMLInputElement).checked });
+// The default pack manifest is fetched only once sound is enabled (fresh profiles make no audio/ requests).
+const loadDefaultPack = lazyOnce(() => fetch(new URL(`${DEFAULT_PACK}/pack.json`, audioBase)).then(r => r.json()).then((p: AudioPackManifest) => { audioPacks[p.id] = p; audio.setPack(resolveAudioPack(p.id, audioPacks)); renderAudio(audio.prefs); }));
+$("aenable").onchange = e => { const on = (e.target as HTMLInputElement).checked; audioCtl.update({ enabled: on }); if (on) loadDefaultPack().catch(() => {}); };
 $("mute").onclick = () => audioCtl.toggleMute();
 $("amute").onchange = e => audioCtl.update({ muted: (e.target as HTMLInputElement).checked });
 $("avol").oninput = e => audioCtl.update({ volume: Number((e.target as HTMLInputElement).value) / 100 });
 $("apack").onchange = e => audioCtl.update({ pack: (e.target as HTMLSelectElement).value });
 renderAudio(audio.prefs);
-fetch(new URL(`${DEFAULT_PACK}/pack.json`, audioBase)).then(r => r.json()).then((p: AudioPackManifest) => { audioPacks[p.id] = p; audio.setPack(resolveAudioPack(p.id, audioPacks)); renderAudio(audio.prefs); }, () => {});
+if (audio.prefs.enabled) loadDefaultPack().catch(() => {});
 for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => audio.unlock(), { capture: true });
 function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();

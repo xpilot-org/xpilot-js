@@ -26,7 +26,7 @@ import {
   pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
-import { audioControls, isMuteShortcut, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
+import { audioControls, isMuteShortcut, lazyOnce, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
   COMBAT_TOKENS, MAX_COMBAT_TOKENS_PER_FRAME, PKT_AUDIO_DEDUP_MS, combatGate, createCombatSfxState, deriveCombatSignals } from "../client/src/audio";
 import "./infinity";
 
@@ -1089,6 +1089,13 @@ test("audio prefs: sound is opt-in (0.5.14 saved prefs stay off), mute/volume/pa
   saveAudioPrefs(set, { enabled: false, muted: true, volume: 0.5 }); assert.equal(readAudioPrefs(get).enabled, false);
   store.audioVolume = -2; assert.equal(readAudioPrefs(get).volume, 0);
   const e = new AudioEngine(readAudioPrefs(get)); e.unlock(); e.setSnapshot("combat"); e.play("weapon.fire"); e.setThrust(true); assert.equal(e.ctx, null); assert.equal(e.thrustActive(), false);
+});
+
+test("audio: default pack manifest is lazy (no request until enabled), loaded once, retried after a failure", async () => {
+  let calls = 0, fail = true; const load = lazyOnce(async () => { calls++; if (fail) throw new Error("offline"); return "pack"; });
+  assert.equal(calls, 0, "creating the loader fetches nothing");
+  await assert.rejects(load()); assert.equal(calls, 1); fail = false;
+  assert.equal(await load(), "pack"); assert.equal(await load(), "pack"); assert.equal(calls, 2, "one retry after the failure, then cached");
 });
 
 test("audio controls: mute/volume/pack apply live + persist; Auto clears the override; NaN volume rejected; F9 guard", () => {

@@ -131,6 +131,8 @@ export function deriveCombatSignals(prev: Frame | null, curr: Frame, selfId: num
   for (const t of COMBAT_TOKENS) if (want[t] && tokens.length < MAX_COMBAT_TOKENS_PER_FRAME && combatGate(st, t, nowMs, "derived")) tokens.push({ token: t });
   return { state: st, tokens };
 }
+/** Once-only lazy loader: nothing runs until the first call; a failed load can be retried. */
+export function lazyOnce<T>(load: () => Promise<T>) { let p: Promise<T> | null = null; return () => (p ??= load().catch(e => { p = null; throw e; })); }
 /** Audio assets sit beside the bundle, so `/join/app.js` → `/join/audio/` and `/app.js` → `/audio/`. */
 export const audioBaseUrl = (scriptUrl: string) => new URL("audio/", scriptUrl).href;
 
