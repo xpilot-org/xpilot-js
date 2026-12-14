@@ -33,15 +33,15 @@ export function selectAudioPack(setup: Pick<Setup, "name" | "author" | "mode">, 
   return DEFAULT_PACK;
 }
 
-export type AudioPrefs = { muted: boolean; volume: number; pack?: string };
+export type AudioPrefs = { enabled: boolean; muted: boolean; volume: number; pack?: string };
 /** [0, 1]; NaN / non-finite / non-numbers fall back to `dflt`. */
 export const clampVolume = (v: unknown, dflt = 0.7) => typeof v === "number" && isFinite(v) ? Math.min(1, Math.max(0, v)) : dflt;
 export function readAudioPrefs(get: (k: string) => unknown): AudioPrefs {
   const v = get("audioVolume"), p = get("audioPack");
-  return { muted: get("audioMuted") === true, volume: clampVolume(v), pack: typeof p === "string" && p ? p : undefined };
+  return { enabled: get("audioEnabled") === true, muted: get("audioMuted") === true, volume: clampVolume(v), pack: typeof p === "string" && p ? p : undefined };
 }
 export function saveAudioPrefs(set: (k: string, v: unknown) => void, s: AudioPrefs) {
-  set("audioMuted", s.muted || undefined); set("audioVolume", clampVolume(s.volume)); set("audioPack", s.pack || undefined);
+  set("audioEnabled", s.enabled || undefined); set("audioMuted", s.muted || undefined); set("audioVolume", clampVolume(s.volume)); set("audioPack", s.pack || undefined);
 }
 
 /** UI → prefs → engine: persist, apply live, and re-pick the pack for the current map when the override changes. */
@@ -49,16 +49,16 @@ export function audioControls(audio: AudioEngine, packs: Record<string, AudioPac
   const ctl = { setup: null as Pick<Setup, "name" | "author" | "mode"> | null,
     update(patch: Partial<AudioPrefs>) {
       const prev = audio.prefs, p: AudioPrefs = { ...prev, ...patch, volume: clampVolume(patch.volume ?? prev.volume, prev.volume) };
-      p.pack ||= undefined; saveAudioPrefs(save, p); audio.unlock(); audio.setPrefs(p);
+      p.pack ||= undefined; saveAudioPrefs(save, p); audio.setPrefs(p); audio.unlock();
       if (p.pack !== prev.pack && ctl.setup) audio.setPack(resolveAudioPack(selectAudioPack(ctl.setup, packs, p.pack), packs));
       render(p);
     },
     toggleMute() { ctl.update({ muted: !audio.prefs.muted }); } };
   return ctl;
 }
-/** F9 (unbound everywhere) toggles mute, but never while a text field or the chat composer has the keyboard. */
-export const isMuteShortcut = (e: { code: string; repeat?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }, typing: boolean) =>
-  e.code === "F9" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !typing;
+/** F9 (unbound everywhere) toggles mute, but never while effects are off or a text field / the chat composer has the keyboard. */
+export const isMuteShortcut = (e: { code: string; repeat?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }, typing: boolean, enabled = true) =>
+  enabled && e.code === "F9" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !typing;
 
 export type AudioState = { ballState: "none" | "team" | "enemy"; lowFuel: boolean; highSpeed: boolean; locked: boolean };
 export const AUDIO_IDLE: AudioState = { ballState: "none", lowFuel: false, highSpeed: false, locked: false };
@@ -82,11 +82,11 @@ export function legacyAudioToken(soundType: number): string | null { return LEGA
 /** PKT_AUDIO volume (0–100) → a [0, 1] per-play gain scale. */
 export const legacyAudioScale = (vol: number) => Math.min(1, Math.max(0, vol / 100)) || 0;
 /** Client-side combat SFX from Frame deltas (servers without PKT_AUDIO), deduped against server PKT_AUDIO. Priority order: */
-export const COMBAT_TOKENS = ["ship.explode", "ship.wall_hit", "ship.shield", "weapon.fire", "item.pickup", "ship.thrust"];
+export const COMBAT_TOKENS = ["ship.explode", "ship.wall_hit", "ship.shield", "weapon.fire", "item.pickup"];
 export const MAX_COMBAT_TOKENS_PER_FRAME = 3;
 export const PKT_AUDIO_DEDUP_MS = 200;   // a server and a derived play of one token this close together are one event
-/** Minimum gap between derived plays per token (on top of the pack's cooldownMs); thrust re-fires while held. */
-export const COMBAT_MIN_INTERVAL_MS: Record<string, number> = { "ship.explode": 500, "ship.wall_hit": 150, "ship.shield": 250, "weapon.fire": 60, "item.pickup": 80, "ship.thrust": 150 };
+/** Minimum gap between derived plays per token (on top of the pack's cooldownMs). Thrust is a continuous voice, not a token. */
+export const COMBAT_MIN_INTERVAL_MS: Record<string, number> = { "ship.explode": 500, "ship.wall_hit": 150, "ship.shield": 250, "weapon.fire": 60, "item.pickup": 80 };
 // px radius counting as "near self"; |dv| px/frame that only a bounce causes; position jump = respawn/warp; sparks in a burst
 const NEAR = 160, WALL_DV = 6, TELEPORT = 100, DEBRIS_BURST = 12;
 // pickup: an item.pickup queued by onPickup, consumed (capped + gated with the rest) by the next deriveCombatSignals
@@ -127,12 +127,12 @@ export function deriveCombatSignals(prev: Frame | null, curr: Frame, selfId: num
     "ship.wall_hit": curr.damaged > prev.damaged || (both && Math.hypot(s!.x - p!.x, s!.y - p!.y) <= TELEPORT && Math.hypot(s!.vx - p!.vx, s!.vy - p!.vy) > WALL_DV),
     "ship.shield": !!a && !!b && b.shield && !a.shield,
     "weapon.fire": !!a && !!b && b.shots > a.shots,   // more shots near us: our muzzle (distant enemy fire is out of range)
-    "item.pickup": !!state.pickup,   // queued by onPickup; consumed this frame whether or not it wins a slot
-    // PKT_THRUSTTIME countdown running, or fuel burnt while speeding up
-    "ship.thrust": both && ((curr.thrustTime?.[0] ?? 0) > 0 || (s!.fuelSum < p!.fuelSum && Math.hypot(s!.vx, s!.vy) > Math.hypot(p!.vx, p!.vy))) };
+    "item.pickup": !!state.pickup };   // queued by onPickup; consumed this frame whether or not it wins a slot
   for (const t of COMBAT_TOKENS) if (want[t] && tokens.length < MAX_COMBAT_TOKENS_PER_FRAME && combatGate(st, t, nowMs, "derived")) tokens.push({ token: t });
   return { state: st, tokens };
 }
+/** Once-only lazy loader: nothing runs until the first call; a failed load can be retried. */
+export function lazyOnce<T>(load: () => Promise<T>) { let p: Promise<T> | null = null; return () => (p ??= load().catch(e => { p = null; throw e; })); }
 /** Audio assets sit beside the bundle, so `/join/app.js` → `/join/audio/` and `/app.js` → `/audio/`. */
 export const audioBaseUrl = (scriptUrl: string) => new URL("audio/", scriptUrl).href;
 
@@ -142,21 +142,69 @@ export class AudioEngine {
   private master?: GainNode; private buses: Record<string, GainNode> = {}; private stemBus?: GainNode;
   private buffers = new Map<string, AudioBuffer | null>(); private rr = new Map<string, number>(); private last = new Map<string, number>();
   private stems: AudioBufferSourceNode[] = []; private stemGen = 0;   // bumped on every stop: late loads must not start
+  private voices = new Set<AudioScheduledSourceNode>(); private thrustVoice: { gain: GainNode; nodes: AudioNode[] } | null = null;
+  private thrustWanted = false;
   constructor(public prefs: AudioPrefs, private base = audioBaseUrl(globalThis.location?.href ?? "http://localhost/")) {}
   resolveAssetUrl(src: string, pack = this.pack) { return new URL(`${pack?.id}/${src}`, this.base).href; }
   /** Call from a user gesture: browsers only start audio after one. */
   unlock() {
+    if (!this.prefs.enabled) return;   // opt-in: nothing constructs an AudioContext until the pilot enables effects
     const AC = (globalThis as any).AudioContext ?? (globalThis as any).webkitAudioContext;
     if (!this.ctx && AC) {
       const c = this.ctx = new AC() as AudioContext; this.master = c.createGain(); this.master.connect(c.destination);
       for (const b of ["world", "hud", "stem"]) { const g = c.createGain(); g.connect(this.master); this.buses[b] = g; }
       this.stemBus = this.buses.stem; this.setPrefs(this.prefs); this.setSnapshot(this.snapshot); if (this.pack) this.load();
+      this.startThrustIfReady();
     }
     if (this.ctx?.state === "suspended") void this.ctx.resume();
   }
-  setPrefs(p: AudioPrefs) { this.prefs = p; if (this.master) this.master.gain.value = p.muted ? 0 : p.volume; }
+  setPrefs(p: AudioPrefs) {
+    const wasEnabled = this.prefs.enabled; this.prefs = p;
+    if (!p.enabled) { if (wasEnabled) this.shutdown(); else this.stopThrust(false); return; }
+    if (this.master) this.master.gain.value = p.muted ? 0 : p.volume;
+    if (p.muted) this.stopThrust(); else this.startThrustIfReady();
+  }
   setPack(pack: AudioPackManifest | null) { this.stopStems(); this.pack = pack; this.setSnapshot(this.snapshot); this.load(); }
   stopStems() { for (const s of this.stems) { try { s.stop(); } catch {} s.disconnect(); } this.stems = []; this.stemGen++; }
+  /** Local thrusting state → one continuous engine voice; never the 3-token combat cap or the dedup gate. */
+  setThrust(on: boolean) { this.thrustWanted = on; if (on) this.startThrustIfReady(); else this.stopThrust(); }
+  thrustActive() { return this.thrustVoice !== null; }
+  private startThrustIfReady() {
+    if (this.thrustVoice || !this.thrustWanted || !this.prefs.enabled || this.prefs.muted) return;
+    const c = this.ctx, out = this.buses.world; if (!c || !out) return;
+    const t = c.currentTime, gain = c.createGain(), lp = c.createBiquadFilter(), bp = c.createBiquadFilter(), noiseGain = c.createGain();
+    const rumble = c.createOscillator(), body = c.createOscillator(), bodyGain = c.createGain(), noise = c.createBufferSource();
+    gain.gain.setValueAtTime(1e-4, t); gain.gain.exponentialRampToValueAtTime(0.55, t + 0.05); gain.connect(out);
+    lp.type = "lowpass"; lp.frequency.value = 420; lp.Q.value = 0.7; lp.connect(gain);
+    rumble.type = "sawtooth"; rumble.frequency.value = 68; rumble.connect(lp);
+    body.type = "square"; body.frequency.value = 102; bodyGain.gain.value = 0.35; body.connect(bodyGain); bodyGain.connect(lp);
+    bp.type = "bandpass"; bp.frequency.value = 520; bp.Q.value = 0.9; noiseGain.gain.value = 0.3; bp.connect(noiseGain); noiseGain.connect(gain);
+    const buf = c.createBuffer(1, Math.floor(c.sampleRate * 0.5), c.sampleRate), data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    noise.buffer = buf; noise.loop = true; noise.connect(bp);
+    this.thrustVoice = { gain, nodes: [rumble, body, noise, lp, bp, bodyGain, noiseGain] };
+    for (const n of [rumble, body, noise] as AudioScheduledSourceNode[]) { try { n.start(t); } catch {} }
+  }
+  private stopThrust(fade = true) {
+    const v = this.thrustVoice, c = this.ctx; if (!v) return;
+    this.thrustVoice = null;
+    const end = () => { for (const n of v.nodes) { try { (n as AudioScheduledSourceNode).stop?.(); } catch {} try { n.disconnect(); } catch {} } };
+    if (!c || !fade) { end(); return; }
+    const t = c.currentTime, g = v.gain.gain;
+    try { g.cancelScheduledValues(t); g.setValueAtTime(Math.max(1e-4, g.value), t); g.exponentialRampToValueAtTime(1e-4, t + 0.08); } catch {}
+    setTimeout(end, 120);
+  }
+  /** Runtime disable: silence every voice, close the context, and stay off until the pilot enables effects again. */
+  private shutdown() {
+    this.stopThrust(false); this.stopStems();
+    for (const v of [...this.voices]) { try { v.stop(); } catch {} try { v.disconnect(); } catch {} }
+    this.voices.clear();
+    const c = this.ctx; this.ctx = null; this.master = undefined; this.buses = {}; this.stemBus = undefined;
+    if (c && c.state !== "closed") { try { void c.close(); } catch {} }
+  }
+  private track(v: AudioScheduledSourceNode) {
+    this.voices.add(v); v.onended = () => { this.voices.delete(v); try { v.disconnect(); } catch {} };
+  }
   setSnapshot(name: string) {
     const s = this.pack?.snapshots?.[name]; this.snapshot = name; if (!s || !this.ctx) return;
     const t = this.ctx.currentTime;
@@ -164,18 +212,18 @@ export class AudioEngine {
     this.stemBus!.gain.setTargetAtTime(s.stemGain ?? 1, t, 0.15);
   }
   play(name: string, scale = 1) {
-    const tok = this.pack?.tokens[name], c = this.ctx; if (!tok || !c || this.prefs.muted) return;
+    const tok = this.pack?.tokens[name], c = this.ctx; if (!tok || !c || !this.prefs.enabled || this.prefs.muted) return;
     const now = performance.now(); if (now - (this.last.get(name) ?? -1e9) < (tok.cooldownMs ?? 0)) return; this.last.set(name, now);
     const i = this.rr.get(name) ?? 0; this.rr.set(name, i + 1);
     const g = c.createGain(); g.gain.value = scale * (tok.gain ?? 1) * (1 + (Math.random() * 2 - 1) * (tok.gainJitter ?? 0)); g.connect(this.buses[tok.bus]);
     const rate = 1 + (Math.random() * 2 - 1) * (tok.pitchJitter ?? 0), buf = tok.srcs.length ? this.buffers.get(this.resolveAssetUrl(tok.srcs[i % tok.srcs.length])) : null;
-    if (buf) { const s = c.createBufferSource(); s.buffer = buf; s.playbackRate.value = rate; s.connect(g); s.start(); return; }
+    if (buf) { const s = c.createBufferSource(); s.buffer = buf; s.playbackRate.value = rate; s.connect(g); this.track(s); s.start(); return; }
     if (!tok.synth) return;   // procedural fallback until (or unless) the files load
     const o = c.createOscillator(), t = c.currentTime, d = tok.synth.dur; o.type = tok.synth.wave; o.frequency.value = tok.synth.freq * rate;
-    g.gain.setValueAtTime(g.gain.value, t); g.gain.exponentialRampToValueAtTime(1e-4, t + d); o.connect(g); o.start(t); o.stop(t + d);
+    g.gain.setValueAtTime(g.gain.value, t); g.gain.exponentialRampToValueAtTime(1e-4, t + d); o.connect(g); this.track(o); o.start(t); o.stop(t + d);
   }
   private load() {
-    const c = this.ctx, p = this.pack, gen = this.stemGen; if (!c || !p) return;
+    const c = this.ctx, p = this.pack, gen = this.stemGen; if (!c || !p || !this.prefs.enabled) return;
     const fetchBuf = (src: string) => {
       const url = this.resolveAssetUrl(src, p);   // keyed by resolved URL: packs may share relative names
       if (this.buffers.has(url)) return Promise.resolve(this.buffers.get(url) ?? null); this.buffers.set(url, null);

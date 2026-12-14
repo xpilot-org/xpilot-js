@@ -12,8 +12,8 @@ export type Prefs = {
   tunehud?: boolean;
   /** pilot key overrides (`code` → key-bit list) */
   bindings?: Record<string, number[]>;
-  /** sound: muted (default false), master volume 0..1 (default 0.7), pack id override */
-  audioMuted?: boolean; audioVolume?: number; audioPack?: string;
+  /** sound: opt-in effects (default undefined = off), muted (default false), master volume 0..1 (default 0.7), pack id override */
+  audioEnabled?: boolean; audioMuted?: boolean; audioVolume?: number; audioPack?: string;
   [k: string]: unknown;
 };
 /** Pilot key overrides (`code` → key-bit list). An empty list clears that code. Junk entries are dropped. */

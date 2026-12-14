@@ -12,7 +12,7 @@ import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { AudioEngine, AUDIO_IDLE, combatGate, createCombatSfxState, deriveCombatSignals, audioControls, isMuteShortcut, type AudioPrefs, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, selectAudioPack, type AudioPackManifest } from "./audio";
+import { AudioEngine, AUDIO_IDLE, combatGate, createCombatSfxState, deriveCombatSignals, audioControls, isMuteShortcut, type AudioPrefs, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, lazyOnce, selectAudioPack, type AudioPackManifest } from "./audio";
 import { backAction, joinButtons, type JoinMode } from "./overlay";
 import {
   TUNE_SPECS, SwapPulse, TuneVisibility, pickBank, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
@@ -347,23 +347,27 @@ const audioPacks: Record<string, AudioPackManifest> = {};
 let audioState = AUDIO_IDLE, combatSfx = createCombatSfxState();
 function renderAudio(p: AudioPrefs) {   // the #bar toggle and the Controls overlay mirror the same prefs
   const b = $("mute"), pct = Math.round(p.volume * 100), sel = $("apack") as HTMLSelectElement;
+  b.classList.toggle("hidden", !p.enabled); $("audioopts").classList.toggle("hidden", !p.enabled); ($("aenable") as HTMLInputElement).checked = p.enabled;
   b.textContent = p.muted ? "🔇" : "🔊"; b.classList.toggle("on", p.muted); b.setAttribute("aria-pressed", String(p.muted)); b.title = `${p.muted ? "Unmute" : "Mute"} sound (F9)`;
   ($("amute") as HTMLInputElement).checked = p.muted; ($("avol") as HTMLInputElement).value = String(pct); $("avolv").textContent = `${pct}%`;
   sel.replaceChildren(new Option("Auto (by map)", ""), ...Object.values(audioPacks).map(k => new Option(k.name, k.id))); sel.value = p.pack && audioPacks[p.pack] ? p.pack : "";
 }
 const audioCtl = audioControls(audio, audioPacks, (k, v) => setPref(k as never, v as never), renderAudio);
+// The default pack manifest is fetched only once sound is enabled (fresh profiles make no audio/ requests).
+const loadDefaultPack = lazyOnce(() => fetch(new URL(`${DEFAULT_PACK}/pack.json`, audioBase)).then(r => r.json()).then((p: AudioPackManifest) => { audioPacks[p.id] = p; audio.setPack(resolveAudioPack(p.id, audioPacks)); renderAudio(audio.prefs); }));
+$("aenable").onchange = e => { const on = (e.target as HTMLInputElement).checked; audioCtl.update({ enabled: on }); if (on) loadDefaultPack().catch(() => {}); };
 $("mute").onclick = () => audioCtl.toggleMute();
 $("amute").onchange = e => audioCtl.update({ muted: (e.target as HTMLInputElement).checked });
 $("avol").oninput = e => audioCtl.update({ volume: Number((e.target as HTMLInputElement).value) / 100 });
 $("apack").onchange = e => audioCtl.update({ pack: (e.target as HTMLSelectElement).value });
 renderAudio(audio.prefs);
-fetch(new URL(`${DEFAULT_PACK}/pack.json`, audioBase)).then(r => r.json()).then((p: AudioPackManifest) => { audioPacks[p.id] = p; audio.setPack(resolveAudioPack(p.id, audioPacks)); renderAudio(audio.prefs); }, () => {});
+if (audio.prefs.enabled) loadDefaultPack().catch(() => {});
 for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => audio.unlock(), { capture: true });
 function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
-  R.reset(); audio.stopStems(); audioState = AUDIO_IDLE; combatSfx = createCombatSfxState(); audioCtl.setup = null; held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
+  R.reset(); audio.stopStems(); audio.setThrust(false); audioState = AUDIO_IDLE; combatSfx = createCombatSfxState(); audioCtl.setup = null; held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message + Cancel; "error" = message + Retry + Back to servers. */
 function overlay(mode: JoinMode, msg = "") {
@@ -452,7 +456,7 @@ addEventListener("keydown", e => {
     return;
   }
   if (domTyping) return;   // a text field owns the key — never the help shortcut, and never the ship
-  if (isMuteShortcut(e, hud.talk !== null)) { e.preventDefault(); audioCtl.toggleMute(); return; }
+  if (isMuteShortcut(e, hud.talk !== null, audio.prefs.enabled)) { e.preventDefault(); audioCtl.toggleMute(); return; }
   if (shouldIgnoreGameKey(focus, "keydown") === "ignore") return;   // a native control (slider, checkbox, select, button) owns it
   // the HUD preview has no connection; the bars still follow the same keys
   if (previewing && $("join").classList.contains("hidden") && hud.talk === null) {
@@ -504,8 +508,9 @@ addEventListener("keyup", e => {
   if (!client || (!held.has(e.code) && !liveBindings()[e.code])) return;
   e.preventDefault(); release(e.code);
 }, true);
-/** Focus/visibility loss: no keyup will come for keys held now, so drop every key bit and tell the server at once. */
-function releaseAll() { held.clear(); heldBits.clear(); client?.clearKeys(true); stopSwapPulse(); }
+/** Focus/visibility loss: no keyup will come for keys held now, so drop every key bit and tell the server at once.
+ *  The thrust voice is stopped here too: requestAnimationFrame stops on hidden tabs, so the loop cannot do it. */
+function releaseAll() { held.clear(); heldBits.clear(); client?.clearKeys(true); stopSwapPulse(); audio.setThrust(false); }
 addEventListener("blur", releaseAll);
 document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
 addEventListener("pagehide", releaseAll);
@@ -558,6 +563,7 @@ function loop(now: number) {
     Object.assign(dbg, { fps: hud.fps, serverFps: hud.serverFps, ping: hud.ping, kbps: hud.kbps, frames: stats.serverFrames, self: frame?.self ?? null, transport: transport?.label || "" });
   }
   hud.thrusting = !!client && client.keyDown(KEY.THRUST) && !!frame?.self && frame.self.fuelSum > 0;
+  audio.setThrust(hud.thrusting);   // continuous engine voice from local thrusting state (not the capped combat tokens)
   hud.hint = null;
   const playing = previewing || client?.phase === "playing";
   if (playing !== hintShown) { hintShown = playing; syncHint(); document.body.classList.toggle("playing", playing); if (!playing) $("bar").classList.remove("open"); }
