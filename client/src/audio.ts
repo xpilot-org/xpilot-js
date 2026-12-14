@@ -249,7 +249,7 @@ export class AudioEngine {
       this.loading.set(url, pr); return pr;
     };
     for (const t of Object.values(p.tokens)) t.srcs.forEach(fetchBuf);
-    const th = p.tokens["ship.thrust"]; if (th?.srcs.length) void fetchBuf(th.srcs[0]).then(() => { if (this.pack === p) this.upgradeThrust(); });
+    const th = p.tokens["ship.thrust"]; if (th?.srcs.length) void fetchBuf(th.srcs[0]).then(b => { if (b && this.pack === p) this.upgradeThrust(); });   // a failed load keeps the synth voice running
     const stems = Object.values(p.stems ?? {}); if (!stems.length) return;
     Promise.all(stems.map(s => fetchBuf(s.src))).then(bufs => {   // start together so stems stay in sync
       if (this.pack !== p || this.stemGen !== gen) return;   // pack switched or stems stopped (leave) while loading

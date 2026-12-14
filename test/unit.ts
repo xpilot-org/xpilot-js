@@ -1208,6 +1208,11 @@ test("audio engine: thrust uses the pack loop (looping buffer, one voice, upgrad
     assert.equal(e.thrustActive(), true); const n = bufSrc.length; e.setThrust(true); assert.equal(bufSrc.length, n, "still one voice");
     e.play("ship.thrust"); assert.equal(bufSrc.length, n, "the loop is never one-shotted");
     e.setThrust(false); assert.equal(e.thrustActive(), false);
+    // a loop that fails to load must not restart the running synth voice
+    g.fetch = () => Promise.reject(new Error("404")); const e2 = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/");
+    e2.setPack({ id: "q", name: "q", tokens: { "ship.thrust": { srcs: ["bad.ogg"], bus: "world", synth: { wave: "sawtooth", freq: 70, dur: 0.12 } } } });
+    e2.unlock(); e2.setThrust(true); const voice = (e2 as any).thrustVoice; await new Promise(r => setTimeout(r, 5));
+    assert.equal((e2 as any).thrustVoice, voice, "failed load leaves the synth voice untouched"); assert.equal(e2.thrustActive(), true);
   } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
 });
 
