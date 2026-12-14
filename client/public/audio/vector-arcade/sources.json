@@ -1,0 +1,938 @@
+{
+ "weapon.fire.1.ogg": {
+  "soundza_id": "cmwy53jbu005807leh5ylzo5i",
+  "title": "Retro Shooter Fire 2",
+  "pack": null,
+  "url": "https://soundza.com/sound/retro-shooter-fire-2",
+  "license": "Soundza Standard License",
+  "attribution": "\"Retro Shooter Fire 2\" on Soundza (https://soundza.com/sound/retro-shooter-fire-2)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 150,
+     "high_shelf_hz": 6000,
+     "high_shelf_db": 2
+    }
+   },
+   {
+    "device": "transient",
+    "settings": {
+     "attack_db": 4,
+     "sustain_db": -3
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": 0.62,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.2,
+  "bytes": 2471
+ },
+ "weapon.fire.2.ogg": {
+  "soundza_id": "cmwy53jbu005907lebamvwnse",
+  "title": "Retro Shooter Fire 3",
+  "pack": null,
+  "url": "https://soundza.com/sound/retro-shooter-fire-3",
+  "license": "Soundza Standard License",
+  "attribution": "\"Retro Shooter Fire 3\" on Soundza (https://soundza.com/sound/retro-shooter-fire-3)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 150,
+     "high_shelf_hz": 6000,
+     "high_shelf_db": 2
+    }
+   },
+   {
+    "device": "transient",
+    "settings": {
+     "attack_db": 4,
+     "sustain_db": -3
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": 0.13,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.192,
+  "bytes": 2276
+ },
+ "weapon.fire.3.ogg": {
+  "soundza_id": "cmwy53jbu005a07lek3yqlca2",
+  "title": "Retro Shooter Fire 4",
+  "pack": null,
+  "url": "https://soundza.com/sound/retro-shooter-fire-4",
+  "license": "Soundza Standard License",
+  "attribution": "\"Retro Shooter Fire 4\" on Soundza (https://soundza.com/sound/retro-shooter-fire-4)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 150,
+     "high_shelf_hz": 6000,
+     "high_shelf_db": 2
+    }
+   },
+   {
+    "device": "transient",
+    "settings": {
+     "attack_db": 4,
+     "sustain_db": -3
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": -4.87,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.192,
+  "bytes": 1969
+ },
+ "ship.wall_hit.1.ogg": {
+  "soundza_id": "cmtm6y6e4l6wg4pijef5xboug",
+  "title": "Thud Impact",
+  "pack": "BLACKOUT - Impacts, Downlifters and Drops",
+  "url": "https://soundza.com/sound/thud-impact",
+  "license": "Soundza Standard License",
+  "attribution": "\"Thud Impact\" on Soundza (https://soundza.com/sound/thud-impact)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 60,
+     "high_cut_hz": 9000
+    }
+   },
+   {
+    "device": "transient",
+    "settings": {
+     "attack_db": 5,
+     "sustain_db": -6
+    }
+   },
+   {
+    "device": "compressor",
+    "settings": {
+     "threshold_db": -26,
+     "ratio": 4,
+     "attack_ms": 1,
+     "release_ms": 80,
+     "makeup_db": 6
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": 1.5,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.328,
+  "bytes": 2630
+ },
+ "ship.wall_hit.2.ogg": {
+  "soundza_id": "cmtm74ceq6thuf0l90g11327j",
+  "title": "Short Metallic Impact Hit",
+  "pack": "BLACKOUT - Impacts, Downlifters and Drops",
+  "url": "https://soundza.com/sound/short-metallic-impact-hit",
+  "license": "Soundza Standard License",
+  "attribution": "\"Short Metallic Impact Hit\" on Soundza (https://soundza.com/sound/short-metallic-impact-hit)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 60,
+     "high_cut_hz": 9000
+    }
+   },
+   {
+    "device": "transient",
+    "settings": {
+     "attack_db": 5,
+     "sustain_db": -8
+    }
+   },
+   {
+    "device": "compressor",
+    "settings": {
+     "threshold_db": -26,
+     "ratio": 4,
+     "attack_ms": 1,
+     "release_ms": 80,
+     "makeup_db": 6
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": 1.5,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.356,
+  "bytes": 2499
+ },
+ "ship.wall_hit.3.ogg": {
+  "soundza_id": "cmv5o3mqs02mx06l4snfeezy8",
+  "title": "Metal Falling 3",
+  "pack": "Breaks, Hits & Bangs",
+  "url": "https://soundza.com/sound/metal-falling-3",
+  "license": "Soundza Standard License",
+  "attribution": "\"Metal Falling 3\" on Soundza (https://soundza.com/sound/metal-falling-3)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 60,
+     "high_cut_hz": 9000
+    }
+   },
+   {
+    "device": "transient",
+    "settings": {
+     "attack_db": 5,
+     "sustain_db": -8
+    }
+   },
+   {
+    "device": "compressor",
+    "settings": {
+     "threshold_db": -26,
+     "ratio": 4,
+     "attack_ms": 1,
+     "release_ms": 80,
+     "makeup_db": 6
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": 1.5,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.252,
+  "bytes": 2321
+ },
+ "ship.explode.1.ogg": {
+  "soundza_id": "cmv5oyf2v00j006l5vx63us2y",
+  "title": "Space Explosion 6",
+  "pack": "Retro Arcade SFX",
+  "url": "https://soundza.com/sound/space-explosion-6",
+  "license": "Soundza Standard License",
+  "attribution": "\"Space Explosion 6\" on Soundza (https://soundza.com/sound/space-explosion-6)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 35,
+     "low_shelf_hz": 120,
+     "low_shelf_db": 2,
+     "high_cut_hz": 12000
+    }
+   },
+   {
+    "device": "saturation",
+    "settings": {
+     "amount": 0.15
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": -2.27,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.732,
+  "bytes": 6192
+ },
+ "ship.explode.2.ogg": {
+  "soundza_id": "cmv5o33sx02ju06l4zbgu0m1z",
+  "title": "Explosion 15",
+  "pack": "Synthesized Retro Game SFX",
+  "url": "https://soundza.com/sound/explosion-15",
+  "license": "Soundza Standard License",
+  "attribution": "\"Explosion 15\" on Soundza (https://soundza.com/sound/explosion-15)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 35,
+     "low_shelf_hz": 120,
+     "low_shelf_db": 2,
+     "high_cut_hz": 12000
+    }
+   },
+   {
+    "device": "saturation",
+    "settings": {
+     "amount": 0.15
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": -1.53,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.597,
+  "bytes": 4116
+ },
+ "hud.lock.ogg": {
+  "soundza_id": "cmv5oaxx5000w06l5yo2nf2i5",
+  "title": "Beep 14",
+  "pack": "Beeps & Background Sounds",
+  "url": "https://soundza.com/sound/beep-14",
+  "license": "Soundza Standard License",
+  "attribution": "\"Beep 14\" on Soundza (https://soundza.com/sound/beep-14)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 250
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": 1.52,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.137,
+  "bytes": 2079
+ },
+ "ball.team_pickup.ogg": {
+  "soundza_id": "cmv0gr2dk00oe06i948vd5xhx",
+  "title": "Power Up 5",
+  "pack": "Retro Game Sounds",
+  "url": "https://soundza.com/sound/power-up-5-1",
+  "license": "Soundza Standard License",
+  "attribution": "\"Power Up 5\" on Soundza (https://soundza.com/sound/power-up-5-1)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 250,
+     "high_shelf_hz": 6000,
+     "high_shelf_db": 1.5
+    }
+   },
+   {
+    "device": "delay",
+    "settings": {
+     "time_ms": 90,
+     "feedback": 0.25,
+     "mix": 0.15,
+     "tone_hz": 6000,
+     "tail_s": 0.2
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": -0.82,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.33,
+  "bytes": 2802
+ },
+ "ball.enemy_pickup.ogg": {
+  "soundza_id": "cmwx96r7l006a08jpdsu96zmr",
+  "title": "Retro Death 2",
+  "pack": "75+ Retro Game Sound Effects",
+  "url": "https://soundza.com/sound/retro-death-2",
+  "license": "Soundza Standard License",
+  "attribution": "\"Retro Death 2\" on Soundza (https://soundza.com/sound/retro-death-2)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 100,
+     "high_cut_hz": 8000
+    }
+   },
+   {
+    "device": "saturation",
+    "settings": {
+     "amount": 0.1
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": -0.58,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.375,
+  "bytes": 3046
+ },
+ "hud.low_fuel.ogg": {
+  "soundza_id": "cmv5nr9z5028u06l4ycp4os3w",
+  "title": "Alarm 1",
+  "pack": "8-bit FX for Games",
+  "url": "https://soundza.com/sound/alarm-1-1",
+  "license": "Soundza Standard License",
+  "attribution": "\"Alarm 1\" on Soundza (https://soundza.com/sound/alarm-1-1)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 250
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": -3.01,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.201,
+  "bytes": 2380
+ },
+ "ship.high_speed.ogg": {
+  "soundza_id": "cmujfekraohu3qi2km2avxy6s",
+  "title": "Fast Swipe Whoosh",
+  "pack": null,
+  "url": "https://soundza.com/sound/fast-swipe-whoosh",
+  "license": "Soundza Standard License",
+  "attribution": "\"Fast Swipe Whoosh\" on Soundza (https://soundza.com/sound/fast-swipe-whoosh)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 200,
+     "high_cut_hz": 9000
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -6
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": 4.57,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.506,
+  "bytes": 3431
+ },
+ "ship.shield.ogg": {
+  "soundza_id": "cmuynws8x000806nvaymp7el8",
+  "title": "Phaser Up 6",
+  "pack": "Sci-Fi Game FX Pack",
+  "url": "https://soundza.com/sound/phaser-up-6",
+  "license": "Soundza Standard License",
+  "attribution": "\"Phaser Up 6\" on Soundza (https://soundza.com/sound/phaser-up-6)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 200,
+     "high_shelf_hz": 5000,
+     "high_shelf_db": 2
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": -3.9,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.257,
+  "bytes": 2754
+ },
+ "item.pickup.ogg": {
+  "soundza_id": "cmv5o33sx02jn06l47j3hb0jh",
+  "title": "Coin 5",
+  "pack": "Synthesized Retro Game SFX",
+  "url": "https://soundza.com/sound/coin-5",
+  "license": "Soundza Standard License",
+  "attribution": "\"Coin 5\" on Soundza (https://soundza.com/sound/coin-5)",
+  "soundza_chain": [
+   {
+    "device": "trim",
+    "settings": {
+     "threshold_db": -55
+    }
+   },
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 300,
+     "high_shelf_hz": 6000,
+     "high_shelf_db": 1.5
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": -3.81,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.167,
+  "bytes": 2599
+ },
+ "ship.thrust.loop.ogg": {
+  "soundza_id": "cmv5n0uyt018g06l477q7l27q",
+  "title": "Space Engine 2",
+  "pack": "Sci-Fi Game FX",
+  "url": "https://soundza.com/sound/space-engine-2",
+  "license": "Soundza Standard License",
+  "attribution": "\"Space Engine 2\" on Soundza (https://soundza.com/sound/space-engine-2)",
+  "soundza_chain": [
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 60,
+     "high_cut_hz": 5000
+    }
+   },
+   {
+    "device": "saturation",
+    "settings": {
+     "amount": 0.1
+    }
+   },
+   {
+    "device": "loop",
+    "settings": {
+     "crossfade_ms": 250
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": -3.67,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 4.752,
+  "bytes": 59397
+ },
+ "ship.thrust.tick.ogg": {
+  "soundza_id": "cmv5n0uyt018g06l477q7l27q",
+  "title": "Space Engine 2",
+  "pack": "Sci-Fi Game FX",
+  "url": "https://soundza.com/sound/space-engine-2",
+  "license": "Soundza Standard License",
+  "attribution": "\"Space Engine 2\" on Soundza (https://soundza.com/sound/space-engine-2)",
+  "soundza_chain": [
+   {
+    "device": "channels",
+    "settings": {
+     "mode": "mono"
+    }
+   },
+   {
+    "device": "eq",
+    "settings": {
+     "low_cut_hz": 60,
+     "high_cut_hz": 5000
+    }
+   },
+   {
+    "device": "saturation",
+    "settings": {
+     "amount": 0.1
+    }
+   },
+   {
+    "device": "loop",
+    "settings": {
+     "crossfade_ms": 250
+    }
+   },
+   {
+    "device": "normalize",
+    "settings": {
+     "mode": "peak",
+     "target_db": -3
+    }
+   },
+   {
+    "device": "limiter",
+    "settings": {
+     "ceiling_db": -1
+    }
+   }
+  ],
+  "ffmpeg": {
+   "gain_db": -2.15,
+   "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
+  },
+  "duration_s": 0.186,
+  "bytes": 2545
+ }
+}

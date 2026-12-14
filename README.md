@@ -18,6 +18,6 @@ PORT=8095 node gateway/server.mjs
 node test/e2e.mjs   # headless Chrome e2e → verify/*.png
 ```
 
-Live: https://play.xpilot.org/join (deploy: `deploy/`, see ARCHITECTURE.md). License: GPL-2.0 (protocol code ported from XPilot 4.5.5).
+Live: https://play.xpilot.org/join (deploy: `deploy/`, see ARCHITECTURE.md). License: GPL-2.0 (protocol code ported from XPilot 4.5.5). Exception: the sound effects in `client/public/audio/vector-arcade/` (`.ogg`/`.mp3`) are from [Soundza](https://soundza.com) and are **Soundza-licensed, not GPL** (see `CREDITS.md` there).
 
 Servers: [XPilot Infinity](https://github.com/kekyo/xpilot-infinity) over its WebSocket endpoint; classic 4.x (block maps, protocol 0x4501), XPilot NG 4.7.x and TNG 5.x (polygon maps, protocol 0x4F15, negotiated at contact with a fallback to 0x4501).

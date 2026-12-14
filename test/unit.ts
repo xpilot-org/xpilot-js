@@ -26,7 +26,7 @@ import {
   pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
-import { audioControls, isMuteShortcut, lazyOnce, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
+import { audioControls, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
   COMBAT_TOKENS, MAX_COMBAT_TOKENS_PER_FRAME, PKT_AUDIO_DEDUP_MS, combatGate, createCombatSfxState, deriveCombatSignals } from "../client/src/audio";
 import "./infinity";
 
@@ -1162,6 +1162,57 @@ test("audio engine: opt-in gate (no AudioContext, no fetches), runtime toggle, o
     e.setThrust(false);
     e.setPrefs({ enabled: false, muted: false, volume: 0.7 });
     assert.equal(e.ctx, null, "runtime disable closes the context"); assert.equal(closes.length, 1);
+  } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
+});
+
+test("audio pack: Soundza samples are the default (every src has an .ogg + .mp3 twin on disk, synth fallback kept), format by canPlayType", () => {
+  const dir = "client/public/audio/vector-arcade/", va = JSON.parse(fs.readFileSync(dir + "pack.json", "utf8")) as AudioPackManifest;
+  for (const [name, t] of Object.entries(va.tokens)) {
+    assert.ok(t.srcs.length > 0, `${name} uses pack samples`); assert.ok(t.synth, `${name} keeps its synth fallback`);
+    for (const src of t.srcs) for (const f of [src, assetName(src, false)]) assert.ok(fs.existsSync(dir + f), `${f} exists`);
+  }
+  assert.ok(fs.existsSync(dir + "CREDITS.md")); assert.match(fs.readFileSync(dir + "CREDITS.md", "utf8"), /NOT covered by the repository's GPL/);
+  assert.deepEqual(va.tokens["weapon.fire"].srcs, ["weapon.fire.1.ogg", "weapon.fire.2.ogg"], "darker fire variant 3 dropped");
+  assert.deepEqual(va.tokens["ship.thrust"].srcs, ["ship.thrust.loop.ogg"]);
+  for (const t of Object.values(va.tokens)) assert.ok((t.gain ?? 1) <= 0.8, "no jarring gains");
+  assert.equal(assetName("a.ogg", true), "a.ogg"); assert.equal(assetName("a.ogg", false), "a.mp3"); assert.equal(assetName("a.wav", false), "a.wav");
+  const g = globalThis as any, saved = g.Audio;
+  try {
+    assert.equal(opusSupported(), true, "headless keeps ogg");
+    g.Audio = class { canPlayType(t: string) { return /opus/.test(t) ? "" : "maybe"; } }; assert.equal(opusSupported(), false, "Safari: no Ogg Opus → mp3");
+    const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); assert.equal(e.opus, false);
+    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3");
+    g.Audio = class { canPlayType() { return "probably"; } }; assert.equal(new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/").opus, true);
+  } finally { g.Audio = saved; }
+});
+
+test("audio engine: thrust uses the pack loop (looping buffer, one voice, upgrades from synth once decoded); play() never one-shots the loop", async () => {
+  const g = globalThis as any, saved = { AC: g.AudioContext, fetch: g.fetch }, fetched: string[] = [], bufSrc: any[] = [];
+  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {} });
+  const node = (extra: any = {}) => ({ connect() {}, disconnect() {}, ...extra });
+  const source = (extra: any = {}) => node({ start() {}, stop() { (this as any).stopped = true; }, ...extra });
+  g.AudioContext = class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node();
+    createGain() { return node({ gain: param() }); } createOscillator() { return source({ type: "sine", frequency: param() }); }
+    createBiquadFilter() { return node({ type: "lowpass", frequency: param(), Q: param() }); }
+    createBufferSource() { const s = source({ playbackRate: param(), loop: false, buffer: null }); bufSrc.push(s); return s; }
+    createBuffer(_c: number, len: number) { return { getChannelData: () => new Float32Array(len) }; }
+    decodeAudioData(a: any) { return Promise.resolve({ decoded: a }); } close() { return Promise.resolve(); } resume() { return Promise.resolve(); } };
+  g.fetch = (u: string) => { fetched.push(u); return Promise.resolve({ arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)) }); };
+  try {
+    const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); e.opus = false;
+    e.setPack({ id: "p", name: "p", tokens: { "ship.thrust": { srcs: ["t.loop.ogg"], bus: "world", gain: 0.3, synth: { wave: "sawtooth", freq: 70, dur: 0.12 } } } });
+    e.unlock(); e.setThrust(true);
+    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3"]);
+    const synthVoiceBufSrc = bufSrc.length; await new Promise(r => setTimeout(r, 5));
+    const loop = bufSrc.slice(synthVoiceBufSrc).find(s => s.loop); assert.ok(loop, "upgraded to the looping sample buffer"); assert.deepEqual(loop.buffer, { decoded: new ArrayBuffer(8) });
+    assert.equal(e.thrustActive(), true); const n = bufSrc.length; e.setThrust(true); assert.equal(bufSrc.length, n, "still one voice");
+    e.play("ship.thrust"); assert.equal(bufSrc.length, n, "the loop is never one-shotted");
+    e.setThrust(false); assert.equal(e.thrustActive(), false);
+    // a loop that fails to load must not restart the running synth voice
+    g.fetch = () => Promise.reject(new Error("404")); const e2 = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/");
+    e2.setPack({ id: "q", name: "q", tokens: { "ship.thrust": { srcs: ["bad.ogg"], bus: "world", synth: { wave: "sawtooth", freq: 70, dur: 0.12 } } } });
+    e2.unlock(); e2.setThrust(true); const voice = (e2 as any).thrustVoice; await new Promise(r => setTimeout(r, 5));
+    assert.equal((e2 as any).thrustVoice, voice, "failed load leaves the synth voice untouched"); assert.equal(e2.thrustActive(), true);
   } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
 });
 
