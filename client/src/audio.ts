@@ -131,6 +131,12 @@ export function deriveCombatSignals(prev: Frame | null, curr: Frame, selfId: num
   for (const t of COMBAT_TOKENS) if (want[t] && tokens.length < MAX_COMBAT_TOKENS_PER_FRAME && combatGate(st, t, nowMs, "derived")) tokens.push({ token: t });
   return { state: st, tokens };
 }
+/** Ogg Opus plays everywhere except Safari/WebKit; those get the `.mp3` twin of every `.ogg` asset. Headless (no Audio): keep ogg. */
+export function opusSupported(): boolean {
+  try { const A = (globalThis as any).Audio; return !A || !!new A().canPlayType('audio/ogg; codecs="opus"'); } catch { return true; }
+}
+export const assetName = (src: string, opus: boolean) => opus ? src : src.replace(/\.ogg$/i, ".mp3");
+
 /** Once-only lazy loader: nothing runs until the first call; a failed load can be retried. */
 export function lazyOnce<T>(load: () => Promise<T>) { let p: Promise<T> | null = null; return () => (p ??= load().catch(e => { p = null; throw e; })); }
 /** Audio assets sit beside the bundle, so `/join/app.js` → `/join/audio/` and `/app.js` → `/audio/`. */
@@ -140,12 +146,12 @@ export const audioBaseUrl = (scriptUrl: string) => new URL("audio/", scriptUrl).
 export class AudioEngine {
   ctx: AudioContext | null = null; pack: AudioPackManifest | null = null; snapshot = "normal";
   private master?: GainNode; private buses: Record<string, GainNode> = {}; private stemBus?: GainNode;
-  private buffers = new Map<string, AudioBuffer | null>(); private rr = new Map<string, number>(); private last = new Map<string, number>();
+  private buffers = new Map<string, AudioBuffer | null>(); private loading = new Map<string, Promise<AudioBuffer | null>>(); private rr = new Map<string, number>(); private last = new Map<string, number>();
   private stems: AudioBufferSourceNode[] = []; private stemGen = 0;   // bumped on every stop: late loads must not start
-  private voices = new Set<AudioScheduledSourceNode>(); private thrustVoice: { gain: GainNode; nodes: AudioNode[] } | null = null;
-  private thrustWanted = false;
+  private voices = new Set<AudioScheduledSourceNode>(); private thrustVoice: { gain: GainNode; nodes: AudioNode[]; sample?: boolean } | null = null;
+  private thrustWanted = false; opus = opusSupported();   // false → fetch the .mp3 twin of every .ogg
   constructor(public prefs: AudioPrefs, private base = audioBaseUrl(globalThis.location?.href ?? "http://localhost/")) {}
-  resolveAssetUrl(src: string, pack = this.pack) { return new URL(`${pack?.id}/${src}`, this.base).href; }
+  resolveAssetUrl(src: string, pack = this.pack) { return new URL(`${pack?.id}/${assetName(src, this.opus)}`, this.base).href; }
   /** Call from a user gesture: browsers only start audio after one. */
   unlock() {
     if (!this.prefs.enabled) return;   // opt-in: nothing constructs an AudioContext until the pilot enables effects
@@ -172,6 +178,14 @@ export class AudioEngine {
   private startThrustIfReady() {
     if (this.thrustVoice || !this.thrustWanted || !this.prefs.enabled || this.prefs.muted) return;
     const c = this.ctx, out = this.buses.world; if (!c || !out) return;
+    const tok = this.pack?.tokens["ship.thrust"], loop = tok?.srcs.length ? this.buffers.get(this.resolveAssetUrl(tok.srcs[0])) : null;
+    if (loop) {   // pack sample: the seamless engine loop through one gain ramp
+      const t0 = c.currentTime, g = c.createGain(), src = c.createBufferSource();
+      g.gain.setValueAtTime(1e-4, t0); g.gain.exponentialRampToValueAtTime(tok?.gain ?? 0.55, t0 + 0.08); g.connect(out);
+      src.buffer = loop; src.loop = true; src.connect(g); this.thrustVoice = { gain: g, nodes: [src], sample: true };
+      try { src.start(t0); } catch {}
+      return;
+    }
     const t = c.currentTime, gain = c.createGain(), lp = c.createBiquadFilter(), bp = c.createBiquadFilter(), noiseGain = c.createGain();
     const rumble = c.createOscillator(), body = c.createOscillator(), bodyGain = c.createGain(), noise = c.createBufferSource();
     gain.gain.setValueAtTime(1e-4, t); gain.gain.exponentialRampToValueAtTime(0.55, t + 0.05); gain.connect(out);
@@ -185,6 +199,8 @@ export class AudioEngine {
     this.thrustVoice = { gain, nodes: [rumble, body, noise, lp, bp, bodyGain, noiseGain] };
     for (const n of [rumble, body, noise] as AudioScheduledSourceNode[]) { try { n.start(t); } catch {} }
   }
+  /** The loop file finished decoding while a synth voice was already droning: swap to the sample. */
+  private upgradeThrust() { if (this.thrustVoice && !this.thrustVoice.sample && this.thrustWanted) { this.stopThrust(false); this.startThrustIfReady(); } }
   private stopThrust(fade = true) {
     const v = this.thrustVoice, c = this.ctx; if (!v) return;
     this.thrustVoice = null;
@@ -213,6 +229,7 @@ export class AudioEngine {
   }
   play(name: string, scale = 1) {
     const tok = this.pack?.tokens[name], c = this.ctx; if (!tok || !c || !this.prefs.enabled || this.prefs.muted) return;
+    if (name === "ship.thrust" && tok.srcs.length) return;   // the sample is a long engine loop: only setThrust() drives it, never a one-shot
     const now = performance.now(); if (now - (this.last.get(name) ?? -1e9) < (tok.cooldownMs ?? 0)) return; this.last.set(name, now);
     const i = this.rr.get(name) ?? 0; this.rr.set(name, i + 1);
     const g = c.createGain(); g.gain.value = scale * (tok.gain ?? 1) * (1 + (Math.random() * 2 - 1) * (tok.gainJitter ?? 0)); g.connect(this.buses[tok.bus]);
@@ -226,11 +243,13 @@ export class AudioEngine {
     const c = this.ctx, p = this.pack, gen = this.stemGen; if (!c || !p || !this.prefs.enabled) return;
     const fetchBuf = (src: string) => {
       const url = this.resolveAssetUrl(src, p);   // keyed by resolved URL: packs may share relative names
-      if (this.buffers.has(url)) return Promise.resolve(this.buffers.get(url) ?? null); this.buffers.set(url, null);
-      return fetch(url).then(r => r.arrayBuffer()).then(a => c.decodeAudioData(a))
+      const hit = this.loading.get(url); if (hit) return hit; this.buffers.set(url, null);
+      const pr = fetch(url).then(r => r.arrayBuffer()).then(a => c.decodeAudioData(a))
         .then(b => (this.buffers.set(url, b), b), () => null);
+      this.loading.set(url, pr); return pr;
     };
     for (const t of Object.values(p.tokens)) t.srcs.forEach(fetchBuf);
+    const th = p.tokens["ship.thrust"]; if (th?.srcs.length) void fetchBuf(th.srcs[0]).then(() => { if (this.pack === p) this.upgradeThrust(); });
     const stems = Object.values(p.stems ?? {}); if (!stems.length) return;
     Promise.all(stems.map(s => fetchBuf(s.src))).then(bufs => {   // start together so stems stay in sync
       if (this.pack !== p || this.stemGen !== gen) return;   // pack switched or stems stopped (leave) while loading

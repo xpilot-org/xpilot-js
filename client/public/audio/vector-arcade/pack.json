@@ -2,21 +2,171 @@
   "id": "vector-arcade",
   "name": "Vector Arcade",
   "snapshots": {
-    "normal": { "worldGain": 1, "hudGain": 0.8, "stemGain": 0.5 },
-    "low_fuel": { "worldGain": 0.7, "hudGain": 1, "stemGain": 0.3 },
-    "combat": { "worldGain": 1, "hudGain": 0.9, "stemGain": 0.8 }
+    "normal": {
+      "worldGain": 1,
+      "hudGain": 0.8,
+      "stemGain": 0.5
+    },
+    "low_fuel": {
+      "worldGain": 0.7,
+      "hudGain": 1,
+      "stemGain": 0.3
+    },
+    "combat": {
+      "worldGain": 1,
+      "hudGain": 0.9,
+      "stemGain": 0.8
+    }
   },
   "tokens": {
-    "ship.thrust": { "srcs": [], "bus": "world", "gain": 0.3, "pitchJitter": 0.05, "cooldownMs": 120, "synth": { "wave": "sawtooth", "freq": 70, "dur": 0.12 } },
-    "weapon.fire": { "srcs": [], "bus": "world", "gain": 0.4, "pitchJitter": 0.08, "gainJitter": 0.1, "cooldownMs": 40, "synth": { "wave": "square", "freq": 880, "dur": 0.06 } },
-    "ship.wall_hit": { "srcs": [], "bus": "world", "gain": 0.4, "pitchJitter": 0.08, "gainJitter": 0.1, "cooldownMs": 120, "synth": { "wave": "triangle", "freq": 90, "dur": 0.08 } },
-    "ship.explode": { "srcs": [], "bus": "world", "gain": 0.8, "pitchJitter": 0.1, "synth": { "wave": "sawtooth", "freq": 55, "dur": 0.6 } },
-    "hud.lock": { "srcs": [], "bus": "hud", "gain": 0.4, "synth": { "wave": "sine", "freq": 1320, "dur": 0.08 } },
-    "ball.team_pickup": { "srcs": [], "bus": "hud", "gain": 0.5, "synth": { "wave": "triangle", "freq": 660, "dur": 0.25 } },
-    "ball.enemy_pickup": { "srcs": [], "bus": "hud", "gain": 0.6, "synth": { "wave": "square", "freq": 220, "dur": 0.35 } },
-    "hud.low_fuel": { "srcs": [], "bus": "hud", "gain": 0.5, "cooldownMs": 2000, "synth": { "wave": "triangle", "freq": 440, "dur": 0.3 } },
-    "ship.high_speed": { "srcs": [], "bus": "world", "gain": 0.3, "cooldownMs": 1000, "synth": { "wave": "sine", "freq": 180, "dur": 0.4 } },
-    "ship.shield": { "srcs": [], "bus": "world", "gain": 0.4, "cooldownMs": 200, "synth": { "wave": "sine", "freq": 330, "dur": 0.2 } },
-    "item.pickup": { "srcs": [], "bus": "hud", "gain": 0.5, "cooldownMs": 80, "synth": { "wave": "triangle", "freq": 990, "dur": 0.1 } }
+    "ship.thrust": {
+      "srcs": [
+        "ship.thrust.loop.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.3,
+      "pitchJitter": 0.05,
+      "cooldownMs": 120,
+      "synth": {
+        "wave": "sawtooth",
+        "freq": 70,
+        "dur": 0.12
+      }
+    },
+    "weapon.fire": {
+      "srcs": [
+        "weapon.fire.1.ogg",
+        "weapon.fire.2.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.3,
+      "pitchJitter": 0.08,
+      "gainJitter": 0.1,
+      "cooldownMs": 40,
+      "synth": {
+        "wave": "square",
+        "freq": 880,
+        "dur": 0.06
+      }
+    },
+    "ship.wall_hit": {
+      "srcs": [
+        "ship.wall_hit.1.ogg",
+        "ship.wall_hit.2.ogg",
+        "ship.wall_hit.3.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.55,
+      "pitchJitter": 0.08,
+      "gainJitter": 0.1,
+      "cooldownMs": 120,
+      "synth": {
+        "wave": "triangle",
+        "freq": 90,
+        "dur": 0.08
+      }
+    },
+    "ship.explode": {
+      "srcs": [
+        "ship.explode.1.ogg",
+        "ship.explode.2.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.6,
+      "pitchJitter": 0.1,
+      "synth": {
+        "wave": "sawtooth",
+        "freq": 55,
+        "dur": 0.6
+      }
+    },
+    "hud.lock": {
+      "srcs": [
+        "hud.lock.ogg"
+      ],
+      "bus": "hud",
+      "gain": 0.35,
+      "synth": {
+        "wave": "sine",
+        "freq": 1320,
+        "dur": 0.08
+      }
+    },
+    "ball.team_pickup": {
+      "srcs": [
+        "ball.team_pickup.ogg"
+      ],
+      "bus": "hud",
+      "gain": 0.4,
+      "synth": {
+        "wave": "triangle",
+        "freq": 660,
+        "dur": 0.25
+      }
+    },
+    "ball.enemy_pickup": {
+      "srcs": [
+        "ball.enemy_pickup.ogg"
+      ],
+      "bus": "hud",
+      "gain": 0.45,
+      "synth": {
+        "wave": "square",
+        "freq": 220,
+        "dur": 0.35
+      }
+    },
+    "hud.low_fuel": {
+      "srcs": [
+        "hud.low_fuel.ogg"
+      ],
+      "bus": "hud",
+      "gain": 0.4,
+      "cooldownMs": 2000,
+      "synth": {
+        "wave": "triangle",
+        "freq": 440,
+        "dur": 0.3
+      }
+    },
+    "ship.high_speed": {
+      "srcs": [
+        "ship.high_speed.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.45,
+      "cooldownMs": 1000,
+      "synth": {
+        "wave": "sine",
+        "freq": 180,
+        "dur": 0.4
+      }
+    },
+    "ship.shield": {
+      "srcs": [
+        "ship.shield.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.35,
+      "cooldownMs": 200,
+      "synth": {
+        "wave": "sine",
+        "freq": 330,
+        "dur": 0.2
+      }
+    },
+    "item.pickup": {
+      "srcs": [
+        "item.pickup.ogg"
+      ],
+      "bus": "hud",
+      "gain": 0.4,
+      "cooldownMs": 80,
+      "synth": {
+        "wave": "triangle",
+        "freq": 990,
+        "dur": 0.1
+      }
+    }
   }
 }
