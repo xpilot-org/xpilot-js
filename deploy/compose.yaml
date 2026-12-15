@@ -13,7 +13,7 @@ services:
         # required for builds (the Dockerfile fails without it): the commit reported by /join/version.json.
         # Not :? here, so lifecycle commands (down, logs, ps, restart) still work without TAG.
         GIT_COMMIT: ${TAG:-}
-    image: xpilot-webapp:${TAG:-latest}
+    image: xpilot-webapp:${TAG:-untagged}   # never a reusable "latest": a tagless up finds no image, builds, and the Dockerfile refuses
     restart: unless-stopped
     environment:
       PORT: "8095"
