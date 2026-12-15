@@ -1,7 +1,7 @@
 {
   "name": "xpilot-js",
   "repository": "github:xpilot-org/xpilot-js",
-  "version": "0.5.19",
+  "version": "0.5.20",
   "private": true,
   "type": "module",
   "description": "Native browser XPilot client (TypeScript + Canvas2D) and WebSocket-to-UDP gateway speaking the real Classic 4.5.5 protocol",
@@ -15,7 +15,7 @@
     "gateway": "node gateway/server.mjs",
     "test:unit": "node --test test/",
     "test:e2e": "node test/e2e.mjs",
-    "test": "esbuild test/unit.ts --bundle --platform=node --format=esm --packages=external --outfile=test/.unit.mjs --log-level=warning && node --test test/.unit.mjs"
+    "test": "esbuild test/unit.ts --bundle --platform=node --format=esm --packages=external --outfile=test/.unit.mjs --log-level=warning && node --test test/.unit.mjs test/gateway-version.test.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"

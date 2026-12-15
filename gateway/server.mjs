@@ -48,6 +48,14 @@ const allow = env.NO_ALLOWLIST_REFRESH ? null : createAllowlist({
   refreshSecs: +(env.REFRESH_SECS || 60),
 });
 
+// ---------------------------------------------------------------- version
+// /version.json (served at play.xpilot.org/join/version.json): the lobby reads the live client version from here
+// instead of a hardcoded label (xpilot-org/xpilot-js#35). Version from package.json (bundled in the image), commit
+// from GIT_COMMIT (deploy/compose.yaml passes TAG), built = gateway start time.
+const PKG = JSON.parse(fs.readFileSync(path.resolve(here, "../package.json"), "utf8"));
+const VERSION_BODY = JSON.stringify({ name: "XPilot JS", version: PKG.version,
+  commit: (env.GIT_COMMIT || "unknown").slice(0, 12), built: new Date().toISOString() });
+
 // ---------------------------------------------------------------- static files
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".map": "application/json",
   ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".woff2": "font/woff2" };
@@ -57,6 +65,11 @@ const server = http.createServer((req, res) => {
     const { servers, listedAt } = allow ? allow.servers : { servers: [], listedAt: 0 };
     res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", "access-control-allow-origin": "*" });
     return res.end(JSON.stringify({ listedAt, servers }));
+  }
+  if (u.pathname === "/version.json") {
+    res.writeHead(200, { "content-type": "application/json", "cache-control": "no-cache", "x-content-type-options": "nosniff",
+      "access-control-allow-origin": "https://play.xpilot.org", "vary": "origin" });
+    return res.end(VERSION_BODY);
   }
   if (u.pathname === "/healthz") { res.writeHead(200); return res.end("ok " + sessions.size); }
   let rel; try { rel = decodeURIComponent(u.pathname); } catch { res.writeHead(400); return res.end(); }   // malformed %-escape

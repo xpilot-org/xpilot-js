@@ -15,6 +15,7 @@ services:
       META: ${META:-meta.xpilot.org:4401}
       STATIC_HOSTS: ${STATIC_HOSTS:-game1.xpilot.org}
       DNS_OVERRIDE: ${DNS_OVERRIDE:-}           # e.g. meta.xpilot.org=<droplet IP> to avoid hairpinning
+      GIT_COMMIT: ${TAG:-unknown}                # shown in /join/version.json
       REFRESH_SECS: "60"
       MAX_PER_IP: "4"
       MAX_SESSIONS: "200"
