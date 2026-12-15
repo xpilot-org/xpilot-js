@@ -2,7 +2,7 @@
 import test from "node:test"; import assert from "node:assert/strict";
 import fs from "node:fs"; import crypto from "node:crypto"; import dgram from "node:dgram";
 import { spawn } from "node:child_process"; import { WebSocket } from "ws";
-import { Reader, Writer } from "../client/src/net/buf";
+import { Incomplete, Reader, Writer } from "../client/src/net/buf";
 import { uncompressMap, GameMap } from "../client/src/net/map";
 import { PolyMap, encodePolyMap, STYLE } from "../client/src/net/polymap";
 import { ClassicClient, decodeSelfItems, itemPickups, type Frame } from "../client/src/net/classic";
@@ -968,6 +968,34 @@ test("? toggles the Controls overlay and is ignored while typing or chatting", (
   assert.equal(helpOpenAfter(true, "toggle"), false);
   assert.equal(helpOpenAfter(true, "dismiss"), false);
   assert.equal(helpOpenAfter(false, "dismiss"), false);
+});
+
+test("buf Reader bounds: negative, non-integer and truncated lengths throw Incomplete", () => {
+  const r = new Reader(new Uint8Array([1, 2, 3, 4]), 2);
+  for (const n of [-1, -2, 0.5, 1.5, NaN, Infinity, 3]) {
+    assert.throws(() => r.need(n), Incomplete); assert.throws(() => r.bytes(n), Incomplete); assert.equal(r.p, 2);
+  }
+  r.need(0); r.need(2); assert.deepEqual([...r.bytes(2)], [3, 4]); assert.equal(r.left, 0);
+  assert.throws(() => r.u8(), Incomplete);
+});
+
+test("buf Reader.str: UTF-8 when valid, Latin-1 fallback, max-length truncation", () => {
+  const rd = (a: number[], max?: number) => { const r = new Reader(new Uint8Array(a)); return [r.str(max), r.p] as const; };
+  assert.deepEqual(rd([0x42, 0x6a, 0xc3, 0xb8, 0x72, 0x6e, 0, 9]), ["Bj\u00f8rn", 7]);
+  assert.deepEqual(rd([0x42, 0x6a, 0xf8, 0x72, 0x6e, 0]), ["Bj\u00f8rn", 6]);
+  assert.deepEqual(rd([0x61, 0x62, 0x63, 0x64, 0], 3), ["ab", 5]);
+  assert.deepEqual(rd([0xc3, 0xb8, 0xc3, 0xb8, 0xc3, 0xb8, 0], 3), ["\u00f8\u00f8", 7]);
+  assert.throws(() => new Reader(new Uint8Array([0x61, 0x62])).str(), Incomplete);
+});
+
+test("narrow mobile header #bar scrolls horizontally instead of clipping controls", () => {
+  const css = fs.readFileSync(new URL("../client/public/app.css", import.meta.url), "utf8");
+  const m = css.match(/@media \(max-width:640px\) \{ #bar \{([^}]*)\}(\n.*)/);
+  assert.ok(m, "missing max-width:640px #bar rule");
+  for (const d of ["overflow-x:auto", "scrollbar-width:none", "-webkit-overflow-scrolling:touch"]) assert.ok(m[1].includes(d), d);
+  assert.match(m[2], /#bar::-webkit-scrollbar \{ display:none; \}/);
+  assert.match(m[2], /#bar > \*:not\(\.sp\) \{ flex-shrink:0; \}/);
+  assert.match(css, /#bar \{ position:fixed; top:0; left:0; right:0; height:40px; display:flex;/);
 });
 
 import "./smooth";

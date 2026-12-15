@@ -9,7 +9,7 @@ export class Reader {
   p: number;
   constructor(public b: Uint8Array, p = 0, public end = b.length) { this.p = p; }
   get left() { return this.end - this.p; }
-  need(n: number) { if (this.p + n > this.end) throw new Incomplete(); }
+  need(n: number) { if (!Number.isInteger(n) || n < 0 || this.p + n > this.end) throw new Incomplete(); }
   u8() { this.need(1); return this.b[this.p++]; }
   i8() { const v = this.u8(); return v > 127 ? v - 256 : v; }
   u16() { this.need(2); const v = (this.b[this.p] << 8) | this.b[this.p + 1]; this.p += 2; return v; }
