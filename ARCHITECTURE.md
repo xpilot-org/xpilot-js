@@ -186,12 +186,11 @@ are live; BloodsPilot is playable from the play.xpilot.org lobby via the unkerne
 
 ## Roadmap
 
-- **Audio:** WebAudio with sample buffers keyed by the `PKT_AUDIO` sound ids (thrust loop, fire, explosion, …), plus spatial pan
-  and volume falloff by distance.
-- **HUD:** kill feed, respawn countdown, team colours, a talk history panel and touch/gamepad input (Gamepad API → key bits).
-- BloodsPilot protocol support in this client (today it is covered by the lobby's Linux/WASM fallback).
+The roadmap lives in [xpilot-web/ROADMAP.md](https://github.com/xpilot-org/xpilot-web/blob/main/ROADMAP.md)
+(track Play for this client). Work items are issues here labelled `track:play`.
+The sections below are parked design notes, not scheduled work.
 
-### Later: JSON-RPC 2.0 control plane + versioned binary datagrams
+### Design note (parked): JSON-RPC 2.0 control plane + versioned binary datagrams
 - **Control plane** (HTTPS + WS, JSON-RPC 2.0): `meta.list`, `meta.subscribe` (live server list), `auth.login` (optional
   accounts / OAuth, signed nickname tokens), `lobby.join`/`lobby.ready`, `chat.send`/`chat.subscribe`, `stats.player`. It is
   shared by play.xpilot.org, the lobby and the Rust server, and is easy to script and observe.
@@ -200,7 +199,7 @@ are live; BloodsPilot is playable from the play.xpilot.org lobby via the unkerne
   acks for reconciliation. The gateway is unnecessary for servers that speak WT natively, and classic servers keep using
   the existing WS→UDP gateway.
 
-### Later: `xpilot-server-rs`
+### Design note (parked): `xpilot-server-rs`
 - Rust, a single binary: classic UDP protocol (so existing C and NG clients still work) **and** WebTransport + the later control-plane
   protocol on the same game state.
 - Map loader for `.xp` (block maps) and `.xp2` (polygon XML), and server options parsing compatible with `defaults.txt` and map
