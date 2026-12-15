@@ -1,5 +1,6 @@
 // Classic XPilot key bindings (client/default.c), with arrow keys added for the web.
 import { KEY } from "./net/proto";
+import { GAMEPAD_HELP } from "./gamepad";
 const K = KEY;
 export const BINDINGS: Record<string, number[]> = {
   KeyA: [K.TURN_LEFT], ArrowLeft: [K.TURN_LEFT], KeyS: [K.TURN_RIGHT], ArrowRight: [K.TURN_RIGHT],
@@ -101,7 +102,7 @@ function rowLabel(codes: string[]): string {
 }
 
 type Spec = { section: string; phrase: string; sets?: number[][]; keys?: string };
-const SECTION_ORDER = ["Flight & Combat", "View & Game", "Specials & Items", "Ship Tuning"];
+const SECTION_ORDER = ["Flight & Combat", "View & Game", "Specials & Items", "Ship Tuning", "Gamepad"];
 /** Curated phrases. Keycaps are filled from the live binding map (`sets`), except client-only rows (`keys`). */
 const SPECS: Spec[] = [
   { section: "Flight & Combat", phrase: "turn left", sets: [[K.TURN_LEFT]] },
@@ -179,6 +180,7 @@ export function buildHelp(bindings: BindingMap = BINDINGS): HelpSection[] {
     const label = rowLabel(codes);
     if (label) add(spec.section, [label, spec.phrase]);
   }
+  for (const row of GAMEPAD_HELP) add("Gamepad", row);
   const extra = new Map<string, string[]>();
   for (const code of Object.keys(bindings)) {
     const keys = bindings[code];
