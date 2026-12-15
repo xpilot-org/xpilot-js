@@ -1,7 +1,8 @@
 # play.xpilot.org/join — runs next to the xpilot-play stack on the droplet and joins its Docker network,
 # so xpilot-play's Caddy can route /join, /join/* and /native-ws to it (see deploy/Caddyfile.snippet).
 # /native/ redirects to /join, preserving the query string.
-#   cd /opt/xpilot/webapp/deploy && docker compose up -d --build
+#   cd /opt/xpilot/webapp/deploy && TAG=$(git rev-parse --short HEAD) docker compose up -d --build
+#   (TAG names the image and is reported as the commit in /join/version.json; without it, "unknown")
 name: xpilot-webapp
 services:
   native-gw:
