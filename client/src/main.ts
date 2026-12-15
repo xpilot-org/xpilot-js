@@ -7,6 +7,7 @@ import type { InfinityWebSocketTransport } from "./net/infinity";
 import { Canvas2DRenderer } from "./render";
 import { runHeavyCombatBench } from "./bench";
 import type { Renderer as WorldRenderer, Hud } from "./renderer";
+import { gamepadBits, gamepadStep, activePad, heldByOther, padConnectedHint, padDisconnectedHint } from "./gamepad";
 import { BINDINGS, STARTER, applyBindings, chatKey, helpGesture, helpHTML, helpOpenAfter, keyFocus, keycaps, shouldIgnoreGameKey, tuneKey, tuneKeycaps } from "./input";
 import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
@@ -61,6 +62,11 @@ const hud: Hud = { fps: 0, serverFps: 0, ping: 0, kbps: 0, server: "", thrusting
 let joinedAt = 0, hintShown = false;
 const held = new Set<string>();
 const heldBits = new Map<string, number[]>();
+/** Key bits the gamepad asked for on the last poll (OR'd with the keyboard: a bit stays down while either still holds it). */
+let gpBits = new Set<number>();
+let gpSuppress: Set<number> | null = null;   // bits held when polling resumed: ignored until let go once (null = capture on the next poll)
+function resetPad() { gpBits.clear(); gpSuppress = null; }   // drop pad state; the next poll treats held buttons as already down
+let padHintPending: string | null = null;   // connect hint waiting for a game to be playing
 const stats = { rafFrames: 0, errors: 0, serverFrames: 0 };
 const dbg = (window as any).__xp = { phase: "idle", fps: 0, serverFps: 0, ping: 0, frames: 0, self: null as any, map: "", players: 0, status: "", errors: 0, kbps: 0, drawMs: 0, selfId: -1, selfName: "", nick: "", selfFlagged: false, transport: "", transportUrl: "" };
 window.addEventListener("error", () => { dbg.errors = ++stats.errors; });
@@ -167,7 +173,7 @@ function applyChange(ch: TuneChange, id?: TuneId) {
   if (changed) flashTune(id);
 }
 /** A held key bound (live, so rebinds count) to SWAP_SETTINGS. */
-const swapHeld = () => [...heldBits.values()].some(b => b.includes(KEY.SWAP_SETTINGS));
+const swapHeld = () => gpBits.has(KEY.SWAP_SETTINGS) || [...heldBits.values()].some(b => b.includes(KEY.SWAP_SETTINGS));
 function turning() { return !!client && (client.keyDown(KEY.TURN_LEFT) || client.keyDown(KEY.TURN_RIGHT)); }
 const swapPulse = new SwapPulse();
 let swapTimer = 0;
@@ -367,7 +373,7 @@ function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
-  R.reset(); audio.stopStems(); audio.setThrust(false); audioState = AUDIO_IDLE; combatSfx = createCombatSfxState(); audioCtl.setup = null; held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
+  R.reset(); audio.stopStems(); audio.setThrust(false); audioState = AUDIO_IDLE; combatSfx = createCombatSfxState(); audioCtl.setup = null; held.clear(); heldBits.clear(); resetPad(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message + Cancel; "error" = message + Retry + Back to servers. */
 function overlay(mode: JoinMode, msg = "") {
@@ -470,7 +476,7 @@ addEventListener("keydown", e => {
     if (liveBindings()[e.code]?.includes(KEY.SWAP_SETTINGS) && !e.repeat) { e.preventDefault(); localSwap(); return; }
   }
   if (!client || client.phase !== "playing" || !$("join").classList.contains("hidden")) return;
-  if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); heldBits.clear(); stopSwapPulse(); hud.talk = ""; return; }
+  if (e.code === "KeyM" && !e.repeat) { e.preventDefault(); client.clearKeys(); held.clear(); heldBits.clear(); resetPad(); stopSwapPulse(); hud.talk = ""; return; }
   const adj = tuneKey(e);
   if (adj) {
     e.preventDefault();
@@ -484,7 +490,7 @@ addEventListener("keydown", e => {
   const b = map[e.code]; if (!b || e.metaKey) return;
   e.preventDefault(); if (e.repeat) return;
   held.add(e.code); heldBits.set(e.code, b.slice()); for (const k of b) client.setKey(k, true);
-  if (b.includes(KEY.SWAP_SETTINGS) && !swapPulse.down) localSwap();
+  if (b.includes(KEY.SWAP_SETTINGS) && !swapPulse.down && !gpBits.has(KEY.SWAP_SETTINGS)) localSwap();
 });
 /** Release the bits this code asserted when it went down (and any bit no other held key still asks for). */
 function release(code: string) {
@@ -493,7 +499,7 @@ function release(code: string) {
   heldBits.delete(code);
   for (const k of bits) {
     if (k === KEY.SWAP_SETTINGS && swapPulse.down) continue;
-    if (![...heldBits.values()].some(h => h.includes(k))) client.setKey(k, false);
+    if (!gpBits.has(k) && !heldByOther(k, heldBits.values())) client.setKey(k, false);
   }
 }
 const SHIFTS = ["ShiftLeft", "ShiftRight"];
@@ -510,10 +516,39 @@ addEventListener("keyup", e => {
 }, true);
 /** Focus/visibility loss: no keyup will come for keys held now, so drop every key bit and tell the server at once.
  *  The thrust voice is stopped here too: requestAnimationFrame stops on hidden tabs, so the loop cannot do it. */
-function releaseAll() { held.clear(); heldBits.clear(); client?.clearKeys(true); stopSwapPulse(); audio.setThrust(false); }
+function releaseAll() { held.clear(); heldBits.clear(); resetPad(); client?.clearKeys(true); stopSwapPulse(); audio.setThrust(false); }
 addEventListener("blur", releaseAll);
 document.addEventListener("visibilitychange", () => { if (document.hidden) releaseAll(); });
 addEventListener("pagehide", releaseAll);
+// ---------------------------------------------------------------- gamepad: polled once per frame, OR'd with the keyboard bits
+function pollGamepad() {
+  const c = client;
+  const playing = !!c && c.phase === "playing" && $("join").classList.contains("hidden");
+  if (padHintPending && playing) { hud.messages.push({ text: padHintPending, t: performance.now() }); padHintPending = null; }
+  // blur / hidden / chat already released every bit (releaseAll, the talk key): do not let a still-held pad reassert it
+  if (!c || !playing || document.hidden || !document.hasFocus() || hud.talk !== null) { resetPad(); return; }
+  const pad = activePad(typeof navigator.getGamepads === "function" ? navigator.getGamepads() : null);
+  if (!gpSuppress) gpSuppress = new Set(gamepadBits(pad));   // resuming: buttons already held are not new presses
+  const step = gamepadStep(gpBits, pad, heldBits.values(), gpSuppress);
+  // releases first: a turn that ends in the same poll as a Start press must not block the local swap (turning() reads the live bits)
+  for (const k of step.release) { if (k === KEY.SWAP_SETTINGS && swapPulse.down) continue; c.setKey(k, false); }
+  const kbSwap = [...heldBits.values()].some(b => b.includes(KEY.SWAP_SETTINGS));   // Esc already down: the server saw that rising edge, so Start adds no second swap
+  for (const k of step.press) { c.setKey(k, true); if (k === KEY.SWAP_SETTINGS && !swapPulse.down && !kbSwap) localSwap(); }   // Start = Esc: same local + server swap as the key
+  gpBits = step.next; gpSuppress = step.suppressed;
+}
+/** Only the pad that drives the ship (first connected standard-mapping one) gets hints; others would announce controls that do nothing. */
+const drivesShip = (g: Gamepad) => activePad(typeof navigator.getGamepads === "function" ? navigator.getGamepads() : null)?.index === g.index;
+addEventListener("gamepadconnected", e => {
+  if (!drivesShip(e.gamepad)) return;
+  const text = padConnectedHint(e.gamepad.id);
+  if (client?.phase === "playing") hud.messages.push({ text, t: performance.now() }); else padHintPending = text;
+});
+addEventListener("gamepaddisconnected", e => {
+  if (e.gamepad.mapping !== "standard") return;
+  padHintPending = null;
+  // pollGamepad releases its bits on the next frame; only announce it when no other standard pad takes over
+  if (client?.phase === "playing" && !activePad(typeof navigator.getGamepads === "function" ? navigator.getGamepads() : null)) hud.messages.push({ text: padDisconnectedHint(e.gamepad.id), t: performance.now() });
+});
 // belt and braces: any input event that says Shift is up while we still think it is held releases it
 const syncShift = (e: KeyboardEvent | MouseEvent | PointerEvent) => { if (!e.shiftKey && SHIFTS.some(c => held.has(c))) SHIFTS.forEach(release); };
 addEventListener("pointermove", syncShift, true); addEventListener("pointerdown", syncShift, true);
@@ -562,6 +597,7 @@ function loop(now: number) {
       : "";
     Object.assign(dbg, { fps: hud.fps, serverFps: hud.serverFps, ping: hud.ping, kbps: hud.kbps, frames: stats.serverFrames, self: frame?.self ?? null, transport: transport?.label || "" });
   }
+  pollGamepad();
   hud.thrusting = !!client && client.keyDown(KEY.THRUST) && !!frame?.self && frame.self.fuelSum > 0;
   audio.setThrust(hud.thrusting);   // continuous engine voice from local thrusting state (not the capped combat tokens)
   hud.hint = null;

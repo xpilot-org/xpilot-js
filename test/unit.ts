@@ -20,6 +20,7 @@ import type { Renderer } from "../client/src/renderer";
 import { runHeavyCombatBench, summarizeFrameTimes } from "../client/src/bench";
 import { BINDINGS, HELP, applyBindings, blocksHelpShortcut, buildHelp, codeLabel, helpGesture, helpHTML, helpOpenAfter, chatKey, isControlTarget, isTypingTarget, keyFocus, keycaps, shouldIgnoreGameKey, tuneKey, tuneKeycaps, wantsHelpToggle } from "../client/src/input";
 import { prefBindings } from "../client/src/prefs";
+import { DEAD_ZONE, GAMEPAD_HELP, PAD_ACTIONS, activePad, gamepadBits, gamepadStep, heldByOther, padConnectedHint, padName } from "../client/src/gamepad";
 import { KEY } from "../client/src/net/proto";
 import {
   applyTuneDelta, defaultTuning, quantizeTune, reconcileTuning, stepTuning, swapHoldMs, swapTuning, SwapPulse, tuneFromFraction, TUNE_BY_ID,
@@ -854,7 +855,8 @@ test("HELP lists both power directions and helpHTML is a sectioned two-column ov
   }
   assert.match(html, /<kbd>Shift<\/kbd><kbd>=<\/kbd>/);
   assert.match(html, /<kbd>Ctrl<\/kbd><kbd>=<\/kbd>/);
-  assert.equal((html.match(/<section>/g) || []).length, 4);
+  assert.equal((html.match(/<section>/g) || []).length, 5);
+  assert.match(html, /<h3>Gamepad<\/h3>/);
   assert.match(keycaps("/"), /<kbd>\/<\/kbd>/);
   assert.doesNotMatch(keycaps("/"), />or</);
   assert.match(keycaps("0 / 9 / 8"), /ksep">or<\/i>/);
@@ -996,6 +998,82 @@ test("narrow mobile header #bar scrolls horizontally instead of clipping control
   assert.match(m[2], /#bar::-webkit-scrollbar \{ display:none; \}/);
   assert.match(m[2], /#bar > \*:not\(\.sp\) \{ flex-shrink:0; \}/);
   assert.match(css, /#bar \{ position:fixed; top:0; left:0; right:0; height:40px; display:flex;/);
+});
+
+const pad = (axisX = 0, down: number[] = []) => ({ axes: [axisX, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: down.includes(i) })) });
+test("gamepad: standard-mapping buttons map to the same key bits as the keyboard", () => {
+  assert.deepEqual(gamepadBits(null), []); assert.deepEqual(gamepadBits(undefined), []);
+  assert.deepEqual(gamepadBits(pad()), []);
+  const want: Record<number, number[]> = {
+    0: [KEY.THRUST], 7: [KEY.THRUST], 2: [KEY.FIRE_SHOT], 5: [KEY.FIRE_SHOT], 1: [KEY.SHIELD], 4: [KEY.SHIELD],
+    3: [KEY.REFUEL, KEY.REPAIR, KEY.CONNECTOR], 6: [KEY.FIRE_MISSILE], 11: [KEY.ECM], 8: [KEY.DROP_MINE],
+    9: [KEY.SWAP_SETTINGS],
+    12: [KEY.LOCK_NEXT_CLOSE], 13: [KEY.CLOAK], 14: [KEY.TURN_LEFT], 15: [KEY.TURN_RIGHT],
+  };
+  for (const [b, bits] of Object.entries(want)) assert.deepEqual(gamepadBits(pad(0, [+b])), bits.slice().sort((a, c) => a - c), "button " + b);
+  for (const b of [10, 16]) assert.deepEqual(gamepadBits(pad(0, [b])), [], "unmapped button " + b);
+  // the pad mirrors the keyboard: every bit it can send is one the default bindings also send
+  const kb = new Set(Object.values(BINDINGS).flat());
+  for (const a of PAD_ACTIONS) for (const k of a.bits) assert.ok(kb.has(k), "bit " + k + " is keyboard-bound");
+  assert.deepEqual(gamepadBits(pad(0, [0, 2, 1, 15])), [KEY.SHIELD, KEY.FIRE_SHOT, KEY.TURN_RIGHT, KEY.THRUST].sort((a, c) => a - c));
+});
+
+test("gamepad: left stick turns outside the deadzone only; stick and D-pad agree", () => {
+  assert.ok(DEAD_ZONE > 0 && DEAD_ZONE < 1);
+  assert.deepEqual(gamepadBits(pad(DEAD_ZONE)), [], "exactly at the edge is still centred");
+  assert.deepEqual(gamepadBits(pad(-DEAD_ZONE)), []);
+  assert.deepEqual(gamepadBits(pad(DEAD_ZONE - 0.01)), []); assert.deepEqual(gamepadBits(pad(-(DEAD_ZONE - 0.01))), []);
+  assert.deepEqual(gamepadBits(pad(DEAD_ZONE + 0.01)), [KEY.TURN_RIGHT]);
+  assert.deepEqual(gamepadBits(pad(-(DEAD_ZONE + 0.01))), [KEY.TURN_LEFT]);
+  assert.deepEqual(gamepadBits(pad(1)), [KEY.TURN_RIGHT]); assert.deepEqual(gamepadBits(pad(-1)), [KEY.TURN_LEFT]);
+  assert.deepEqual(gamepadBits(pad(0.9, [15])), [KEY.TURN_RIGHT], "stick + D-pad same way is one bit");
+  assert.deepEqual(gamepadBits(pad(0, [14, 15])), [KEY.TURN_LEFT, KEY.TURN_RIGHT].sort((a, c) => a - c));
+  assert.deepEqual(gamepadBits(pad(NaN)), []); assert.deepEqual(gamepadBits(pad(Infinity)), [], "non-finite axis reads as centred");
+});
+
+test("gamepad: missing axes and buttons are tolerated", () => {
+  assert.deepEqual(gamepadBits({ axes: [], buttons: [] }), []);
+  assert.deepEqual(gamepadBits({ axes: [], buttons: [{ pressed: true }] }), [KEY.THRUST]);
+  assert.deepEqual(gamepadBits({ axes: [-1], buttons: [] }), [KEY.TURN_LEFT]);
+});
+
+test("gamepad: a bit stays down while either the pad or a keyboard key holds it", () => {
+  assert.equal(heldByOther(KEY.THRUST, [[KEY.FIRE_SHOT], [KEY.THRUST]]), true);
+  assert.equal(heldByOther(KEY.THRUST, [[KEY.FIRE_SHOT]]), false);
+  assert.equal(heldByOther(KEY.THRUST, []), false);
+  let held = new Set<number>();
+  let st = gamepadStep(held, pad(0, [0]), []); assert.deepEqual(st.press, [KEY.THRUST]); assert.deepEqual(st.release, []); held = st.next;
+  st = gamepadStep(held, pad(0, [0]), []); assert.deepEqual(st.press, [], "held button does not re-press every frame"); assert.deepEqual(st.release, []);
+  // keyboard also holds thrust: letting go of the pad button must not release it
+  st = gamepadStep(held, pad(), [[KEY.THRUST]]); assert.deepEqual(st.release, []); assert.equal(st.next.size, 0);
+  // pad released, nothing else holds it: release once
+  st = gamepadStep(held, pad(), []); assert.deepEqual(st.release, [KEY.THRUST]);
+  // resuming (after chat / blur) with a button already held: ignored until let go once, then it works again
+  let sup = new Set([KEY.CLOAK]);
+  st = gamepadStep(new Set(), pad(0, [13, 0]), [], sup); assert.deepEqual(st.press, [KEY.THRUST], "held cloak is not a new press"); assert.deepEqual([...st.suppressed], [KEY.CLOAK]);
+  st = gamepadStep(st.next, pad(0, [13, 0]), [], st.suppressed); assert.deepEqual(st.press, []); assert.deepEqual(st.release, []);
+  sup = st.suppressed; st = gamepadStep(st.next, pad(0, [0]), [], sup); assert.equal(st.suppressed.size, 0, "let go: no longer suppressed");
+  st = gamepadStep(st.next, pad(0, [13, 0]), [], st.suppressed); assert.deepEqual(st.press, [KEY.CLOAK], "pressed again: fires");
+  // unplugged mid-hold behaves like all buttons up
+  st = gamepadStep(new Set([KEY.TURN_LEFT, KEY.FIRE_SHOT]), null, [[KEY.FIRE_SHOT]]); assert.deepEqual(st.release, [KEY.TURN_LEFT]);
+});
+
+test("gamepad: hot-plug picks the first connected standard pad; the connect hint is short", () => {
+  const std = { mapping: "standard", connected: true, id: "a" }, odd = { mapping: "", connected: true, id: "b" };
+  assert.equal(activePad(null), null); assert.equal(activePad([]), null); assert.equal(activePad([null, odd]), null);
+  assert.equal(activePad([null, odd, std]), std); assert.equal(activePad([{ ...std, connected: false }]), null);
+  assert.equal(padName("Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)"), "Xbox Wireless Controller");
+  assert.equal(padName(""), "controller"); assert.equal(padName(undefined), "controller");
+  assert.equal(padName("x".repeat(80)).length, 32);
+  assert.match(padConnectedHint("Pro Controller (STANDARD GAMEPAD)"), /^Gamepad connected: Pro Controller — .*thrust.*fire.*shield/);
+});
+
+test("Controls overlay has a Gamepad section listing every mapped button", () => {
+  const sec = HELP.find(s => s.title === "Gamepad"); assert.ok(sec);
+  assert.deepEqual(sec!.rows, GAMEPAD_HELP);
+  const text = sec!.rows.map(([k, v]) => k + " " + v).join("\n");
+  for (const a of PAD_ACTIONS) assert.ok(text.includes(a.label + " " + a.phrase), a.phrase);
+  assert.match(text, /Stick \/ D-pad turn left \/ right/);
 });
 
 import "./smooth";
