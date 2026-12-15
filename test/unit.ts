@@ -1047,6 +1047,12 @@ test("gamepad: a bit stays down while either the pad or a keyboard key holds it"
   st = gamepadStep(held, pad(), [[KEY.THRUST]]); assert.deepEqual(st.release, []); assert.equal(st.next.size, 0);
   // pad released, nothing else holds it: release once
   st = gamepadStep(held, pad(), []); assert.deepEqual(st.release, [KEY.THRUST]);
+  // resuming (after chat / blur) with a button already held: ignored until let go once, then it works again
+  let sup = new Set([KEY.CLOAK]);
+  st = gamepadStep(new Set(), pad(0, [13, 0]), [], sup); assert.deepEqual(st.press, [KEY.THRUST], "held cloak is not a new press"); assert.deepEqual([...st.suppressed], [KEY.CLOAK]);
+  st = gamepadStep(st.next, pad(0, [13, 0]), [], st.suppressed); assert.deepEqual(st.press, []); assert.deepEqual(st.release, []);
+  sup = st.suppressed; st = gamepadStep(st.next, pad(0, [0]), [], sup); assert.equal(st.suppressed.size, 0, "let go: no longer suppressed");
+  st = gamepadStep(st.next, pad(0, [13, 0]), [], st.suppressed); assert.deepEqual(st.press, [KEY.CLOAK], "pressed again: fires");
   // unplugged mid-hold behaves like all buttons up
   st = gamepadStep(new Set([KEY.TURN_LEFT, KEY.FIRE_SHOT]), null, [[KEY.FIRE_SHOT]]); assert.deepEqual(st.release, [KEY.TURN_LEFT]);
 });

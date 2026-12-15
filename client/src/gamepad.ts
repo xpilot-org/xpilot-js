@@ -47,13 +47,17 @@ export function heldByOther(k: number, others: Iterable<number[]>): boolean {
 }
 
 /** One poll: which bits to press and which to release given the bits the pad held last poll.
- *  A bit the pad let go of is only released if no keyboard key still holds it (and the other way round, via heldByOther). */
-export function gamepadStep(prev: ReadonlySet<number>, gp: GamepadSnapshot | null | undefined, keyboard: Iterable<number[]>): { next: Set<number>; press: number[]; release: number[] } {
-  const next = new Set(gamepadBits(gp));
+ *  A bit the pad let go of is only released if no keyboard key still holds it (and the other way round, via heldByOther).
+ *  Bits in "suppressed" were already held when polling resumed (after chat, blur, joining): they count as down-but-ignored
+ *  until the button is let go once, so a held button does not fire press-triggered actions (cloak, lock) again. */
+export function gamepadStep(prev: ReadonlySet<number>, gp: GamepadSnapshot | null | undefined, keyboard: Iterable<number[]>, suppressed: ReadonlySet<number> = new Set()): { next: Set<number>; press: number[]; release: number[]; suppressed: Set<number> } {
+  const now = gamepadBits(gp);
+  const next = new Set(now.filter(k => !suppressed.has(k)));
+  const stillSuppressed = new Set(now.filter(k => suppressed.has(k)));
   const kb = [...keyboard];
   const press = [...next].filter(k => !prev.has(k));
   const release = [...prev].filter(k => !next.has(k) && !heldByOther(k, kb));
-  return { next, press, release };
+  return { next, press, release, suppressed: stillSuppressed };
 }
 
 /** Short controller name for the connect hint: "Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e …)" → "Xbox Wireless Controller". */

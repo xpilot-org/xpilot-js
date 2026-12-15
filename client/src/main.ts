@@ -7,7 +7,7 @@ import type { InfinityWebSocketTransport } from "./net/infinity";
 import { Canvas2DRenderer } from "./render";
 import { runHeavyCombatBench } from "./bench";
 import type { Renderer as WorldRenderer, Hud } from "./renderer";
-import { gamepadStep, activePad, heldByOther, padConnectedHint, padDisconnectedHint } from "./gamepad";
+import { gamepadBits, gamepadStep, activePad, heldByOther, padConnectedHint, padDisconnectedHint } from "./gamepad";
 import { BINDINGS, STARTER, applyBindings, chatKey, helpGesture, helpHTML, helpOpenAfter, keyFocus, keycaps, shouldIgnoreGameKey, tuneKey, tuneKeycaps } from "./input";
 import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
@@ -64,6 +64,7 @@ const held = new Set<string>();
 const heldBits = new Map<string, number[]>();
 /** Key bits the gamepad asked for on the last poll (OR'd with the keyboard: a bit stays down while either still holds it). */
 let gpBits = new Set<number>();
+let gpSuppress: Set<number> | null = null;   // bits held when polling resumed: ignored until let go once (null = capture on the next poll)
 let padHintPending: string | null = null;   // connect hint waiting for a game to be playing
 const stats = { rafFrames: 0, errors: 0, serverFrames: 0 };
 const dbg = (window as any).__xp = { phase: "idle", fps: 0, serverFps: 0, ping: 0, frames: 0, self: null as any, map: "", players: 0, status: "", errors: 0, kbps: 0, drawMs: 0, selfId: -1, selfName: "", nick: "", selfFlagged: false, transport: "", transportUrl: "" };
@@ -524,20 +525,26 @@ function pollGamepad() {
   const playing = !!c && c.phase === "playing" && $("join").classList.contains("hidden");
   if (padHintPending && playing) { hud.messages.push({ text: padHintPending, t: performance.now() }); padHintPending = null; }
   // blur / hidden / chat already released every bit (releaseAll, the talk key): do not let a still-held pad reassert it
-  if (!c || !playing || document.hidden || !document.hasFocus() || hud.talk !== null) { gpBits.clear(); return; }
-  const pads = typeof navigator.getGamepads === "function" ? navigator.getGamepads() : null;
-  const step = gamepadStep(gpBits, activePad(pads), heldBits.values());
+  if (!c || !playing || document.hidden || !document.hasFocus() || hud.talk !== null) { gpBits.clear(); gpSuppress = null; return; }
+  const pad = activePad(typeof navigator.getGamepads === "function" ? navigator.getGamepads() : null);
+  if (!gpSuppress) gpSuppress = new Set(gamepadBits(pad));   // resuming: buttons already held are not new presses
+  const step = gamepadStep(gpBits, pad, heldBits.values(), gpSuppress);
   for (const k of step.press) c.setKey(k, true);
   for (const k of step.release) c.setKey(k, false);
-  gpBits = step.next;
+  gpBits = step.next; gpSuppress = step.suppressed;
 }
+/** Only the pad that drives the ship (first connected standard-mapping one) gets hints; others would announce controls that do nothing. */
+const drivesShip = (g: Gamepad) => activePad(typeof navigator.getGamepads === "function" ? navigator.getGamepads() : null)?.index === g.index;
 addEventListener("gamepadconnected", e => {
+  if (!drivesShip(e.gamepad)) return;
   const text = padConnectedHint(e.gamepad.id);
   if (client?.phase === "playing") hud.messages.push({ text, t: performance.now() }); else padHintPending = text;
 });
 addEventListener("gamepaddisconnected", e => {
+  if (e.gamepad.mapping !== "standard") return;
   padHintPending = null;
-  if (client?.phase === "playing") hud.messages.push({ text: padDisconnectedHint(e.gamepad.id), t: performance.now() });   // pollGamepad releases its bits on the next frame
+  // pollGamepad releases its bits on the next frame; only announce it when no other standard pad takes over
+  if (client?.phase === "playing" && !activePad(typeof navigator.getGamepads === "function" ? navigator.getGamepads() : null)) hud.messages.push({ text: padDisconnectedHint(e.gamepad.id), t: performance.now() });
 });
 // belt and braces: any input event that says Shift is up while we still think it is held releases it
 const syncShift = (e: KeyboardEvent | MouseEvent | PointerEvent) => { if (!e.shiftKey && SHIFTS.some(c => held.has(c))) SHIFTS.forEach(release); };
