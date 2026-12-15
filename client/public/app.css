@@ -34,6 +34,7 @@ body.playing #bar.open ~ #bartab { opacity:0; }
 #audioctl { display:flex; flex-wrap:wrap; align-items:center; gap:10px 18px; margin-top:14px; padding-top:10px; border-top:1px solid rgba(34,211,238,.18); font-size:13px; }
 #audioctl h3 { margin:0; font:650 11px/1.2 system-ui, sans-serif; letter-spacing:.06em; text-transform:uppercase; color:var(--cyan); }
 #audioctl label { display:inline-flex; align-items:center; gap:8px; }
+#audioctl .hidden, #audioctl label.hidden { display:none; }
 #audioopts { display:flex; flex-wrap:wrap; align-items:center; gap:10px 18px; } #audioopts.hidden { display:none; }
 #audioctl .sw { position:relative; cursor:pointer; user-select:none; }
 #audioctl .sw input { position:absolute; opacity:0; width:1px; height:1px; margin:0; }

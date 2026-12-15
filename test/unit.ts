@@ -1130,7 +1130,7 @@ test("Controls overlay audio section: one labelled switch, volume with percentag
   assert.match(html, /<label id="apackrow" class="hidden">Pack <select id="apack">/);
   assert.doesNotMatch(html, /id="amute"/); assert.match(html, /<kbd>F9<\/kbd>/);
   const css = fs.readFileSync("client/public/app.css", "utf8");
-  assert.match(css, /#audioopts\.hidden \{ display:none; \}/);
+  assert.match(css, /#audioopts\.hidden \{ display:none; \}/); assert.match(css, /#audioctl label\.hidden \{ display:none; \}/, "label display:inline-flex must not beat .hidden");
 });
 
 import "./smooth";
