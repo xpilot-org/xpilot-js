@@ -48,6 +48,17 @@ const allow = env.NO_ALLOWLIST_REFRESH ? null : createAllowlist({
   refreshSecs: +(env.REFRESH_SECS || 60),
 });
 
+// ---------------------------------------------------------------- version
+// /version.json (served at play.xpilot.org/join/version.json): the lobby reads the live client version from here
+// instead of a hardcoded label (xpilot-org/xpilot-js#35). version: package.json. commit and built: baked into the
+// image at build time (Dockerfile writes build-info.json from the GIT_COMMIT build arg and the build clock), else
+// GIT_COMMIT / BUILD_TIME from the environment, else null (running from source).
+const PKG = JSON.parse(fs.readFileSync(path.resolve(here, "../package.json"), "utf8"));
+const BUILD = (() => { try { return JSON.parse(fs.readFileSync(path.resolve(here, "../build-info.json"), "utf8")); } catch { return {}; } })();
+const VERSION_BODY = JSON.stringify({ name: "XPilot JS", version: PKG.version,
+  commit: (BUILD.commit || env.GIT_COMMIT || "").slice(0, 12) || null,
+  built: BUILD.built || env.BUILD_TIME || null });
+
 // ---------------------------------------------------------------- static files
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".map": "application/json",
   ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".woff2": "font/woff2" };
@@ -57,6 +68,11 @@ const server = http.createServer((req, res) => {
     const { servers, listedAt } = allow ? allow.servers : { servers: [], listedAt: 0 };
     res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", "access-control-allow-origin": "*" });
     return res.end(JSON.stringify({ listedAt, servers }));
+  }
+  if (u.pathname === "/version.json") {
+    res.writeHead(200, { "content-type": "application/json", "cache-control": "no-cache", "x-content-type-options": "nosniff",
+      "access-control-allow-origin": "https://play.xpilot.org", "vary": "origin" });
+    return res.end(VERSION_BODY);
   }
   if (u.pathname === "/healthz") { res.writeHead(200); return res.end("ok " + sessions.size); }
   let rel; try { rel = decodeURIComponent(u.pathname); } catch { res.writeHead(400); return res.end(); }   // malformed %-escape

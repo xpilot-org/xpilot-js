@@ -13,6 +13,10 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && rm -rf /root/.npm
 COPY gateway ./gateway
 COPY --from=build /src/client/public ./client/public
+# build-info.json: the commit (build arg, from TAG in deploy/compose.yaml) and the real build time, for /version.json
+ARG GIT_COMMIT
+RUN test -n "$GIT_COMMIT" || { echo "GIT_COMMIT build arg is required (TAG=\$(git rev-parse --short HEAD))" >&2; exit 1; }; \
+    printf '{"commit":"%s","built":"%s"}\n' "$GIT_COMMIT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > /app/build-info.json
 USER node
 ENV PORT=8095
 EXPOSE 8095

@@ -1,12 +1,19 @@
 # play.xpilot.org/join — runs next to the xpilot-play stack on the droplet and joins its Docker network,
 # so xpilot-play's Caddy can route /join, /join/* and /native-ws to it (see deploy/Caddyfile.snippet).
 # /native/ redirects to /join, preserving the query string.
-#   cd /opt/xpilot/webapp/deploy && docker compose up -d --build
+#   cd /opt/xpilot/webapp/deploy && TAG=$(git rev-parse --short HEAD) docker compose up -d --build
+#   (TAG is required for builds: it names the image and is baked in as the commit reported by /join/version.json;
+#    the Dockerfile refuses to build without it. down/logs/ps work without TAG.)
 name: xpilot-webapp
 services:
   native-gw:
-    build: { context: .. }
-    image: xpilot-webapp:${TAG:-latest}
+    build:
+      context: ..
+      args:
+        # required for builds (the Dockerfile fails without it): the commit reported by /join/version.json.
+        # Not :? here, so lifecycle commands (down, logs, ps, restart) still work without TAG.
+        GIT_COMMIT: ${TAG:-}
+    image: xpilot-webapp:${TAG:-untagged}   # never a reusable "latest": a tagless up finds no image, builds, and the Dockerfile refuses
     restart: unless-stopped
     environment:
       PORT: "8095"

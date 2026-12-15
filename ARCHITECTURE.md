@@ -227,5 +227,5 @@ node test/e2e.mjs                            # headless Chrome e2e (needs the ga
 - xpilot-play's Caddy routes `/join` and `/join/*` (static + `servers.json`) and `/native-ws` (WebSocket) to it (`deploy/Caddyfile.snippet`). `/native/` 308s to `/join`, preserving the query string. COEP/COOP are not applied on `/join` (they stay on the unkernel client at `/`).
 - `https://play.xpilot.org/join?host=…&port=…` joins immediately (pilot name comes from the shared `xpilot` cookie / `xpilot.prefs` localStorage). play.xpilot.org's `Join ▾` menu links here
   for classic 4.x servers.
-- Update: `cd /opt/xpilot/webapp && git pull && cd deploy && docker compose up -d --build`. Remove: `docker compose down`
+- Update: `cd /opt/xpilot/webapp && git pull && cd deploy && TAG=$(git rev-parse --short HEAD) docker compose up -d --build` (TAG becomes the commit in `/join/version.json`). Remove: `docker compose down`
   plus the Caddy snippet.
