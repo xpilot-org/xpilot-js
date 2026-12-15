@@ -18,7 +18,7 @@ function freePort() {
 test("gateway serves /version.json with the package version and commit", async () => {
   const port = await freePort();
   const gw = spawn(process.execPath, ["gateway/server.mjs"], {
-    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", NO_ALLOWLIST_REFRESH: "1", GIT_COMMIT: "abc1234def5678" },
+    env: { ...process.env, PORT: String(port), HOST: "127.0.0.1", NO_ALLOWLIST_REFRESH: "1", GIT_COMMIT: "abc1234def5678", BUILD_TIME: "2026-12-15T23:00:00Z" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   try {
@@ -34,7 +34,7 @@ test("gateway serves /version.json with the package version and commit", async (
     assert.equal(v.name, "XPilot JS");
     assert.equal(v.version, pkg.version);
     assert.equal(v.commit, "abc1234def56");
-    assert.ok(!Number.isNaN(Date.parse(v.built)));
+    assert.equal(v.built, "2026-12-15T23:00:00Z");
   } finally {
     gw.kill();
   }

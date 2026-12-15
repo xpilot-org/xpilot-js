@@ -50,11 +50,14 @@ const allow = env.NO_ALLOWLIST_REFRESH ? null : createAllowlist({
 
 // ---------------------------------------------------------------- version
 // /version.json (served at play.xpilot.org/join/version.json): the lobby reads the live client version from here
-// instead of a hardcoded label (xpilot-org/xpilot-js#35). Version from package.json (bundled in the image), commit
-// from GIT_COMMIT (deploy/compose.yaml passes TAG), built = gateway start time.
+// instead of a hardcoded label (xpilot-org/xpilot-js#35). version: package.json. commit and built: baked into the
+// image at build time (Dockerfile writes build-info.json from the GIT_COMMIT build arg and the build clock), else
+// GIT_COMMIT / BUILD_TIME from the environment, else null (running from source).
 const PKG = JSON.parse(fs.readFileSync(path.resolve(here, "../package.json"), "utf8"));
+const BUILD = (() => { try { return JSON.parse(fs.readFileSync(path.resolve(here, "../build-info.json"), "utf8")); } catch { return {}; } })();
 const VERSION_BODY = JSON.stringify({ name: "XPilot JS", version: PKG.version,
-  commit: (env.GIT_COMMIT || "unknown").slice(0, 12), built: new Date().toISOString() });
+  commit: (BUILD.commit || env.GIT_COMMIT || "").slice(0, 12) || null,
+  built: BUILD.built || env.BUILD_TIME || null });
 
 // ---------------------------------------------------------------- static files
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".map": "application/json",
