@@ -998,6 +998,8 @@ test("narrow mobile header #bar scrolls horizontally instead of clipping control
   assert.match(m[2], /#bar::-webkit-scrollbar \{ display:none; \}/);
   assert.match(m[2], /#bar > \*:not\(\.sp\) \{ flex-shrink:0; \}/);
   assert.match(css, /#bar \{ position:fixed; top:0; left:0; right:0; height:40px; display:flex;/);
+});
+
 const pad = (axisX = 0, down: number[] = []) => ({ axes: [axisX, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: down.includes(i) })) });
 test("gamepad: standard-mapping buttons map to the same key bits as the keyboard", () => {
   assert.deepEqual(gamepadBits(null), []); assert.deepEqual(gamepadBits(undefined), []);
