@@ -41,10 +41,21 @@ export function readAudioPrefs(get: (k: string) => unknown): AudioPrefs {
   return { enabled: get("audioEnabled") === true, muted: get("audioMuted") === true, volume: clampVolume(v), pack: typeof p === "string" && p ? p : undefined };
 }
 export function saveAudioPrefs(set: (k: string, v: unknown) => void, s: AudioPrefs) {
-  set("audioEnabled", s.enabled || undefined); set("audioMuted", s.muted || undefined); set("audioVolume", clampVolume(s.volume)); set("audioPack", s.pack || undefined);
+  set("audioEnabled", s.enabled);   // stored explicitly (false too), so the choice is visible in prefs
+  set("audioMuted", s.muted || undefined); set("audioVolume", clampVolume(s.volume)); set("audioPack", s.pack || undefined);
 }
 
 /** UI → prefs → engine: persist, apply live, and re-pick the pack for the current map when the override changes. */
+/** Fill the buffer with loopable brown-ish noise (leaky-integrated white noise, normalised). The process is run 60 ms past the end and that
+ *  tail is crossfaded into the start, so the last sample flows straight into the first (no click at the loop point). */
+export function roarNoise(out: Float32Array, sampleRate = 48000, rnd: () => number = Math.random) {
+  const L = out.length, fade = Math.min(Math.floor(sampleRate * 0.06), L >> 1), x = new Float32Array(L + fade);
+  let y = 0, peak = 1e-9;
+  for (let i = 0; i < x.length; i++) { y = y * 0.985 + (rnd() * 2 - 1) * 0.12; x[i] = y; if (Math.abs(y) > peak) peak = Math.abs(y); }
+  for (let i = 0; i < L; i++) out[i] = x[i] / peak;
+  for (let i = 0; i < fade; i++) { const w = i / fade; out[i] = (x[i] * Math.sin(w * Math.PI / 2) + x[L + i] * Math.cos(w * Math.PI / 2)) / peak; }
+  return out;
+}
 export function audioControls(audio: AudioEngine, packs: Record<string, AudioPackManifest>, save: (k: string, v: unknown) => void, render: (p: AudioPrefs) => void) {
   const ctl = { setup: null as Pick<Setup, "name" | "author" | "mode"> | null,
     update(patch: Partial<AudioPrefs>) {
@@ -170,6 +181,13 @@ export class AudioEngine {
     if (this.master) this.master.gain.value = p.muted ? 0 : p.volume;
     if (p.muted) this.stopThrust(); else this.startThrustIfReady();
   }
+  /** Settings "Test" button: one short sample at the current volume (call from a user gesture). False when nothing can be heard (off, muted, no pack yet). */
+  preview(): boolean {
+    if (!this.prefs.enabled || this.prefs.muted || !this.pack) return false;
+    this.unlock(); const name = this.pack.tokens["weapon.fire"] ? "weapon.fire" : "item.pickup";
+    if (!this.pack.tokens[name] || !this.ctx) return false;
+    this.last.delete(name); this.play(name); return true;
+  }
   setPack(pack: AudioPackManifest | null) { this.stopStems(); this.pack = pack; this.setSnapshot(this.snapshot); this.load(); }
   stopStems() { for (const s of this.stems) { try { s.stop(); } catch {} s.disconnect(); } this.stems = []; this.stemGen++; }
   /** Local thrusting state → one continuous engine voice; never the 3-token combat cap or the dedup gate. */
@@ -186,18 +204,17 @@ export class AudioEngine {
       try { src.start(t0); } catch {}
       return;
     }
-    const t = c.currentTime, gain = c.createGain(), lp = c.createBiquadFilter(), bp = c.createBiquadFilter(), noiseGain = c.createGain();
-    const rumble = c.createOscillator(), body = c.createOscillator(), bodyGain = c.createGain(), noise = c.createBufferSource();
-    gain.gain.setValueAtTime(1e-4, t); gain.gain.exponentialRampToValueAtTime(0.55, t + 0.05); gain.connect(out);
-    lp.type = "lowpass"; lp.frequency.value = 420; lp.Q.value = 0.7; lp.connect(gain);
-    rumble.type = "sawtooth"; rumble.frequency.value = 68; rumble.connect(lp);
-    body.type = "square"; body.frequency.value = 102; bodyGain.gain.value = 0.35; body.connect(bodyGain); bodyGain.connect(lp);
-    bp.type = "bandpass"; bp.frequency.value = 520; bp.Q.value = 0.9; noiseGain.gain.value = 0.3; bp.connect(noiseGain); noiseGain.connect(gain);
-    const buf = c.createBuffer(1, Math.floor(c.sampleRate * 0.5), c.sampleRate), data = buf.getChannelData(0);
-    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
-    noise.buffer = buf; noise.loop = true; noise.connect(bp);
-    this.thrustVoice = { gain, nodes: [rumble, body, noise, lp, bp, bodyGain, noiseGain] };
-    for (const n of [rumble, body, noise] as AudioScheduledSourceNode[]) { try { n.start(t); } catch {} }
+    // Fallback until the pack loop decodes (or if it never does): a rocket-style roar, i.e. brown-ish noise through a ~600 Hz lowpass
+    // whose cutoff breathes slowly. No oscillator is heard directly: a sawtooth/square at 70-100 Hz is exactly the buzz we avoid.
+    const t = c.currentTime, gain = c.createGain(), lp = c.createBiquadFilter(), hp = c.createBiquadFilter(), noise = c.createBufferSource();
+    gain.gain.setValueAtTime(1e-4, t); gain.gain.exponentialRampToValueAtTime(0.55, t + 0.08); gain.connect(out);
+    hp.type = "highpass"; hp.frequency.value = 70; hp.connect(gain);
+    lp.type = "lowpass"; lp.frequency.value = 600; lp.Q.value = 0.5; lp.connect(hp);
+    const buf = c.createBuffer(1, Math.floor(c.sampleRate * 3), c.sampleRate); roarNoise(buf.getChannelData(0), c.sampleRate);
+    noise.buffer = buf; noise.loop = true; noise.connect(lp);
+    const lfo = c.createOscillator(), depth = c.createGain(); lfo.type = "sine"; lfo.frequency.value = 0.37; depth.gain.value = 180; lfo.connect(depth); depth.connect(lp.frequency);
+    this.thrustVoice = { gain, nodes: [noise, lfo, depth, lp, hp] };
+    for (const n of [noise, lfo] as AudioScheduledSourceNode[]) { try { n.start(t); } catch {} }
   }
   /** The loop file finished decoding while a synth voice was already droning: swap to the sample. */
   private upgradeThrust() { if (this.thrustVoice && !this.thrustVoice.sample && this.thrustWanted) { this.stopThrust(false); this.startThrustIfReady(); } }

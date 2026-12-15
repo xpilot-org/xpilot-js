@@ -30,7 +30,7 @@ Levels are matched to about −16 dBFS RMS over the file (peak at most −1.5 dB
 | ship.high_speed.ogg | Fast Swipe Whoosh | `cmujfekraohu3qi2km2avxy6s` | — | 0.51 s | -21.7 / -1.6 |
 | ship.shield.ogg | Phaser Up 6 | `cmuynws8x000806nvaymp7el8` | Sci-Fi Game FX Pack | 0.26 s | -16.0 / -6.7 |
 | item.pickup.ogg | Coin 5 | `cmv5o33sx02jn06l47j3hb0jh` | Synthesized Retro Game SFX | 0.17 s | -16.0 / -6.8 |
-| ship.thrust.loop.ogg | Space Engine 2 | `cmv5n0uyt018g06l477q7l27q` | Sci-Fi Game FX | 4.75 s | -16.0 / -6.4 |
+| ship.thrust.loop.ogg | Generated rocket-engine roar (not Soundza; see tools/gen-thrust-loop.py) | — | — | 4.75 s | -16.0 / -3.0 |
 
 
 ## Processing
@@ -48,6 +48,6 @@ Every sound went through Soundza's effects chain (`POST https://api.soundza.com/
 | ball.team_pickup | trim → mono → eq (low cut 250 Hz, +1.5 dB high shelf) → delay (90 ms, feedback 0.25, mix 0.15, tail 0.2 s) → normalize → limiter | 60 ms fade, level match |
 | ball.enemy_pickup | trim → mono → eq (low cut 100 Hz, high cut 8 kHz) → saturation 0.1 → normalize → limiter | 40 ms fade, level match |
 | ship.high_speed | trim → mono → eq (low cut 200 Hz, high cut 9 kHz) → normalize peak −6 → limiter | cut to 0.5 s, 160 ms fade-out, level match |
-| ship.thrust.loop | mono → eq (low cut 60 Hz, high cut 5 kHz) → saturation 0.1 → loop (250 ms crossfade, seamless) → normalize peak −3 → limiter | level match only (no fades, so the loop stays seamless) |
+| ship.thrust.loop | generated, not processed from a sample: pink-tilted noise → two lowpasses (≈520 / 1250 Hz) crossfaded by a slow periodic LFO → faint 1.2–3.2 kHz air hiss → ±10% flutter → 60 Hz high-pass → normalize (rms −16 dBFS, peak −3). Built from whole-cycle LFOs so the loop is periodic by construction | none (no fades, so the loop stays seamless) |
 
 `weapon.fire.3` (Retro Shooter Fire 4) was dropped from the shipped pack: it is darker than the other two fire variants. Retuned per-token gains live in `pack.json`.

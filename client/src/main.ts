@@ -355,15 +355,18 @@ function renderAudio(p: AudioPrefs) {   // the #bar toggle and the Controls over
   const b = $("mute"), pct = Math.round(p.volume * 100), sel = $("apack") as HTMLSelectElement;
   b.classList.toggle("hidden", !p.enabled); $("audioopts").classList.toggle("hidden", !p.enabled); ($("aenable") as HTMLInputElement).checked = p.enabled;
   b.textContent = p.muted ? "🔇" : "🔊"; b.classList.toggle("on", p.muted); b.setAttribute("aria-pressed", String(p.muted)); b.title = `${p.muted ? "Unmute" : "Mute"} sound (F9)`;
-  ($("amute") as HTMLInputElement).checked = p.muted; ($("avol") as HTMLInputElement).value = String(pct); $("avolv").textContent = `${pct}%`;
+  ($("avol") as HTMLInputElement).value = String(pct); $("avolv").textContent = `${pct}%`; $("aenlabel").textContent = `Sound effects: ${p.enabled ? "on" : "off"}`;
   sel.replaceChildren(new Option("Auto (by map)", ""), ...Object.values(audioPacks).map(k => new Option(k.name, k.id))); sel.value = p.pack && audioPacks[p.pack] ? p.pack : "";
+  $("apackrow").classList.toggle("hidden", Object.keys(audioPacks).length < 2);   // one real pack: nothing to choose
+  const hint = $("amutehint"); hint.classList.toggle("on", p.muted); ($("atest") as HTMLButtonElement).disabled = p.muted;
+  hint.innerHTML = p.muted ? "Muted: press <kbd>F9</kbd> or the 🔇 button to unmute" : "Mute: <kbd>F9</kbd> or the 🔊 button in the top bar";
 }
 const audioCtl = audioControls(audio, audioPacks, (k, v) => setPref(k as never, v as never), renderAudio);
 // The default pack manifest is fetched only once sound is enabled (fresh profiles make no audio/ requests).
 const loadDefaultPack = lazyOnce(() => fetch(new URL(`${DEFAULT_PACK}/pack.json`, audioBase)).then(r => r.json()).then((p: AudioPackManifest) => { audioPacks[p.id] = p; audio.setPack(resolveAudioPack(p.id, audioPacks)); renderAudio(audio.prefs); }));
 $("aenable").onchange = e => { const on = (e.target as HTMLInputElement).checked; audioCtl.update({ enabled: on }); if (on) loadDefaultPack().catch(() => {}); };
 $("mute").onclick = () => audioCtl.toggleMute();
-$("amute").onchange = e => audioCtl.update({ muted: (e.target as HTMLInputElement).checked });
+$("atest").onclick = () => { audio.preview(); };
 $("avol").oninput = e => audioCtl.update({ volume: Number((e.target as HTMLInputElement).value) / 100 });
 $("apack").onchange = e => audioCtl.update({ pack: (e.target as HTMLSelectElement).value });
 renderAudio(audio.prefs);

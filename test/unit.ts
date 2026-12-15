@@ -27,7 +27,7 @@ import {
   pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
-import { audioControls, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
+import { audioControls, roarNoise, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
   COMBAT_TOKENS, MAX_COMBAT_TOKENS_PER_FRAME, PKT_AUDIO_DEDUP_MS, combatGate, createCombatSfxState, deriveCombatSignals } from "../client/src/audio";
 import "./infinity";
 
@@ -1074,6 +1074,63 @@ test("Controls overlay has a Gamepad section listing every mapped button", () =>
   const text = sec!.rows.map(([k, v]) => k + " " + v).join("\n");
   for (const a of PAD_ACTIONS) assert.ok(text.includes(a.label + " " + a.phrase), a.phrase);
   assert.match(text, /Stick \/ D-pad turn left \/ right/);
+});
+
+
+test("roarNoise: normalised, loopable (no click at the seam), broadband rather than tonal", () => {
+  let s = 99; const rnd = () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296;
+  const sr = 48000, b = roarNoise(new Float32Array(sr * 3), sr, rnd);
+  let peak = 0, sq = 0; for (const v of b) { peak = Math.max(peak, Math.abs(v)); sq += v * v; }
+  assert.ok(peak <= 1.0001 && peak > 0.9, "normalised to ±1");
+  const std = Math.sqrt(sq / b.length), step = Math.abs(b[b.length - 1] - b[0]), typical = Math.abs(b[1001] - b[1000]) + Math.abs(b[2001] - b[2000]) + Math.abs(b[3001] - b[3000]);
+  assert.ok(step < 0.25 * std, "last→first jump is as small as neighbouring samples (got " + step.toFixed(4) + ", std " + std.toFixed(3) + ", typical " + typical.toFixed(4) + ")");
+  // not a tone: the normalised autocorrelation never returns to a high value at lags of 2-20 ms (a 70-100 Hz buzz would)
+  const ac = (lag: number) => { let a = 0; for (let i = 0; i < 20000; i++) a += b[10000 + i] * b[10000 + i + lag]; return a / 20000 / (std * std); };
+  for (const lagMs of [2, 5, 10, 14, 20]) assert.ok(ac(Math.round(sr * lagMs / 1000)) < 0.6, "no periodicity at " + lagMs + " ms");
+});
+
+test("thrust loop assets: a generated roar replaces the buzzing Soundza sample, with an mp3 twin", () => {
+  const dir = "client/public/audio/vector-arcade/";
+  for (const ext of ["ogg", "mp3"]) assert.ok(fs.statSync(dir + "ship.thrust.loop." + ext).size > 10_000, ext);
+  const src = JSON.parse(fs.readFileSync(dir + "sources.json", "utf8"));
+  assert.equal(src["ship.thrust.loop.ogg"].generated, true); assert.equal(src["ship.thrust.loop.ogg"].soundza_id, undefined);
+  assert.ok(fs.existsSync("tools/gen-thrust-loop.py"));
+});
+
+test("audio engine: preview() plays one sample only when sound is on, unmuted and a pack is loaded", () => {
+  const g = globalThis as any, saved = g.AudioContext, started: any[] = [];
+  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {} });
+  const node = (extra: any = {}) => ({ connect() {}, disconnect() {}, ...extra });
+  g.AudioContext = class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node();
+    createGain() { return node({ gain: param() }); } createOscillator() { return node({ type: "sine", frequency: param(), start() { started.push(this); }, stop() {} }); }
+    createBiquadFilter() { return node({ type: "lowpass", frequency: param(), Q: param() }); }
+    createBufferSource() { return node({ playbackRate: param(), loop: false, buffer: null, start() {}, stop() {} }); }
+    createBuffer(_c: number, len: number) { return { getChannelData: () => new Float32Array(len) }; }
+    decodeAudioData(a: any) { return Promise.resolve(a); } close() { return Promise.resolve(); } resume() { return Promise.resolve(); } };
+  try {
+    const pack = { id: "a", name: "a", tokens: { "weapon.fire": { srcs: [], bus: "world", cooldownMs: 1000, synth: { wave: "square", freq: 300, dur: 0.1 } } } };
+    const off = new AudioEngine({ enabled: false, muted: false, volume: 0.7 }, "https://x.org/audio/"); off.setPack(pack as any); assert.equal(off.preview(), false);
+    const muted = new AudioEngine({ enabled: true, muted: true, volume: 0.7 }, "https://x.org/audio/"); muted.setPack(pack as any); assert.equal(muted.preview(), false);
+    const nopack = new AudioEngine({ enabled: true, muted: false, volume: 0.7 }, "https://x.org/audio/"); assert.equal(nopack.preview(), false);
+    const e = new AudioEngine({ enabled: true, muted: false, volume: 0.7 }, "https://x.org/audio/"); e.setPack(pack as any);
+    assert.equal(e.preview(), true); assert.equal(started.length, 1, "one sample"); assert.equal(e.preview(), true); assert.equal(started.length, 2, "the token cooldown does not swallow repeated tests");
+  } finally { g.AudioContext = saved; }
+});
+
+test("saveAudioPrefs stores audioEnabled=false explicitly", () => {
+  const store: Record<string, unknown> = {}, set = (k: string, v: unknown) => { if (v === undefined) delete store[k]; else store[k] = v; };
+  saveAudioPrefs(set, { enabled: false, muted: false, volume: 0.5 }); assert.equal(store.audioEnabled, false); assert.ok("audioEnabled" in store);
+  saveAudioPrefs(set, { enabled: true, muted: false, volume: 0.5 }); assert.equal(store.audioEnabled, true);
+});
+
+test("Controls overlay audio section: one labelled switch, volume with percentage and a Test button, pack row hidden by default, no stray mute checkbox", () => {
+  const html = fs.readFileSync("client/public/index.html", "utf8");
+  assert.match(html, /<label class="sw" for="aenable"><input type="checkbox" id="aenable" role="switch">[\s\S]*?<span id="aenlabel">Sound effects: off<\/span><\/label>/);
+  assert.match(html, /id="avol"[^>]*><output id="avolv">70%<\/output>/); assert.match(html, /<button type="button" id="atest"/);
+  assert.match(html, /<label id="apackrow" class="hidden">Pack <select id="apack">/);
+  assert.doesNotMatch(html, /id="amute"/); assert.match(html, /<kbd>F9<\/kbd>/);
+  const css = fs.readFileSync("client/public/app.css", "utf8");
+  assert.match(css, /#audioopts\.hidden \{ display:none; \}/);
 });
 
 import "./smooth";
