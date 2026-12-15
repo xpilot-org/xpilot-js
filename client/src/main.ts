@@ -490,7 +490,7 @@ addEventListener("keydown", e => {
   const b = map[e.code]; if (!b || e.metaKey) return;
   e.preventDefault(); if (e.repeat) return;
   held.add(e.code); heldBits.set(e.code, b.slice()); for (const k of b) client.setKey(k, true);
-  if (b.includes(KEY.SWAP_SETTINGS) && !swapPulse.down) localSwap();
+  if (b.includes(KEY.SWAP_SETTINGS) && !swapPulse.down && !gpBits.has(KEY.SWAP_SETTINGS)) localSwap();
 });
 /** Release the bits this code asserted when it went down (and any bit no other held key still asks for). */
 function release(code: string) {
@@ -530,8 +530,10 @@ function pollGamepad() {
   const pad = activePad(typeof navigator.getGamepads === "function" ? navigator.getGamepads() : null);
   if (!gpSuppress) gpSuppress = new Set(gamepadBits(pad));   // resuming: buttons already held are not new presses
   const step = gamepadStep(gpBits, pad, heldBits.values(), gpSuppress);
-  for (const k of step.press) { c.setKey(k, true); if (k === KEY.SWAP_SETTINGS && !swapPulse.down) localSwap(); }   // Start = Esc: same local + server swap as the key
+  // releases first: a turn that ends in the same poll as a Start press must not block the local swap (turning() reads the live bits)
   for (const k of step.release) { if (k === KEY.SWAP_SETTINGS && swapPulse.down) continue; c.setKey(k, false); }
+  const kbSwap = [...heldBits.values()].some(b => b.includes(KEY.SWAP_SETTINGS));   // Esc already down: the server saw that rising edge, so Start adds no second swap
+  for (const k of step.press) { c.setKey(k, true); if (k === KEY.SWAP_SETTINGS && !swapPulse.down && !kbSwap) localSwap(); }   // Start = Esc: same local + server swap as the key
   gpBits = step.next; gpSuppress = step.suppressed;
 }
 /** Only the pad that drives the ship (first connected standard-mapping one) gets hints; others would announce controls that do nothing. */
