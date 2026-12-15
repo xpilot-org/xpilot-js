@@ -20,6 +20,7 @@ export const PAD_ACTIONS: PadAction[] = [
   { buttons: [6], bits: [KEY.FIRE_MISSILE], label: "LT", phrase: "missile" },
   { buttons: [11], bits: [KEY.ECM], label: "R3", phrase: "ECM" },
   { buttons: [8], bits: [KEY.DROP_MINE], label: "Back", phrase: "drop mine" },
+  { buttons: [9], bits: [KEY.SWAP_SETTINGS], label: "Start", phrase: "swap settings" },   // routed through localSwap by main.ts, like the Esc key
   { buttons: [12], bits: [KEY.LOCK_NEXT_CLOSE], label: "D-pad ↑", phrase: "lock closest" },
   { buttons: [13], bits: [KEY.CLOAK], label: "D-pad ↓", phrase: "cloak" },
 ];

@@ -1007,10 +1007,11 @@ test("gamepad: standard-mapping buttons map to the same key bits as the keyboard
   const want: Record<number, number[]> = {
     0: [KEY.THRUST], 7: [KEY.THRUST], 2: [KEY.FIRE_SHOT], 5: [KEY.FIRE_SHOT], 1: [KEY.SHIELD], 4: [KEY.SHIELD],
     3: [KEY.REFUEL, KEY.REPAIR, KEY.CONNECTOR], 6: [KEY.FIRE_MISSILE], 11: [KEY.ECM], 8: [KEY.DROP_MINE],
+    9: [KEY.SWAP_SETTINGS],
     12: [KEY.LOCK_NEXT_CLOSE], 13: [KEY.CLOAK], 14: [KEY.TURN_LEFT], 15: [KEY.TURN_RIGHT],
   };
   for (const [b, bits] of Object.entries(want)) assert.deepEqual(gamepadBits(pad(0, [+b])), bits.slice().sort((a, c) => a - c), "button " + b);
-  for (const b of [9, 10, 16]) assert.deepEqual(gamepadBits(pad(0, [b])), [], "unmapped button " + b);
+  for (const b of [10, 16]) assert.deepEqual(gamepadBits(pad(0, [b])), [], "unmapped button " + b);
   // the pad mirrors the keyboard: every bit it can send is one the default bindings also send
   const kb = new Set(Object.values(BINDINGS).flat());
   for (const a of PAD_ACTIONS) for (const k of a.bits) assert.ok(kb.has(k), "bit " + k + " is keyboard-bound");
