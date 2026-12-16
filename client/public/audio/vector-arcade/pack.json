@@ -78,8 +78,8 @@
       "priority": 3,
       "synth": {
         "wave": "triangle",
-        "freq": 980,
-        "dur": 0.12
+        "freq": 240,
+        "dur": 0.16
       }
     },
     "ship.explode": {

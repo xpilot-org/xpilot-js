@@ -91,10 +91,12 @@ for (const codec of ["opus", "mp3"]) {
     check(tailSec >= 2 && tailSec <= 3 && peakDb <= -1, `${k}: tail ${f(tailSec)} s, peak ${f(peakDb)} dBFS`);
   }
   for (const order of ["server-first", "derived-first"]) {
-    const k = `spring.${codec}.${order}`, { dominantHz, pitchHz, durationSec, voices, oscillators } = m[k];
+    const k = `spring.${codec}.${order}`, { dominantHz, pitchHz, flatness, durationSec, voices, oscillators } = m[k];
     check(voices === 1 && oscillators === 0, `${k}: one decoded voice per impact`);
-    check(durationSec >= 0.08 && durationSec <= 0.15 && dominantHz >= 250 && pitchHz[0] < pitchHz[1] && pitchHz[1] < pitchHz[2],
+    check(durationSec >= 0.08 && durationSec <= 0.2 && dominantHz >= 120 && dominantHz <= 350 &&
+      pitchHz.every((hz, i) => hz >= 120 && hz <= 350 && (i === 0 || hz <= pitchHz[i - 1])),
       `${k}: ${f(durationSec * 1000)} ms, strongest bin ${f(dominantHz)} Hz, onset pitch ${pitchHz.map(f).join(" / ")} Hz`);
+    check(flatness < 0.04, `${k}: quiet pitched onset, flatness ${f(flatness)}`);
   }
 }
 for (const [cue, stats] of Object.entries(m.drumAudit)) {
@@ -106,6 +108,6 @@ for (const [cue, stats] of Object.entries(m.drumAudit)) {
 check(m.pickup.tailEnd < 0.6 && Math.abs(m.pickup.energyDb - m.pickup.aloneEnergyDb) < 1, "pickup plays only the chime (energy equals the chime alone)");
 check(m.tractor.levelDb > -45 && m.tractor.steadyStdDb < 2, "tractor: continuous loop: std " + f(m.tractor.steadyStdDb) + " dB");
 check(m.tractor.after < -50, "tractor: stops when the beam ends");
-check(spring.source === "sample" && spring.duration >= 0.08 && spring.duration <= 0.15,
+check(spring.source === "sample" && spring.duration >= 0.08 && spring.duration <= 0.2,
   `soundboard first spring click: ${spring.source}${spring.duration ? `, ${f(spring.duration * 1000)} ms` : ""}`);
 process.exit(fails ? 1 : 0);

@@ -269,14 +269,14 @@
     },
     "vector-arcade/ship.bounce.ogg": {
       "rms": -16.01,
-      "peak": -3.56,
-      "bytes": 1588,
-      "sha256": "3cb19b0ca716111b5356a1555f6745235b986f2268744d13d13bf18f03790414",
+      "peak": -3.57,
+      "bytes": 1977,
+      "sha256": "d1a98fde9cc040541e61222dbdf2417cf952375601349c0003d7231757490240",
       "mp3": {
-        "rms": -16.59,
-        "peak": -3.26,
-        "bytes": 2612,
-        "sha256": "6db3b04d2045629e8b3c3d9c963003e7750329c248a895b9969b1fe450622ded"
+        "rms": -16.45,
+        "peak": -4.64,
+        "bytes": 3188,
+        "sha256": "83c141e509e3198c05e428fb02eb4eb8e37a912f2bd6c0c3063601dc3ee7eb65"
       }
     },
     "vector-arcade/ship.explode.1.ogg": {

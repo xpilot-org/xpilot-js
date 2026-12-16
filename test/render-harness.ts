@@ -108,8 +108,9 @@ function springSpectrum(samples: Float32Array, start: number) {
     power.forEach((value, bin) => { if (value > power[peakBin]) peakBin = bin; });
     return peakBin * SR / size;
   };
-  const pitchHz = [0.002, 0.019, 0.037].map(sec => dominantHz(start + Math.round(sec * SR), 1024));
-  return { dominantHz: dominantHz(start, 8192), pitchHz, durationSec: (audibleEnd(samples, start) - start) / SR };
+  const pitchHz = [0.004, 0.028, 0.052, 0.076].map(sec => dominantHz(start + Math.round(sec * SR), 2048));
+  const { flatness } = drumProfile(samples, start);
+  return { dominantHz: dominantHz(start, 8192), pitchHz, flatness, durationSec: (audibleEnd(samples, start) - start) / SR };
 }
 
 function drumProfile(samples: Float32Array, start: number) {
