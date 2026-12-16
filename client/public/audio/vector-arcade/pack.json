@@ -128,9 +128,9 @@
       "bus": "hud",
       "gain": 0.45,
       "synth": {
-        "wave": "square",
-        "freq": 220,
-        "dur": 0.35
+        "wave": "triangle",
+        "freq": 523,
+        "dur": 0.25
       }
     },
     "hud.low_fuel": {
@@ -235,15 +235,15 @@
         "explode.small.2.ogg"
       ],
       "bus": "world",
-      "gain": 0.2057,
+      "gain": 0.32,
       "pitchJitter": 0.12,
       "gainJitter": 0.1,
       "cooldownMs": 60,
       "explosion": "small",
       "synth": {
         "wave": "triangle",
-        "freq": 840,
-        "dur": 0.055
+        "freq": 470,
+        "dur": 0.075
       }
     },
     "weapon.missile": {
@@ -283,9 +283,9 @@
       "pitchJitter": 0.05,
       "cooldownMs": 40,
       "synth": {
-        "wave": "sawtooth",
-        "freq": 930,
-        "dur": 0.08
+        "wave": "square",
+        "freq": 680,
+        "dur": 0.1
       }
     },
     "weapon.nuke": {
