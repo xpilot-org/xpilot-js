@@ -1173,6 +1173,23 @@ test("thrust onset: smooth 160 ms linear fade-in from silence, and a re-press du
   } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
 });
 
+test("thrust does not trigger explosion or whoosh cues: spark burst ignored, high-speed whoosh removed", () => {
+  const me = (o: object = {}) => ({ x: 500, y: 500, vx: 0, vy: 0, fuelSum: 100, viewW: 512, viewH: 512, ...o }) as unknown as Frame["self"];
+  const fr = (o: Partial<Frame> = {}) => ({ self: me(), ships: [{ id: 7, shield: false, eshield: false }], fastshots: [], debris: [], lasers: [],
+    missiles: [], wreckage: [], damaged: 0, thrustTime: null, ...o }) as unknown as Frame;
+  // exhaust sparks build up near us over the first frames of thrust: 0 -> 9 -> 19 -> 40 points
+  const sparks = (n: number) => fr({ debris: [{ type: 0, pts: new Uint8Array(n * 2).fill(250) }] });
+  let st = deriveCombatSignals(null, fr(), 7, createCombatSfxState(), 0).state, prev = fr();
+  for (const n of [9, 19, 40, 80]) { const r = deriveCombatSignals(prev, sparks(n), 7, st, 1000 + n); st = r.state; prev = sparks(n); assert.deepEqual(r.tokens, [], "sparks " + n); }
+  // real death still explodes
+  assert.deepEqual(deriveCombatSignals(prev, fr({ self: null }), 7, st, 2000).tokens.map(x => x.token), ["ship.explode"]);
+  // speed rising through 18 plays nothing
+  const players = new Map<number, { team: number }>();
+  let a = AUDIO_IDLE; const seen: string[] = [];
+  for (const v of [0, 5, 10, 15, 18, 22, 30]) { const o = deriveAudioSignals({ self: me({ vx: v }) as any, balls: [] }, players as any, a, 7); a = o.state; seen.push(...o.tokens); }
+  assert.deepEqual(seen, []);
+});
+
 import "./smooth";
 
 test("Renderer: Canvas2DRenderer satisfies the backend-agnostic Renderer contract", () => {
@@ -1274,7 +1291,7 @@ test("audio signals: ball/fuel/speed/lock edges fire once; legacy sound tokens",
   assert.deepEqual(run(self, [{ id: 7 }]).tokens, ["ball.team_pickup"]); assert.deepEqual(run(self, [{ id: 7 }]).tokens, []);
   assert.deepEqual(run(self, [{ id: 9 }]).tokens, ["ball.enemy_pickup"]); run(self);
   const o = run({ ...self, fuelSum: 100, vx: 15, vy: 12, lockId: 4 });
-  assert.deepEqual(o.tokens, ["hud.low_fuel", "ship.high_speed", "hud.lock"]); assert.equal(o.snapshot, "low_fuel");
+  assert.deepEqual(o.tokens, ["hud.low_fuel", "hud.lock"], "high speed no longer plays a whoosh"); assert.equal(o.snapshot, "low_fuel");
   assert.deepEqual(run({ ...self, fuelSum: 100, vx: 15, vy: 12, lockId: 4 }).tokens, []);
   assert.equal(run({ ...self, lockId: 4 }).snapshot, "combat");
   assert.equal(legacyAudioToken(1), "weapon.fire"); assert.equal(legacyAudioToken(5), "ship.explode"); assert.equal(legacyAudioToken(250), null);
@@ -1528,7 +1545,8 @@ test("audio combat SFX: every trigger, baseline/reset silence, rate limit + per-
   assert.deepEqual(toks(run(base, fr({ self: null }))), ["ship.explode"]);
   assert.deepEqual(toks(run(base, fr({ wreckage: [{ x: 510, y: 500, type: 0, size: 1, rot: 0 }] }))), ["ship.explode"]);
   const burst = fr({ debris: [{ type: 0, pts: new Uint8Array(40).fill(250) }] });
-  assert.deepEqual(toks(run(base, burst)), ["ship.explode"]); assert.deepEqual(toks(run(burst, burst)), [], "persisting debris");
+  assert.deepEqual(toks(run(base, burst)), [], "a spark burst alone is not an explosion (thrust exhaust sparks)"); assert.deepEqual(toks(run(burst, burst)), [], "persisting debris");
+  assert.deepEqual(toks(run(base, fr({ debris: burst.debris, wreckage: [{ x: 510, y: 500, type: 0, size: 1, rot: 0 }] }))), ["ship.explode"], "sparks + a new wreck still explode");
   assert.deepEqual(toks(run(base, fr({ ships: [{ id: 7, eshield: true }] as Frame["ships"] }))), ["ship.shield"]);
   assert.deepEqual(toks(run(base, fr({ ships: [{ id: 3, shield: true }] as Frame["ships"] }))), [], "someone else's shield");
   assert.deepEqual(toks(run(base, fr({ damaged: 2 }))), ["ship.wall_hit"]);

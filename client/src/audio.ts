@@ -83,7 +83,8 @@ export function deriveAudioSignals(frame: Pick<Frame, "self" | "balls">, players
   const tokens: string[] = [];
   if (ballState !== prev.ballState && ballState !== "none") tokens.push(ballState === "team" ? "ball.team_pickup" : "ball.enemy_pickup");
   if (state.lowFuel && !prev.lowFuel) tokens.push("hud.low_fuel");
-  if (state.highSpeed && !prev.highSpeed) tokens.push("ship.high_speed");
+  // ship.high_speed is deliberately not played: accelerating on thrust crosses the speed threshold ~0.75 s after every press, and its whoosh
+  // was heard as an "explosion" after thrust. The state flag is still tracked.
   if (state.locked && !prev.locked) tokens.push("hud.lock");
   return { state, tokens, snapshot: state.lowFuel ? "low_fuel" : state.locked || ballState !== "none" ? "combat" : "normal" };
 }
@@ -99,7 +100,7 @@ export const PKT_AUDIO_DEDUP_MS = 200;   // a server and a derived play of one t
 /** Minimum gap between derived plays per token (on top of the pack's cooldownMs). Thrust is a continuous voice, not a token. */
 export const COMBAT_MIN_INTERVAL_MS: Record<string, number> = { "ship.explode": 500, "ship.wall_hit": 150, "ship.shield": 250, "weapon.fire": 60, "item.pickup": 80 };
 // px radius counting as "near self"; |dv| px/frame that only a bounce causes; position jump = respawn/warp; sparks in a burst
-const NEAR = 160, WALL_DV = 6, TELEPORT = 100, DEBRIS_BURST = 12;
+const NEAR = 160, WALL_DV = 6, TELEPORT = 100;
 // pickup: an item.pickup queued by onPickup, consumed (capped + gated with the rest) by the next deriveCombatSignals
 export type CombatSfxState = { seeded: boolean; derived: Record<string, number>; server: Record<string, number>; pickup?: boolean };
 export const createCombatSfxState = (): CombatSfxState => ({ seeded: false, derived: {}, server: {} });
@@ -132,8 +133,8 @@ export function deriveCombatSignals(prev: Frame | null, curr: Frame, selfId: num
   if (!prev || !state.seeded) return { state: st, tokens };
   const p = prev.self, s = curr.self, a = combatCounts(prev, selfId), b = combatCounts(curr, selfId), both = !!p && !!s;
   const want: Record<string, boolean> = {
-    // death edge, or a new wreck / spark burst crossing DEBRIS_BURST near us (edge: a persisting cloud never re-fires)
-    "ship.explode": (!!p && !s) || (!!a && !!b && (b.wreck > a.wreck || (b.debris >= DEBRIS_BURST && a.debris < DEBRIS_BURST))),
+    // death edge, or a new wreck near us
+    "ship.explode": (!!p && !s) || (!!a && !!b && b.wreck > a.wreck),   // death or a new wreck near us. NOT a spark-count burst: our own thrust exhaust is sparks, and it crossed the threshold ~0.1 s after every thrust press
     // damage counter rose, or a velocity snap without a position jump (respawn / wormhole jumps excluded)
     "ship.wall_hit": curr.damaged > prev.damaged || (both && Math.hypot(s!.x - p!.x, s!.y - p!.y) <= TELEPORT && Math.hypot(s!.vx - p!.vx, s!.vy - p!.vy) > WALL_DV),
     "ship.shield": !!a && !!b && b.shield && !a.shield,
