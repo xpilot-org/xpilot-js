@@ -208,9 +208,9 @@
       "cooldownMs": 80,
       "explosion": "cannon",
       "synth": {
-        "wave": "square",
-        "freq": 140,
-        "dur": 0.35
+        "wave": "triangle",
+        "freq": 1150,
+        "dur": 0.09
       }
     },
     "explode.small": {

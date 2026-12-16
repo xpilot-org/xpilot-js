@@ -869,11 +869,11 @@
   },
   "explode.cannon.1.ogg": {
     "generated": true,
-    "title": "Cannon explosion 1: metallic crack and clank with debris (generated)",
+    "title": "Cannon explosion 1: broadband crack with inharmonic metallic hits (generated)",
     "license": "GPL-2.0-only (generated; not a Soundza asset)",
-    "note": "0.5.24: tools/gen-explosion-kinds.py; the engine adds a 2-3 s rumble tail.",
-    "duration_s": 0.9,
-    "bytes": 12159
+    "note": "0.5.27: tools/gen-cannon-explosion.ts; the engine adds 2-3 s of sparse, band-passed debris.",
+    "duration_s": 0.38,
+    "bytes": 4929
   },
   "explode.small.1.ogg": {
     "generated": true,
@@ -885,11 +885,11 @@
   },
   "explode.cannon.2.ogg": {
     "generated": true,
-    "title": "Cannon explosion 2: metallic crack and clank with debris (generated)",
+    "title": "Cannon explosion 2: broadband crack with inharmonic metallic hits (generated)",
     "license": "GPL-2.0-only (generated; not a Soundza asset)",
-    "note": "0.5.24: tools/gen-explosion-kinds.py; the engine adds a 2-3 s rumble tail.",
-    "duration_s": 0.9,
-    "bytes": 12104
+    "note": "0.5.27: tools/gen-cannon-explosion.ts; the engine adds 2-3 s of sparse, band-passed debris.",
+    "duration_s": 0.38,
+    "bytes": 4703
   },
   "explode.small.2.ogg": {
     "generated": true,

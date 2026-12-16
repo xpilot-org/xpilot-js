@@ -57,3 +57,7 @@ Every sound went through Soundza's effects chain (`POST https://api.soundza.com/
 0.5.24 generated cues (GPL-2.0-only): `item.bounce` replaced by a quick springy bounce (0.11 s rubbery thump with a fast 150 to 470 Hz upward pitch blip, tools/gen-small-sfx.py); `explode.cannon.1/2` (0.9 s metallic crack and clank with debris ticks) and `explode.small.1/2` (0.32 s light pop) for cannon, mine, object and asteroid explosions (tools/gen-explosion-kinds.py). Explosion rumble tails are synthesized at play time, with a length set by explosion size.
 
 0.5.26 palette (GPL-2.0-only, tools/gen-palette.py): `weapon.missile`, `weapon.laser`, `weapon.cannon`, `weapon.nuke`, `ship.hit`, `mine.drop`, `ball.connect`, `ball.drop`, `ball.lost`, `device.on`, `device.off`, `device.ecm`, `device.warp`, `device.fail`, `round.win`, `round.draw`, `hud.alert`, `ship.respawn`. Synthesized tones, sweeps and filtered noise; they cover the rest of the classic server sound set and the client game-state cues.
+
+0.5.27 cannon explosion (GPL-2.0-only, `tools/gen-cannon-explosion.ts`)
+adds two generated broadband cracks with inharmonic metallic strikes.
+The engine adds sparse, band-passed debris over the size-scaled tail.
