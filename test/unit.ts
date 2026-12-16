@@ -27,7 +27,7 @@ import {
   pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
-import { audioControls, roarNoise, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, serverSoundToken, SERVER_SOUND_NAMES, DEFAULT_SERVER_MAP, SERVER_COVERED_TOKENS, DEDUP_KEY, explosionSize, chooseVoice, tokenPriority, sparkWallHits, crackleLevel, crackleGrains, clampMix, DUCK_LEVEL, CRACKLE_FULL, serverEventPan, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
+import { audioControls, roarNoise, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, serverShipContact, legacyAudioToken, serverSoundToken, SERVER_SOUND_NAMES, DEFAULT_SERVER_MAP, SERVER_COVERED_TOKENS, DEDUP_KEY, explosionSize, chooseVoice, tokenPriority, sparkWallHits, crackleLevel, crackleGrains, clampMix, DUCK_LEVEL, CRACKLE_FULL, serverEventPan, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
   COMBAT_TOKENS, MAX_COMBAT_TOKENS_PER_FRAME, PKT_AUDIO_DEDUP_MS, combatGate, createCombatSfxState, deriveCombatSignals, beamLevel, BounceTracker, AUDIO_ASSET_VERSION } from "../client/src/audio";
 import "./infinity";
 
@@ -1659,6 +1659,50 @@ test("ship bounce plays one spring cue when server and client detect the same im
   const serverFirst = seed();
   assert.equal(combatGate(serverFirst, bounce, 1000, "server"), true);
   assert.deepEqual(deriveCombatSignals(before, after, 7, serverFirst, 1050).tokens, []);
+});
+
+test("resting ship contact stays silent for ten seconds of full-volume bounce packets", () => {
+  const ship = (vx: number) => ({ x: 500, y: 500, vx, vy: 0, viewW: 512, viewH: 512 });
+  const frame = (vx: number) => ({ self: ship(vx), ships: [], fastshots: [], missiles: [], debris: [], lasers: [], wreckage: [], damaged: 0 }) as Frame;
+  let previous = frame(0);
+  let state = deriveCombatSignals(null, previous, 7, createCombatSfxState(), 0).state;
+  const sounds: string[] = [];
+  for (let index = 1; index <= 100; index++) {
+    const now = index * 100;
+    const current = frame(index % 2 ? 0.15 : -0.15);
+    const contact = serverShipContact(state, "player_bounced", 100, "ship.bounce", previous, previous, now);
+    if (contact) sounds.push(contact.token);
+    const derived = deriveCombatSignals(previous, current, 7, state, now + 10);
+    sounds.push(...derived.tokens.map(({ token }) => token));
+    previous = current;
+    state = derived.state;
+  }
+  assert.deepEqual(sounds, []);
+});
+
+test("ship contact uses the next frame, scales real impacts, and consumes repeats for 400 ms", () => {
+  const frame = (vx: number) => ({
+    self: { x: 500, y: 500, vx, vy: 0, viewW: 512, viewH: 512 },
+    ships: [], fastshots: [], missiles: [], debris: [], lasers: [], wreckage: [], damaged: 0, recvAt: 1040,
+  }) as Frame;
+  const impulse = (vx: number) => {
+    const before = frame(vx), after = frame(-vx);
+    const initial = deriveCombatSignals(null, before, 7, createCombatSfxState(), 0).state;
+    assert.equal(serverShipContact(initial, "player_bounced", 60, "ship.bounce", before, after, 990), undefined, "remote contact keeps server scaling");
+    assert.equal(serverShipContact(initial, "player_bounced", 100, "ship.bounce", before, before, 1000), null, "packet arrives before the frame");
+    const impact = deriveCombatSignals(before, after, 7, initial, 1040);
+    assert.equal(impact.tokens.length, 1);
+    assert.equal(impact.tokens[0]?.token, "ship.bounce");
+    const nextContactFrame = { ...after, recvAt: 1250 };
+    assert.equal(serverShipContact(impact.state, "player_hit_wall", 100, "ship.wall_hit", before, nextContactFrame, 1250), null, "the contact cooldown covers a repeat after the dedup window");
+    assert.equal(serverShipContact(impact.state, "player_bounced", 100, "ship.bounce", before, after, 1500), null, "a stale frame cannot authorize another voice");
+    const fresh = seedForContact(before);
+    assert.deepEqual(serverShipContact(fresh, "player_bounced", 100, "ship.bounce", before, after, 1060), impact.tokens[0], "a packet after a fresh impact uses the same gain");
+    return impact.tokens[0]!.scale!;
+  };
+  const seedForContact = (before: Frame) => deriveCombatSignals(null, before, 7, createCombatSfxState(), 0).state;
+  const slow = impulse(5), fast = impulse(10);
+  assert.ok(slow > 0 && slow < fast && fast <= 1);
 });
 
 test("0.5.23 item pickup: plays only the pickup cue, and nothing else for 250 ms after", () => {
