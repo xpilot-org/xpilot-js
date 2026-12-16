@@ -318,7 +318,7 @@ async function join() {
   c.rebind = () => t.rebind();
   c.setTuning(bankOf(tuning)); quietTune(1800);
   c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); tuneVis.poke(); canvas.focus({ preventScroll: true }); } };
-  c.onMap = m => { audioMap = m instanceof GameMap ? m : null; R.setMap(m); dbg.map = m.setup.name; audioCtl.setup = m.setup; audio.setPack(resolveAudioPack(selectAudioPack(m.setup, audioPacks, audio.prefs.pack), audioPacks)); combatSfx = createCombatSfxState(); bounceTracker.reset(); audio.setBeam({ active: false, own: false, level: 0 }); };
+  c.onMap = m => { audioMap = m instanceof GameMap ? m : null; R.setMap(m); dbg.map = m.setup.name; audioCtl.setup = m.setup; audio.setPack(resolveAudioPack(selectAudioPack(m.setup, audioPacks, audio.prefs.pack), audioPacks)); combatSfx = createCombatSfxState(); bounceTracker.reset(); audio.setBeam({ active: false, own: false, level: 0 }); audio.resetCrackle(); };
   c.onFrame = f => {
     prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f);
     const sig = deriveAudioSignals(f, c.players, audioState, c.selfId); audioState = sig.state; sig.tokens.forEach(t => audio.play(t));
@@ -395,7 +395,7 @@ function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
-  R.reset(); audio.stopStems(); audio.setThrust(false); audioState = AUDIO_IDLE; combatSfx = createCombatSfxState(); bounceTracker.reset(); audio.setBeam({ active: false, own: false, level: 0 }); audioCtl.setup = null; held.clear(); heldBits.clear(); resetPad(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
+  R.reset(); audio.stopStems(); audio.setThrust(false); audioState = AUDIO_IDLE; combatSfx = createCombatSfxState(); bounceTracker.reset(); audio.setBeam({ active: false, own: false, level: 0 }); audio.resetCrackle(); audioCtl.setup = null; held.clear(); heldBits.clear(); resetPad(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message + Cancel; "error" = message + Retry + Back to servers. */
 function overlay(mode: JoinMode, msg = "") {

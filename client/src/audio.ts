@@ -399,7 +399,7 @@ export class AudioEngine {
     for (const v of [...this.voices]) { try { v.stop(); } catch {} try { v.disconnect(); } catch {} }
     this.voices.clear();
     const c = this.ctx; this.ctx = null; this.master = undefined; this.buses = {}; this.stemBus = undefined; this.rumbles = []; this.explosions = []; this.rumbleBuf = null;
-    this.cats = {}; this.duckFx = undefined; this.duckEng = undefined; this.live = []; this.crackleBuf = null;
+    this.cats = {}; this.duckFx = undefined; this.duckEng = undefined; this.live = []; this.crackleBuf = null; this.crackleLvl = 0; this.duckUntil = 0; this.duckDepth = 1;
     if (c && c.state !== "closed") { try { void c.close(); } catch {} }
   }
   /** Explosions: at most MAX_EXPLOSION_VOICES overlap; each new one ducks the older ones so a pile-up does not mask everything. */
@@ -431,7 +431,8 @@ export class AudioEngine {
   /** Dip the other effects and the engine bus under a big explosion, then recover; a shallower duck never cuts a deeper one short. */
   private duckFor(kind: ExplosionKind) {
     const c = this.ctx, lvl = DUCK_LEVEL[kind]; if (!c || lvl == null) return;
-    const t = c.currentTime; if (t < this.duckUntil && lvl > this.duckDepth) return;
+    const t = c.currentTime, now = t < this.duckUntil ? this.duckDepth : 1 - (1 - this.duckDepth) * Math.exp(-(t - this.duckUntil) / 0.5);
+    if (lvl >= now) return;   // already at or below this level (holding, or still recovering from a deeper duck)
     this.duckDepth = lvl; this.duckUntil = t + 0.4;
     for (const d of [this.duckFx, this.duckEng]) { if (!d) continue; try { d.gain.cancelScheduledValues(t); d.gain.setTargetAtTime(lvl, t, 0.02); d.gain.setTargetAtTime(1, t + 0.4, 0.5); } catch {} d.gain.value = lvl; }
   }
@@ -454,6 +455,8 @@ export class AudioEngine {
     v.g.gain.value = l * AudioEngine.CRACKLE_GAIN;
     if (l > 0) this.crackleIdleAt = 0; else if (!this.crackleIdleAt) this.crackleIdleAt = performance.now(); else if (performance.now() - this.crackleIdleAt > 1500) this.stopCrackle();
   }
+  /** Leave / map change: silence the crackle and forget its level. */
+  resetCrackle() { this.crackleLvl = 0; this.stopCrackle(); }
   private stopCrackle() { const v = this.crackle; this.crackle = null; this.crackleIdleAt = 0; if (!v) return; try { v.src.stop(); } catch {} try { v.src.disconnect(); v.g.disconnect(); } catch {} }
   rumbleCount() { return this.rumbles.length; }
   private rumble(sz: { tailSec: number; lowHz: number; gain: number }) {

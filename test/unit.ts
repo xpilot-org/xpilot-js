@@ -1881,3 +1881,16 @@ test("0.5.25 Audio pane: one Volume slider with a channel picker (Volume / Effec
   assert.equal((html.match(/type="range"/g) || []).length, 1, "still one slider: pane size unchanged");
   assert.match(fs.readFileSync("client/src/main.ts", "utf8"), /mix: \{ \.\.\.clampMix\(audio\.prefs\.mix\), \[volCat\]: v \}/);
 });
+
+test("0.5.25 review fixes: crackle stops on leave; a shallower duck never cuts a deeper one's recovery; duck state resets with the context", () => {
+  assert.equal((fs.readFileSync("client/src/main.ts", "utf8").match(/audio\.resetCrackle\(\)/g) || []).length, 2, "leave + map change");
+  const g = globalThis as any, saved = g.AudioContext; g.AudioContext = fakeAC();
+  try {
+    const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); e.unlock();
+    for (let i = 0; i < 5; i++) e.setCrackle(80); assert.equal(e.crackleActive(), true); e.resetCrackle(); assert.equal(e.crackleActive(), false); assert.equal((e as any).crackleLvl, 0);
+    const c = e.ctx as any; (e as any).duckFor("ship"); const dfx = (e as any).duckFx;
+    c.currentTime = 0.6; dfx.gain.value = 0.5; (e as any).duckFor("cannon"); assert.equal(dfx.gain.value, 0.5, "0.2 s into recovery the bus is still below 0.72: cannon skipped");
+    c.currentTime = 5; (e as any).duckFor("cannon"); assert.equal(dfx.gain.value, 0.72, "recovered: cannon ducks");
+    e.setPrefs({ ...e.prefs, enabled: false }); assert.equal((e as any).duckUntil, 0); assert.equal((e as any).duckDepth, 1);
+  } finally { g.AudioContext = saved; }
+});
