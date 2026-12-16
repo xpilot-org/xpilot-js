@@ -432,7 +432,7 @@ export class AudioEngine {
   private duckFor(kind: ExplosionKind) {
     const c = this.ctx, lvl = DUCK_LEVEL[kind]; if (!c || lvl == null) return;
     const t = c.currentTime, now = t < this.duckUntil ? this.duckDepth : 1 - (1 - this.duckDepth) * Math.exp(-(t - this.duckUntil) / 0.5);
-    if (lvl >= now) return;   // already at or below this level (holding, or still recovering from a deeper duck)
+    if (lvl > now) return;   // shallower than where the bus is now (holding, or still recovering from a deeper duck); an equal one extends the hold
     this.duckDepth = lvl; this.duckUntil = t + 0.4;
     for (const d of [this.duckFx, this.duckEng]) { if (!d) continue; try { d.gain.cancelScheduledValues(t); d.gain.setTargetAtTime(lvl, t, 0.02); d.gain.setTargetAtTime(1, t + 0.4, 0.5); } catch {} d.gain.value = lvl; }
   }

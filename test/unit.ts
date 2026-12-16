@@ -1890,6 +1890,7 @@ test("0.5.25 review fixes: crackle stops on leave; a shallower duck never cuts a
     for (let i = 0; i < 5; i++) e.setCrackle(80); assert.equal(e.crackleActive(), true); e.resetCrackle(); assert.equal(e.crackleActive(), false); assert.equal((e as any).crackleLvl, 0);
     const c = e.ctx as any; (e as any).duckFor("ship"); const dfx = (e as any).duckFx;
     c.currentTime = 0.6; dfx.gain.value = 0.5; (e as any).duckFor("cannon"); assert.equal(dfx.gain.value, 0.5, "0.2 s into recovery the bus is still below 0.72: cannon skipped");
+    c.currentTime = 0.3; (e as any).duckFor("ship"); assert.ok(Math.abs((e as any).duckUntil - 0.7) < 1e-9, "an equal explosion during the hold extends it");
     c.currentTime = 5; (e as any).duckFor("cannon"); assert.equal(dfx.gain.value, 0.72, "recovered: cannon ducks");
     e.setPrefs({ ...e.prefs, enabled: false }); assert.equal((e as any).duckUntil, 0); assert.equal((e as any).duckDepth, 1);
   } finally { g.AudioContext = saved; }
