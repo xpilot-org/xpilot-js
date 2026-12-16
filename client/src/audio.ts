@@ -225,9 +225,9 @@ export class AudioEngine {
     lp.type = "lowpass"; lp.frequency.value = 600; lp.Q.value = 0.5; lp.connect(hp);
     const buf = c.createBuffer(1, Math.floor(c.sampleRate * 3), c.sampleRate); roarNoise(buf.getChannelData(0), c.sampleRate);
     noise.buffer = buf; noise.loop = true; noise.connect(lp);
-    const lfo = c.createOscillator(), depth = c.createGain(); lfo.type = "sine"; lfo.frequency.value = 0.37; depth.gain.value = 180; lfo.connect(depth); depth.connect(lp.frequency);
-    this.thrustVoice = { gain, nodes: [noise, lfo, depth, lp, hp], target: 0.55 };
-    for (const n of [noise, lfo] as AudioScheduledSourceNode[]) { try { n.start(t); } catch {} }
+    // steady cutoff: the old 0.37 Hz cutoff sweep made the fallback roar swell like waves
+    this.thrustVoice = { gain, nodes: [noise, lp, hp], target: 0.55 };
+    try { noise.start(t); } catch {}
   }
   private static endVoice(v: { nodes: AudioNode[] }) { for (const n of v.nodes) { try { (n as AudioScheduledSourceNode).stop?.(); } catch {} try { n.disconnect(); } catch {} } }
   private endTail() { const t = this.thrustTail; if (!t) return; clearTimeout(t.timer); this.thrustTail = null; AudioEngine.endVoice(t.voice); }
@@ -251,6 +251,20 @@ export class AudioEngine {
     const c = this.ctx; this.ctx = null; this.master = undefined; this.buses = {}; this.stemBus = undefined;
     if (c && c.state !== "closed") { try { void c.close(); } catch {} }
   }
+  /** Explosions: at most MAX_EXPLOSION_VOICES overlap; each new one ducks the older ones so a pile-up does not mask everything. */
+  private explosions: { src: AudioScheduledSourceNode; duck: GainNode }[] = [];
+  private static readonly MAX_EXPLOSION_VOICES = 3;
+  private limitExplosions(src: AudioScheduledSourceNode, duck: GainNode) {
+    const c = this.ctx; if (!c) return;
+    const live = this.explosions;
+    while (live.length >= AudioEngine.MAX_EXPLOSION_VOICES) { const old = live.shift()!; try { old.duck.gain.cancelScheduledValues(c.currentTime); old.duck.gain.setTargetAtTime(0, c.currentTime, 0.03); old.src.stop(c.currentTime + 0.15); } catch {} }
+    live.forEach((v, i) => {   // older voices step down: newest overlap -> 0.7x, the one before -> 0.5x (a separate duck gain, so a voice's own decay envelope is untouched)
+      const f = live.length - i === 1 ? 0.7 : 0.5;
+      try { v.duck.gain.setTargetAtTime(f, c.currentTime, 0.04); } catch {}
+    });
+    const me = { src, duck }; live.push(me);
+    src.addEventListener?.("ended", () => { const k = live.indexOf(me); if (k >= 0) live.splice(k, 1); });
+  }
   private track(v: AudioScheduledSourceNode) {
     this.voices.add(v); v.onended = () => { this.voices.delete(v); try { v.disconnect(); } catch {} };
   }
@@ -265,12 +279,13 @@ export class AudioEngine {
     if (name === "ship.thrust" && tok.srcs.length) return;   // the sample is a long engine loop: only setThrust() drives it, never a one-shot
     const now = performance.now(); if (now - (this.last.get(name) ?? -1e9) < (tok.cooldownMs ?? 0)) return; this.last.set(name, now);
     const i = this.rr.get(name) ?? 0; this.rr.set(name, i + 1);
-    const g = c.createGain(); g.gain.value = scale * (tok.gain ?? 1) * (1 + (Math.random() * 2 - 1) * (tok.gainJitter ?? 0)); g.connect(this.buses[tok.bus]);
+    const g = c.createGain(); g.gain.value = scale * (tok.gain ?? 1) * (1 + (Math.random() * 2 - 1) * (tok.gainJitter ?? 0));
+    if (name === "ship.explode") { const duck = c.createGain(); duck.gain.value = 1; g.connect(duck); duck.connect(this.buses[tok.bus]); (g as GainNode & { duck?: GainNode }).duck = duck; } else g.connect(this.buses[tok.bus]);
     const rate = 1 + (Math.random() * 2 - 1) * (tok.pitchJitter ?? 0), buf = tok.srcs.length ? this.buffers.get(this.resolveAssetUrl(tok.srcs[i % tok.srcs.length])) : null;
-    if (buf) { const s = c.createBufferSource(); s.buffer = buf; s.playbackRate.value = rate; s.connect(g); this.track(s); s.start(); return; }
+    if (buf) { const s = c.createBufferSource(); s.buffer = buf; s.playbackRate.value = rate; s.connect(g); this.track(s); if (name === "ship.explode") this.limitExplosions(s, (g as GainNode & { duck?: GainNode }).duck ?? g); s.start(); return; }
     if (!tok.synth) return;   // procedural fallback until (or unless) the files load
     const o = c.createOscillator(), t = c.currentTime, d = tok.synth.dur; o.type = tok.synth.wave; o.frequency.value = tok.synth.freq * rate;
-    g.gain.setValueAtTime(g.gain.value, t); g.gain.exponentialRampToValueAtTime(1e-4, t + d); o.connect(g); this.track(o); o.start(t); o.stop(t + d);
+    g.gain.setValueAtTime(g.gain.value, t); g.gain.exponentialRampToValueAtTime(1e-4, t + d); o.connect(g); this.track(o); if (name === "ship.explode") this.limitExplosions(o, (g as GainNode & { duck?: GainNode }).duck ?? g); o.start(t); o.stop(t + d);
   }
   private load() {
     const c = this.ctx, p = this.pack, gen = this.stemGen; if (!c || !p || !this.prefs.enabled) return;
