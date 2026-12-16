@@ -1734,3 +1734,22 @@ test("0.5.23 assets: tractor loop, bounce tink, new pickup chime and big explosi
   const e = new AudioEngine({ enabled: false, muted: false, volume: 1 }, "https://x.org/join/audio/");
   assert.match(e.resolveAssetUrl("ship.explode.1.ogg", { id: "vector-arcade" } as any), /ship\.explode\.1\.ogg\?v=0\.5\.23$/);
 });
+
+test("0.5.23 review fixes: bounce on-screen test is relative to our ship (world coords); fast bounces still match; pickup pending quiets server cues; quieted cues are remembered", () => {
+  const self = { x: 3000, y: 2400, viewW: 512, viewH: 512 } as unknown as Frame["self"];
+  const F = (items: { x: number; y: number; type: number }[]) => ({ items, mines: [], balls: [], self });
+  const bt = new BounceTracker(); let n = 0;
+  [2300, 2306, 2312, 2306].forEach((y, i) => { n += bt.update(F([{ x: 3010, y, type: 3 }]), 1000 + i * 70).length; });
+  assert.equal(n, 1, "visible bounce far from the map origin still tinkles");
+  const bt2 = new BounceTracker(); let m = 0;
+  [100, 106, 112, 106].forEach((y, i) => { m += bt2.update(F([{ x: 3000, y, type: 3 }]), 1000 + i * 70).length; });
+  assert.equal(m, 0, "an object near the map origin but off screen stays silent");
+  const bf = new BounceTracker(); let k = 0;
+  [2900, 2930, 2960, 2930, 2900].forEach((x, i) => { k += bf.update(F([{ x, y: 2400, type: 3 }]), 1000 + i * 70).length; });
+  assert.equal(k, 1, "fast object (30 px/frame): reversal still matched");
+  const pend: CombatSfxState = { ...createCombatSfxState(), seeded: true, pickupPending: true };
+  assert.equal(combatGate(pend, "weapon.fire", 1000, "server"), false, "server cue between the pickup packet and the frame is quiet");
+  const q: CombatSfxState = { ...createCombatSfxState(), seeded: true, pickupAt: 1000 };
+  assert.equal(combatGate(q, "ship.wall_hit", 1200, "server"), false);
+  assert.equal(combatGate(q, "ship.wall_hit", 1300, "derived"), false, "derived partner of a quieted server cue stays deduped after the window");
+});

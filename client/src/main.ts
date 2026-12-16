@@ -332,7 +332,7 @@ async function join() {
   c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
   (window as any).__xpC = c;   // e2e
   c.onPlayers = () => { dbg.players = c.players.size; dbg.selfId = c.selfId; dbg.selfName = c.players.get(c.selfId)?.name || ""; dbg.nick = c.nick; dbg.selfFlagged = c.selfFlagged; };
-  c.onPickup = (item, n) => { if (performance.now() - joinedAt > 1500) R.pickup(item, n); combatSfx.pickup = true; };   // played by the next onFrame, capped + priority-ordered
+  c.onPickup = (item, n) => { if (performance.now() - joinedAt > 1500) R.pickup(item, n); combatSfx.pickup = true; combatSfx.pickupPending = true; };   // pending: server cues arriving before the next frame are quieted too   // played by the next onFrame, capped + priority-ordered
   c.onClose = r => { if (client === c) { hud.messages.push({ text: `*** ${sentence(r, true)}`, t: performance.now() }); ended(r); } };
   if (iws?.admitted) {   // XPilot Infinity: admitted by the transport already; no contact/verify, and the session can resume
     c.onSessionToken = tok => iws.setResumeToken(tok);

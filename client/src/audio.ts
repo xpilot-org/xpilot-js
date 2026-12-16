@@ -104,7 +104,7 @@ export const COMBAT_MIN_INTERVAL_MS: Record<string, number> = { "ship.explode": 
 // px radius counting as "near self"; |dv| px/frame that only a bounce causes; position jump = respawn/warp; sparks in a burst
 const NEAR = 160, WALL_DV = 6, TELEPORT = 100;
 // pickup: an item.pickup queued by onPickup, consumed (capped + gated with the rest) by the next deriveCombatSignals
-export type CombatSfxState = { seeded: boolean; derived: Record<string, number>; server: Record<string, number>; pickup?: boolean; pickupAt?: number };
+export type CombatSfxState = { seeded: boolean; derived: Record<string, number>; server: Record<string, number>; pickup?: boolean; pickupAt?: number; pickupPending?: boolean };
 /** After an item pickup only the pickup cue plays for this long: the pickup frame (and the next few) can also trip the
  *  shot / wall-hit / explosion detectors, which was heard as a "shot/thump" on top of the blip. */
 export const PICKUP_QUIET_MS = 250;
@@ -113,7 +113,9 @@ export const createCombatSfxState = (): CombatSfxState => ({ seeded: false, deri
  *  Derived T: dropped before the first post-reset frame, inside its min interval, or if the server played T within the window. */
 export function combatGate(st: CombatSfxState, token: string | null, nowMs: number, from: "server" | "derived"): token is string {
   if (!token) return false;   // unmapped PKT_AUDIO: ignored, dedup state untouched
-  if (token !== "item.pickup" && st.pickupAt !== undefined && nowMs - st.pickupAt < PICKUP_QUIET_MS) return false;   // pickup: only the blip
+  if (token !== "item.pickup" && (st.pickupPending || (st.pickupAt !== undefined && nowMs - st.pickupAt < PICKUP_QUIET_MS))) {   // pickup: only the blip
+    (from === "server" ? st.server : st.derived)[token] = nowMs; return false;   // remembered, so its dedup partner cannot play right after the window
+  }
   const since = (m: Record<string, number>) => nowMs - (m[token] ?? -1e9);
   if (from === "server") { st.server[token] = nowMs; return since(st.derived) >= PKT_AUDIO_DEDUP_MS; }
   if (!st.seeded || since(st.derived) < (COMBAT_MIN_INTERVAL_MS[token] ?? 0) || since(st.server) < PKT_AUDIO_DEDUP_MS) return false;
@@ -137,8 +139,9 @@ function combatCounts(f: Frame, selfId: number) {
 export function deriveCombatSignals(prev: Frame | null, curr: Frame, selfId: number, state: CombatSfxState, nowMs: number) {
   const st: CombatSfxState = { seeded: true, derived: { ...state.derived }, server: { ...state.server } }, tokens: { token: string; scale?: number }[] = [];
   if (state.pickupAt !== undefined) st.pickupAt = state.pickupAt;
+  if (state.pickupPending) st.pickupPending = true;
   if (!prev || !state.seeded) return { state: st, tokens };
-  if (state.pickup) st.pickupAt = nowMs;
+  if (state.pickup || state.pickupPending) { st.pickupAt = nowMs; delete st.pickupPending; }
   const p = prev.self, s = curr.self, a = combatCounts(prev, selfId), b = combatCounts(curr, selfId), both = !!p && !!s;
   const exploded = (!!p && !s) || (!!a && !!b && b.wreck > a.wreck);
   const want: Record<string, boolean> = {
@@ -422,7 +425,9 @@ export class BounceTracker {
     const s = f.self;
     for (const o of objs) {
       let bi = -1, bd = 45;   // max px an object can move between frames and still be the same object
-      prev.forEach((p, i) => { if (used.has(i) || p.k !== o.k) return; const d = Math.hypot(p.x + p.vx - o.x, p.y + p.vy - o.y); if (d < bd) { bd = d; bi = i; } });
+      // predicted position, or the previous position itself: after a bounce the velocity reverses, so the object is near
+      // where it was, not where the old velocity predicted (fast objects would otherwise start a new track and lose the tink)
+      prev.forEach((p, i) => { if (used.has(i) || p.k !== o.k) return; const d = Math.min(Math.hypot(p.x + p.vx - o.x, p.y + p.vy - o.y), Math.hypot(p.x - o.x, p.y - o.y) + 4); if (d < bd) { bd = d; bi = i; } });
       if (bi < 0) { next.push({ x: o.x, y: o.y, vx: 0, vy: 0, k: o.k, id: this.nextId++, seen: this.t }); continue; }
       used.add(bi); const p = prev[bi], vx = o.x - p.x, vy = o.y - p.y;
       const M = BounceTracker.MIN_SPEED;
@@ -435,7 +440,8 @@ export class BounceTracker {
       next.push(tr);
       if (!(revX || revY || turn) || jumped || !s) continue;
       const vw = s.viewW || 1024, vh = s.viewH || 768;
-      if (o.x < 0 || o.y < 0 || o.x > vw || o.y > vh) continue;   // on screen only
+      // on screen only: item/mine/ball and self positions are world coordinates, and the view is centred on our ship
+      if (Math.abs(o.x - s.x) > vw / 2 || Math.abs(o.y - s.y) > vh / 2) continue;
       if (nowMs - (this.lastObj.get(p.id) ?? -1e9) < BounceTracker.PER_OBJECT_MS || nowMs - this.lastAny < BounceTracker.GLOBAL_MS) continue;
       this.lastObj.set(p.id, nowMs); this.lastAny = nowMs;
       const d = Math.hypot(o.x - s.x, o.y - s.y), half = Math.hypot(vw, vh) / 2;
