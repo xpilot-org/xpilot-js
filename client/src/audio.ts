@@ -20,7 +20,7 @@ export type AudioPackManifest = { id: string; name: string; extends?: string;
   server?: Record<string, string | null> };
 export const DEFAULT_PACK = "vector-arcade";
 /** Release tag appended to audio asset URLs (?v=) so a new release never plays a cached older sample. Keep equal to package.json. */
-export const AUDIO_ASSET_VERSION = "0.5.26";
+export const AUDIO_ASSET_VERSION = "0.5.27";
 
 /** Flatten the `extends` chain (cycle-safe); a child's entries override its bases'. Unknown id → the default pack. */
 export function resolveAudioPack(id: string, packs: Record<string, AudioPackManifest>): AudioPackManifest | null {
@@ -175,9 +175,8 @@ export function serverEventPan(name: string, vol: number, f: Pick<Frame, "self" 
 }
 /** Frame-diff tokens a server that sends PKT_AUDIO already covers: once it has, these heuristics are retired for the connection. */
 export const SERVER_COVERED_TOKENS = ["weapon.fire", "ship.explode", "ship.wall_hit"];
-/** Tokens that are one event for the server/derived dedup gate: the frame-diff guess only knows "an explosion", while the server
- *  names the object (ship / cannon / small), so all explosion tokens share one dedup key. */
-export const DEDUP_KEY: Record<string, string> = { "explode.cannon": "ship.explode", "explode.small": "ship.explode" };
+/** Alternate server and client cues for the same physical event share a dedup key. */
+export const DEDUP_KEY: Record<string, string> = { "explode.cannon": "ship.explode", "explode.small": "ship.explode", "ship.bounce": "ship.wall_hit" };
 /** PKT_AUDIO volume (0–100) → a [0, 1] per-play gain scale. */
 export const legacyAudioScale = (vol: number) => Math.min(1, Math.max(0, vol / 100)) || 0;
 /** Client-side combat SFX from Frame deltas (servers without PKT_AUDIO), deduped against server PKT_AUDIO. Priority order: */
@@ -230,15 +229,16 @@ export function deriveCombatSignals(prev: Frame | null, curr: Frame, selfId: num
   if (state.serverAudio) st.serverAudio = true;
   if (!prev || !state.seeded) return { state: st, tokens };
   if (state.pickup || state.pickupPending) { st.pickupAt = nowMs; delete st.pickupPending; }
-  const p = prev.self, s = curr.self, a = combatCounts(prev, selfId), b = combatCounts(curr, selfId), both = !!p && !!s;
+  const p = prev.self, s = curr.self, a = combatCounts(prev, selfId), b = combatCounts(curr, selfId);
   const exploded = (!!p && !s) || (!!a && !!b && b.wreck > a.wreck);
+  const bounced = !!p && !!s && Math.hypot(s.x - p.x, s.y - p.y) <= TELEPORT && Math.hypot(s.vx - p.vx, s.vy - p.vy) > WALL_DV;
   const want: Record<string, boolean> = {
     // death edge, or a new wreck near us
     "ship.explode": exploded,   // death or a new wreck near us. NOT a spark-count burst: our own thrust exhaust is sparks, and it crossed the threshold ~0.1 s after every thrust press
     // damage counter rose, or a velocity snap without a position jump (respawn / wormhole jumps excluded)
     // ...but not on a frame that also explodes: a death / nearby blast jolts our velocity, and the wall-hit thud on top of
     // ship.explode made explosions sound short and high-pitched (logged on the local 4.5.5 server: both fired on the same frame)
-    "ship.wall_hit": !exploded && (curr.damaged > prev.damaged || (both && Math.hypot(s!.x - p!.x, s!.y - p!.y) <= TELEPORT && Math.hypot(s!.vx - p!.vx, s!.vy - p!.vy) > WALL_DV)),
+    "ship.wall_hit": !exploded && (curr.damaged > prev.damaged || bounced),
     "ship.shield": !!a && !!b && b.shield && !a.shield,
     "weapon.fire": !!a && !!b && b.shots > a.shots,   // more shots near us: our muzzle (distant enemy fire is out of range)
     "item.pickup": !!state.pickup };   // queued by onPickup; consumed this frame whether or not it wins a slot
@@ -247,7 +247,9 @@ export function deriveCombatSignals(prev: Frame | null, curr: Frame, selfId: num
     return { state: st, tokens };
   }
   const quiet = st.pickupAt !== undefined && nowMs - st.pickupAt < PICKUP_QUIET_MS;
-  for (const t of COMBAT_TOKENS) if (want[t] && !quiet && !(st.serverAudio && SERVER_COVERED_TOKENS.includes(t)) && tokens.length < MAX_COMBAT_TOKENS_PER_FRAME && combatGate(st, t, nowMs, "derived")) tokens.push({ token: t });
+  for (const t of COMBAT_TOKENS) if (want[t] && !quiet && !(st.serverAudio && SERVER_COVERED_TOKENS.includes(t)) && tokens.length < MAX_COMBAT_TOKENS_PER_FRAME && combatGate(st, t, nowMs, "derived")) {
+    tokens.push({ token: t === "ship.wall_hit" && bounced ? "ship.bounce" : t });
+  }
   return { state: st, tokens };
 }
 /** Ogg Opus plays everywhere except Safari/WebKit; those get the `.mp3` twin of every `.ogg` asset. Headless (no Audio): keep ogg. */
@@ -576,7 +578,8 @@ export class AudioEngine {
     this.stemBus!.gain.setTargetAtTime(s.stemGain ?? 1, t, 0.15);
   }
   play(name: string, scale = 1, pan = 0) {
-    const tok = this.pack?.tokens[name], c = this.ctx; if (!tok || !c || !this.prefs.enabled || this.prefs.muted) return;
+    const tok = this.pack?.tokens[name] ?? (name === "ship.bounce" ? this.pack?.tokens["ship.wall_hit"] : undefined);
+    const c = this.ctx; if (!tok || !c || !this.prefs.enabled || this.prefs.muted) return;
     if ((name === "ship.thrust" || name === "ship.tractor") && tok.srcs.length) return;   // long loops: only setThrust() / setBeam() drive them, never a one-shot   // the sample is a long engine loop: only setThrust() drives it, never a one-shot
     const now = performance.now(); if (now - (this.last.get(name) ?? -1e9) < (tok.cooldownMs ?? 0)) return;
     const prio = tokenPriority(name, tok), k = chooseVoice(this.live, name, prio, tok.maxVoices ?? DEFAULT_MAX_VOICES_PER_TOKEN, AudioEngine.MAX_VOICES);

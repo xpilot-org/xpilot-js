@@ -66,6 +66,16 @@
         "dur": 0.08
       }
     },
+    "ship.bounce": {
+      "srcs": ["ship.bounce.ogg"],
+      "bus": "world",
+      "gain": 0.55,
+      "pitchJitter": 0.08,
+      "gainJitter": 0.1,
+      "cooldownMs": 120,
+      "priority": 3,
+      "synth": { "wave": "triangle", "freq": 980, "dur": 0.12 }
+    },
     "ship.explode": {
       "srcs": [
         "ship.explode.1.ogg",
@@ -530,7 +540,7 @@
     "destroy_ball": "explode.small",
     "player_hit_mine": "explode.small",
     "player_hit_wall": "ship.wall_hit",
-    "player_bounced": "ship.wall_hit",
+    "player_bounced": "ship.bounce",
     "player_hit_player": "ship.wall_hit",
     "player_hit_cannon": "ship.wall_hit",
     "player_ran_over_player": "ship.wall_hit",

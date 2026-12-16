@@ -1305,10 +1305,10 @@ test("audio engine: setPack re-applies snapshot, stops old stems, caches buffers
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/join/audio/"); e.unlock(); e.setSnapshot("combat");
     const flush = () => new Promise(r => setTimeout(r, 0));
     e.setPack(pk("a", 0.3)); await flush(); const oldStem = srcs[0];
-    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg?v=0.5.26");
+    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg?v=0.5.27");
     e.setPack(pk("b", 0.6)); assert.equal((e as any).buses.world.gain.value, 0.6, "new pack's snapshot applies immediately");
     assert.ok(oldStem.stopped && oldStem.off, "previous pack's stems stop"); await flush();
-    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f + "?v=0.5.26"));
+    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f + "?v=0.5.27"));
     e.play("weapon.fire", 0.5); assert.equal(gains.at(-1).gain.value, 0.5);
   } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
 });
@@ -1448,7 +1448,7 @@ test("audio pack: Soundza samples are the default (every src has an .ogg + .mp3 
     assert.equal(opusSupported(), true, "headless keeps ogg");
     g.Audio = class { canPlayType(t: string) { return /opus/.test(t) ? "" : "maybe"; } }; assert.equal(opusSupported(), false, "Safari: no Ogg Opus → mp3");
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); assert.equal(e.opus, false);
-    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3?v=0.5.26");
+    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3?v=0.5.27");
     g.Audio = class { canPlayType() { return "probably"; } }; assert.equal(new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/").opus, true);
   } finally { g.Audio = saved; }
 });
@@ -1469,7 +1469,7 @@ test("audio engine: thrust uses the pack loop (looping buffer, one voice, upgrad
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); e.opus = false;
     e.setPack({ id: "p", name: "p", tokens: { "ship.thrust": { srcs: ["t.loop.ogg"], bus: "world", gain: 0.3, synth: { wave: "sawtooth", freq: 70, dur: 0.12 } } } });
     e.unlock(); e.setThrust(true);
-    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3?v=0.5.26"]);
+    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3?v=0.5.27"]);
     const synthVoiceBufSrc = bufSrc.length; await new Promise(r => setTimeout(r, 5));
     const loop = bufSrc.slice(synthVoiceBufSrc).find(s => s.loop); assert.ok(loop, "upgraded to the looping sample buffer"); assert.deepEqual(loop.buffer, { decoded: new ArrayBuffer(8) });
     assert.equal(e.thrustActive(), true); const n = bufSrc.length; e.setThrust(true); assert.equal(bufSrc.length, n, "still one voice");
@@ -1597,7 +1597,7 @@ test("audio combat SFX: every trigger, baseline/reset silence, rate limit + per-
   assert.deepEqual(toks(run(base, fr({ ships: [{ id: 7, eshield: true }] as Frame["ships"] }))), ["ship.shield"]);
   assert.deepEqual(toks(run(base, fr({ ships: [{ id: 3, shield: true }] as Frame["ships"] }))), [], "someone else's shield");
   assert.deepEqual(toks(run(base, fr({ damaged: 2 }))), ["ship.wall_hit"]);
-  assert.deepEqual(toks(run(base, fr({ self: me({ vx: -8 }) }))), ["ship.wall_hit"]);
+  assert.deepEqual(toks(run(base, fr({ self: me({ vx: -8 }) }))), ["ship.bounce"]);
   assert.deepEqual(toks(run(base, fr({ self: me({ x: 900, vx: -8 }) }))), [], "teleport is not a bounce");
   // cap + priority: four triggers at once → the top three; the next one waits for its per-token interval
   const all = fr({ self: me({ vx: 8, fuelSum: 50 }), thrustTime: [1, 1], fastshots: [shot], ships: [{ id: 7, shield: true }] as Frame["ships"], damaged: 1, wreckage: [{ x: 500, y: 500, type: 0, size: 1, rot: 0 }] });
@@ -1638,8 +1638,27 @@ test("0.5.23 death/explosion: ship.wall_hit is suppressed on a frame that also p
   const base = fr();
   assert.deepEqual(run(base, fr({ self: null, damaged: 3 })), ["ship.explode"], "death + damage: explosion only");
   assert.deepEqual(run(base, fr({ self: me({ vx: -9 }), wreckage: [{ x: 510, y: 500, type: 0, size: 1, rot: 0 }] })), ["ship.explode"], "nearby wreck + velocity jolt: explosion only");
-  assert.deepEqual(run(base, fr({ self: me({ vx: -9 }) })), ["ship.wall_hit"], "a real wall bounce still thuds");
+  assert.deepEqual(run(base, fr({ self: me({ vx: -9 }) })), ["ship.bounce"], "a real wall bounce plays the spring cue");
   assert.deepEqual(run(base, fr({ damaged: 2 })), ["ship.wall_hit"]);
+});
+
+test("ship bounce plays one spring cue when server and client detect the same impact", () => {
+  const pack = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
+  const bounce = serverSoundToken(SERVER_SOUND_NAMES.indexOf("player_bounced"), pack);
+  assert.equal(bounce, "ship.bounce");
+  assert.equal(serverSoundToken(SERVER_SOUND_NAMES.indexOf("player_hit_player"), pack), "ship.wall_hit");
+
+  const self = { x: 500, y: 500, vx: 8, vy: 0, viewW: 512, viewH: 512 };
+  const before = { self, ships: [], fastshots: [], missiles: [], debris: [], lasers: [], wreckage: [], damaged: 0 } as Frame;
+  const after = { ...before, self: { ...self, x: 502, vx: -8 } } as Frame;
+  const seed = () => deriveCombatSignals(null, before, 7, createCombatSfxState(), 0).state;
+  const clientFirst = deriveCombatSignals(before, after, 7, seed(), 1000);
+  assert.deepEqual(clientFirst.tokens.map(({ token }) => token), ["ship.bounce"]);
+  assert.equal(combatGate(clientFirst.state, bounce, 1050, "server"), false);
+
+  const serverFirst = seed();
+  assert.equal(combatGate(serverFirst, bounce, 1000, "server"), true);
+  assert.deepEqual(deriveCombatSignals(before, after, 7, serverFirst, 1050).tokens, []);
 });
 
 test("0.5.23 item pickup: plays only the pickup cue, and nothing else for 250 ms after", () => {
@@ -1736,7 +1755,7 @@ test("0.5.23 assets: tractor loop, bounce tink, new pickup chime and big explosi
   assert.ok(pack.tokens["ship.tractor"] && pack.tokens["item.bounce"]);
   assert.equal(AUDIO_ASSET_VERSION, JSON.parse(fs.readFileSync("package.json", "utf8")).version);
   const e = new AudioEngine({ enabled: false, muted: false, volume: 1 }, "https://x.org/join/audio/");
-  assert.match(e.resolveAssetUrl("ship.explode.1.ogg", { id: "vector-arcade" } as any), /ship\.explode\.1\.ogg\?v=0\.5\.26$/);
+  assert.match(e.resolveAssetUrl("ship.explode.1.ogg", { id: "vector-arcade" } as any), /ship\.explode\.1\.ogg\?v=0\.5\.27$/);
 });
 
 test("0.5.23 review fixes: bounce on-screen test is relative to our ship (world coords); fast bounces still match; pickup pending quiets server cues; quieted cues are remembered", () => {
