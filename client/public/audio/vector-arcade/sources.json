@@ -1,115 +1,19 @@
 {
   "weapon.fire.1.ogg": {
-    "soundza_id": "cmwy53jbu005807leh5ylzo5i",
-    "title": "Retro Shooter Fire 2",
-    "pack": null,
-    "url": "https://soundza.com/sound/retro-shooter-fire-2",
-    "license": "Soundza Standard License",
-    "attribution": "\"Retro Shooter Fire 2\" on Soundza (https://soundza.com/sound/retro-shooter-fire-2)",
-    "soundza_chain": [
-      {
-        "device": "trim",
-        "settings": {
-          "threshold_db": -55
-        }
-      },
-      {
-        "device": "channels",
-        "settings": {
-          "mode": "mono"
-        }
-      },
-      {
-        "device": "eq",
-        "settings": {
-          "low_cut_hz": 150,
-          "high_shelf_hz": 6000,
-          "high_shelf_db": 2
-        }
-      },
-      {
-        "device": "transient",
-        "settings": {
-          "attack_db": 4,
-          "sustain_db": -3
-        }
-      },
-      {
-        "device": "normalize",
-        "settings": {
-          "mode": "peak",
-          "target_db": -3
-        }
-      },
-      {
-        "device": "limiter",
-        "settings": {
-          "ceiling_db": -1
-        }
-      }
-    ],
-    "ffmpeg": {
-      "gain_db": 0.62,
-      "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
-    },
-    "duration_s": 0.2,
-    "bytes": 2471
+    "generated": true,
+    "title": "Energy bolt, high falling sweep",
+    "license": "GPL-2.0-only",
+    "note": "Generated with bun tools/gen-combat-cues.ts.",
+    "duration_s": 0.115,
+    "bytes": 2062
   },
   "weapon.fire.2.ogg": {
-    "soundza_id": "cmwy53jbu005907lebamvwnse",
-    "title": "Retro Shooter Fire 3",
-    "pack": null,
-    "url": "https://soundza.com/sound/retro-shooter-fire-3",
-    "license": "Soundza Standard License",
-    "attribution": "\"Retro Shooter Fire 3\" on Soundza (https://soundza.com/sound/retro-shooter-fire-3)",
-    "soundza_chain": [
-      {
-        "device": "trim",
-        "settings": {
-          "threshold_db": -55
-        }
-      },
-      {
-        "device": "channels",
-        "settings": {
-          "mode": "mono"
-        }
-      },
-      {
-        "device": "eq",
-        "settings": {
-          "low_cut_hz": 150,
-          "high_shelf_hz": 6000,
-          "high_shelf_db": 2
-        }
-      },
-      {
-        "device": "transient",
-        "settings": {
-          "attack_db": 4,
-          "sustain_db": -3
-        }
-      },
-      {
-        "device": "normalize",
-        "settings": {
-          "mode": "peak",
-          "target_db": -3
-        }
-      },
-      {
-        "device": "limiter",
-        "settings": {
-          "ceiling_db": -1
-        }
-      }
-    ],
-    "ffmpeg": {
-      "gain_db": 0.13,
-      "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
-    },
-    "duration_s": 0.192,
-    "bytes": 2276
+    "generated": true,
+    "title": "Energy bolt, low falling sweep",
+    "license": "GPL-2.0-only",
+    "note": "Generated with bun tools/gen-combat-cues.ts.",
+    "duration_s": 0.125,
+    "bytes": 1899
   },
   "weapon.fire.3.ogg": {
     "soundza_id": "cmwy53jbu005a07lek3yqlca2",
@@ -168,134 +72,20 @@
     "bytes": 1969
   },
   "ship.wall_hit.1.ogg": {
-    "soundza_id": "cmtm6y6e4l6wg4pijef5xboug",
-    "title": "Thud Impact",
-    "pack": "BLACKOUT - Impacts, Downlifters and Drops",
-    "url": "https://soundza.com/sound/thud-impact",
-    "license": "Soundza Standard License",
-    "attribution": "\"Thud Impact\" on Soundza (https://soundza.com/sound/thud-impact)",
-    "soundza_chain": [
-      {
-        "device": "trim",
-        "settings": {
-          "threshold_db": -55
-        }
-      },
-      {
-        "device": "channels",
-        "settings": {
-          "mode": "mono"
-        }
-      },
-      {
-        "device": "eq",
-        "settings": {
-          "low_cut_hz": 60,
-          "high_cut_hz": 9000
-        }
-      },
-      {
-        "device": "transient",
-        "settings": {
-          "attack_db": 5,
-          "sustain_db": -6
-        }
-      },
-      {
-        "device": "compressor",
-        "settings": {
-          "threshold_db": -26,
-          "ratio": 4,
-          "attack_ms": 1,
-          "release_ms": 80,
-          "makeup_db": 6
-        }
-      },
-      {
-        "device": "normalize",
-        "settings": {
-          "mode": "peak",
-          "target_db": -3
-        }
-      },
-      {
-        "device": "limiter",
-        "settings": {
-          "ceiling_db": -1
-        }
-      }
-    ],
-    "ffmpeg": {
-      "gain_db": 1.5,
-      "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
-    },
-    "duration_s": 0.328,
-    "bytes": 2630
+    "generated": true,
+    "title": "Wall impact, light metallic contact",
+    "license": "GPL-2.0-only",
+    "note": "Generated with bun tools/gen-combat-cues.ts.",
+    "duration_s": 0.15,
+    "bytes": 2653
   },
   "ship.wall_hit.2.ogg": {
-    "soundza_id": "cmtm74ceq6thuf0l90g11327j",
-    "title": "Short Metallic Impact Hit",
-    "pack": "BLACKOUT - Impacts, Downlifters and Drops",
-    "url": "https://soundza.com/sound/short-metallic-impact-hit",
-    "license": "Soundza Standard License",
-    "attribution": "\"Short Metallic Impact Hit\" on Soundza (https://soundza.com/sound/short-metallic-impact-hit)",
-    "soundza_chain": [
-      {
-        "device": "trim",
-        "settings": {
-          "threshold_db": -55
-        }
-      },
-      {
-        "device": "channels",
-        "settings": {
-          "mode": "mono"
-        }
-      },
-      {
-        "device": "eq",
-        "settings": {
-          "low_cut_hz": 60,
-          "high_cut_hz": 9000
-        }
-      },
-      {
-        "device": "transient",
-        "settings": {
-          "attack_db": 5,
-          "sustain_db": -8
-        }
-      },
-      {
-        "device": "compressor",
-        "settings": {
-          "threshold_db": -26,
-          "ratio": 4,
-          "attack_ms": 1,
-          "release_ms": 80,
-          "makeup_db": 6
-        }
-      },
-      {
-        "device": "normalize",
-        "settings": {
-          "mode": "peak",
-          "target_db": -3
-        }
-      },
-      {
-        "device": "limiter",
-        "settings": {
-          "ceiling_db": -1
-        }
-      }
-    ],
-    "ffmpeg": {
-      "gain_db": 1.5,
-      "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
-    },
-    "duration_s": 0.356,
-    "bytes": 2499
+    "generated": true,
+    "title": "Wall impact, bright metallic contact",
+    "license": "GPL-2.0-only",
+    "note": "Generated with bun tools/gen-combat-cues.ts.",
+    "duration_s": 0.15,
+    "bytes": 2832
   },
   "ship.wall_hit.3.ogg": {
     "soundza_id": "cmv5o3mqs02mx06l4snfeezy8",
@@ -415,7 +205,7 @@
       "gain_db": -2.27,
       "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
     },
-    "duration_s": 3.0,
+    "duration_s": 3,
     "bytes": 29586,
     "tail": "0.5.23: rebuilt as a bigger ~3 s explosion (tools/gen-explosion-big.py): low-passed original punch + the original slowed to 0.68x + generated sub boom (85->38 Hz) + rumble tail with debris crackle"
   },
@@ -472,7 +262,7 @@
       "gain_db": -1.53,
       "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
     },
-    "duration_s": 3.0,
+    "duration_s": 3,
     "bytes": 30425,
     "tail": "0.5.23: rebuilt as a bigger ~3 s explosion (tools/gen-explosion-big.py): low-passed original punch + the original slowed to 0.68x + generated sub boom (85->38 Hz) + rumble tail with debris crackle"
   },
@@ -856,7 +646,7 @@
     "generated": true,
     "title": "Tractor-beam electric buzz loop (generated)",
     "license": "GPL-2.0-only (generated by tools/gen-tractor-loop.py; not a Soundza asset)",
-    "duration_s": 4.0,
+    "duration_s": 4,
     "bytes": 30494
   },
   "ship.bounce.ogg": {
@@ -877,35 +667,35 @@
   },
   "explode.cannon.1.ogg": {
     "generated": true,
-    "title": "Cannon explosion 1: broadband crack with inharmonic metallic hits (generated)",
-    "license": "GPL-2.0-only (generated; not a Soundza asset)",
-    "note": "0.5.27: tools/gen-cannon-explosion.ts; the engine adds 2-3 s of sparse, band-passed debris.",
+    "title": "Cannon explosion, metallic strikes and debris",
+    "license": "GPL-2.0-only",
+    "note": "Generated with bun tools/gen-cannon-explosion.ts. The engine adds 2–3 seconds of sparse debris.",
     "duration_s": 0.38,
-    "bytes": 4929
+    "bytes": 5577
   },
   "explode.small.1.ogg": {
     "generated": true,
-    "title": "Small explosion 1: light pop (generated)",
-    "license": "GPL-2.0-only (generated; not a Soundza asset)",
-    "note": "0.5.24: tools/gen-explosion-kinds.py; the engine adds a 0.5-1 s rumble tail.",
-    "duration_s": 0.32,
-    "bytes": 3049
+    "title": "Small explosion, three short sparks",
+    "license": "GPL-2.0-only",
+    "note": "Generated with bun tools/gen-combat-cues.ts. The engine adds 120–220 milliseconds of sparse debris.",
+    "duration_s": 0.13,
+    "bytes": 2416
   },
   "explode.cannon.2.ogg": {
     "generated": true,
-    "title": "Cannon explosion 2: broadband crack with inharmonic metallic hits (generated)",
-    "license": "GPL-2.0-only (generated; not a Soundza asset)",
-    "note": "0.5.27: tools/gen-cannon-explosion.ts; the engine adds 2-3 s of sparse, band-passed debris.",
+    "title": "Cannon explosion, metallic strikes and debris",
+    "license": "GPL-2.0-only",
+    "note": "Generated with bun tools/gen-cannon-explosion.ts. The engine adds 2–3 seconds of sparse debris.",
     "duration_s": 0.38,
-    "bytes": 4703
+    "bytes": 6962
   },
   "explode.small.2.ogg": {
     "generated": true,
-    "title": "Small explosion 2: light pop (generated)",
-    "license": "GPL-2.0-only (generated; not a Soundza asset)",
-    "note": "0.5.24: tools/gen-explosion-kinds.py; the engine adds a 0.5-1 s rumble tail.",
-    "duration_s": 0.32,
-    "bytes": 3140
+    "title": "Small explosion, three short sparks",
+    "license": "GPL-2.0-only",
+    "note": "Generated with bun tools/gen-combat-cues.ts. The engine adds 120–220 milliseconds of sparse debris.",
+    "duration_s": 0.14,
+    "bytes": 2734
   },
   "weapon.missile.ogg": {
     "generated": true,
@@ -923,10 +713,11 @@
   },
   "weapon.cannon.ogg": {
     "generated": true,
-    "title": "weapon.cannon (generated)",
-    "license": "GPL-2.0-only (generated by tools/gen-palette.py; not a Soundza asset)",
-    "note": "0.5.26 palette",
-    "bytes": 2186
+    "title": "Cannon fire, rising energy bolt",
+    "license": "GPL-2.0-only",
+    "note": "Generated with bun tools/gen-combat-cues.ts.",
+    "duration_s": 0.15,
+    "bytes": 1842
   },
   "weapon.nuke.ogg": {
     "generated": true,
@@ -937,10 +728,11 @@
   },
   "ship.hit.ogg": {
     "generated": true,
-    "title": "ship.hit (generated)",
-    "license": "GPL-2.0-only (generated by tools/gen-palette.py; not a Soundza asset)",
-    "note": "0.5.26 palette",
-    "bytes": 2043
+    "title": "Shot impact, short electric spark",
+    "license": "GPL-2.0-only",
+    "note": "Generated with bun tools/gen-combat-cues.ts.",
+    "duration_s": 0.085,
+    "bytes": 2109
   },
   "mine.drop.ogg": {
     "generated": true,

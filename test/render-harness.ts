@@ -142,8 +142,11 @@ function drumProfile(samples: Float32Array, start: number) {
   let last = envelope.length - 1;
   while (last > 0 && envelope[last] < threshold) last--;
   const decay = last - envelope.indexOf(peak);
-  return { centroidHz: weighted / total, lowShare: low / total, flatness: Math.exp(logNoise / noiseBins) / (noise / noiseBins),
-    decayMs: (decay + 1) * 10, durationMs: 1000 * (end - start) / SR };
+  const lowShare = low / total, flatness = Math.exp(logNoise / noiseBins) / (noise / noiseBins);
+  // Flag a broadband onset carried by a bass body, including a bass note dominant enough to mask its crack.
+  const drumLike = lowShare >= 0.25 && (flatness >= 0.08 || lowShare >= 0.65);
+  return { centroidHz: weighted / total, lowShare, flatness, drumLike, decayMs: (decay + 1) * 10,
+    durationMs: 1000 * (end - start) / SR };
 }
 
 const frame = (o: any = {}) => ({ self: { x: 500, y: 500, vx: 0, vy: 0, viewW: 1024, viewH: 768, fuelSum: 500, fuelMax: 1000, lockId: -1 },
@@ -222,17 +225,20 @@ const frame = (o: any = {}) => ({ self: { x: 500, y: 500, vx: 0, vy: 0, viewW: 1
   const tractor = await render(3.8, [[0.1, e => e.setBeam({ active: true, own: true, level: 1 })], [1.6, e => e.setBeam({ active: true, own: true, level: 1 })], [3.1, e => e.setBeam({ active: false, own: false, level: 0 }), 600]]);
   out.tractor = { steadyStdDb: tractor.std(0.5, 3.0), levelDb: tractor.at(2), after: tractor.at(3.7) };
   const pack = await (await fetch("/audio/vector-arcade/pack.json")).json() as AudioPackManifest;
-  const audit: Record<string, ReturnType<typeof drumProfile>> = {};
+  const audit: Record<string, ReturnType<typeof drumProfile> & { peakDb: number }> = {};
   for (const token of ["weapon.cannon", "explode.small", "ship.hit", "ship.wall_hit", "explode.cannon", "weapon.fire",
     "weapon.missile", "ball.enemy_pickup", "device.ecm", "ship.explode"]) {
     const sources = pack.tokens[token].srcs;
     for (let index = 0; index < sources.length; index++) {
-      const r = await render(7.2, [[0.1, e => e.play(token)]], "opus", { token, index });
-      audit[sources[index]] = drumProfile(r.samples, Math.round(r.firstVoice * SR));
+      for (const codec of ["opus", "mp3"] as const) {
+        const r = await render(7.2, [[0.1, e => e.play(token)]], codec, { token, index });
+        const source = codec === "opus" ? sources[index] : sources[index].replace(/\.ogg$/, ".mp3");
+        audit[source] = { ...drumProfile(r.samples, Math.round(r.firstVoice * SR)), peakDb: r.peakDb };
+      }
     }
   }
   const spark = await render(1, [[0.05, e => e.setCrackle(80)], [0.55, e => e.resetCrackle()]]);
-  audit["spark crackle"] = drumProfile(spark.samples, Math.round(spark.firstVoice * SR));
+  audit["spark crackle"] = { ...drumProfile(spark.samples, Math.round(spark.firstVoice * SR)), peakDb: spark.peakDb };
   out.drumAudit = audit;
   return out;
 };

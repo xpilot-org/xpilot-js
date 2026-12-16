@@ -4,7 +4,7 @@ const sampleRate = 48_000;
 const duration = 0.38;
 const formats = [["ogg", "libopus", "80k"], ["mp3", "libmp3lame", "96k"]] as const;
 const directory = new URL("../client/public/audio/vector-arcade/", import.meta.url);
-const partials = [850, 1430, 2310, 3570, 4810];
+const partials = [1_450, 2_310, 3_570, 4_810, 6_370];
 const strikes = [[0, 1], [0.036, 0.38], [0.078, 0.26], [0.148, 0.20], [0.216, 0.13]] as const;
 
 for (const variant of [1, 2]) {
@@ -32,10 +32,9 @@ for (const variant of [1, 2]) {
         const phase = 2 * Math.PI * frequency * detune * age;
         metal += Math.sin(phase) * Math.exp(-age * (18 + index * 7)) / (1 + index * 0.4);
       }
-      mixed += level * attack * (1.2 * bandNoise * Math.exp(-age / 0.028) + 0.37 * metal);
+      mixed += level * attack * (0.65 * bandNoise * Math.exp(-age / 0.009) + 0.55 * metal);
     }
-    const bass = 0.08 * Math.sin(2 * Math.PI * 177 * time) * Math.exp(-time / 0.012);
-    samples[i] = Math.tanh(2.6 * (mixed + bass)) * Math.min(1, (duration - time) / 0.025);
+    samples[i] = Math.tanh(2.6 * mixed) * Math.min(1, (duration - time) / 0.025);
     peak = Math.max(peak, Math.abs(samples[i]));
   }
 

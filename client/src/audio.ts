@@ -20,7 +20,7 @@ export type AudioPackManifest = { id: string; name: string; extends?: string;
   server?: Record<string, string | null> };
 export const DEFAULT_PACK = "vector-arcade";
 /** Release tag appended to audio asset URLs (?v=) so a new release never plays a cached older sample. Keep equal to package.json. */
-export const AUDIO_ASSET_VERSION = "0.5.28";
+export const AUDIO_ASSET_VERSION = "0.5.29";
 
 /** Flatten the `extends` chain (cycle-safe); a child's entries override its bases'. Unknown id → the default pack. */
 export function resolveAudioPack(id: string, packs: Record<string, AudioPackManifest>): AudioPackManifest | null {
@@ -143,11 +143,11 @@ export function serverSoundToken(soundType: number, pack?: Pick<AudioPackManifes
 }
 /** Back-compat name for serverSoundToken without a pack. */
 export function legacyAudioToken(soundType: number): string | null { return serverSoundToken(soundType); }
-/** Explosion size → rumble tail. Size comes from the object type (ship > cannon > small) and, where we have it, the server volume (0–1,
+/** Explosion size determines the tail. Size comes from the object type (ship > cannon > small) and, where we have it, the server volume (0–1,
  *  which also carries distance) or a debris count. Bigger explosions linger longer and weigh more in the low end. */
 export type ExplosionKind = "ship" | "cannon" | "small";
 export const EXPLOSION_TAIL: Record<ExplosionKind, { minSec: number; maxSec: number; lowHz: number; gain: number }> = {
-  ship: { minSec: 4, maxSec: 6, lowHz: 85, gain: 0.55 }, cannon: { minSec: 2, maxSec: 3, lowHz: 150, gain: 0.32 }, small: { minSec: 0.5, maxSec: 1, lowHz: 320, gain: 0.16 } };
+  ship: { minSec: 4, maxSec: 6, lowHz: 85, gain: 0.55 }, cannon: { minSec: 2, maxSec: 3, lowHz: 150, gain: 0.32 }, small: { minSec: 0.12, maxSec: 0.22, lowHz: 320, gain: 0.16 } };
 export function explosionSize(kind: ExplosionKind, level = 1) {
   const k = EXPLOSION_TAIL[kind] ?? EXPLOSION_TAIL.small, v = Math.min(1, Math.max(0, isFinite(level) ? level : 1));
   return { tailSec: k.minSec + (k.maxSec - k.minSec) * v, lowHz: k.lowHz * (1.15 - 0.3 * v), gain: k.gain * (0.5 + 0.5 * v) };
@@ -468,7 +468,7 @@ export class AudioEngine {
     this.stopThrust(false); this.stopBeam(false); this.stopStems(); this.stopCrackle();
     for (const v of [...this.voices]) { try { v.stop(); } catch {} try { v.disconnect(); } catch {} }
     this.voices.clear();
-    const c = this.ctx; this.ctx = null; this.master = undefined; this.buses = {}; this.stemBus = undefined; this.rumbles = []; this.explosions = []; this.rumbleBuf = null; this.cannonDebrisBuf = null;
+    const c = this.ctx; this.ctx = null; this.master = undefined; this.buses = {}; this.stemBus = undefined; this.rumbles = []; this.explosions = []; this.rumbleBuf = null; this.debrisBuf = null;
     this.cats = {}; this.duckFx = undefined; this.duckEng = undefined; this.live = []; this.crackleBuf = null; this.crackleLvl = 0; this.duckUntil = 0; this.duckDepth = 1;
     if (c && c.state !== "closed") { try { void c.close(); } catch {} }
   }
@@ -477,7 +477,7 @@ export class AudioEngine {
   private static readonly MAX_EXPLOSION_VOICES = 3;
   /** At most MAX_RUMBLES explosion tails overlap, and a new one ducks the older ones. */
   private rumbles: { src: AudioBufferSourceNode; duck: GainNode }[] = []; private rumbleBuf: AudioBuffer | null = null;
-  private cannonDebrisBuf: AudioBuffer | null = null;
+  private debrisBuf: AudioBuffer | null = null;
   static readonly MAX_RUMBLES = 2;
   // ---- central mixer ----
   private cats: Record<string, GainNode> = {}; private duckFx?: GainNode; private duckEng?: GainNode;
@@ -538,19 +538,21 @@ export class AudioEngine {
     const c = this.ctx; if (!c) return; const bus = this.cats.effects ?? this.buses.world; if (!bus) return;
     const sz = explosionSize(kind, scale);
     const t = c.currentTime, src = c.createBufferSource(), filter = c.createBiquadFilter(), g = c.createGain(), duck = c.createGain();
+    let releaseSec = 0.45;
     filter.Q.value = 0.7;
     g.gain.setValueAtTime(1e-4, t);
-    if (kind === "cannon") {
-      if (!this.cannonDebrisBuf) {
-        this.cannonDebrisBuf = c.createBuffer(1, c.sampleRate * EXPLOSION_TAIL.cannon.maxSec, c.sampleRate);
-        crackleGrains(this.cannonDebrisBuf.getChannelData(0), c.sampleRate, 34);
+    if (kind !== "ship") {
+      if (!this.debrisBuf) {
+        this.debrisBuf = c.createBuffer(1, c.sampleRate * EXPLOSION_TAIL.cannon.maxSec, c.sampleRate);
+        crackleGrains(this.debrisBuf.getChannelData(0), c.sampleRate, 34);
       }
-      src.buffer = this.cannonDebrisBuf;
+      src.buffer = this.debrisBuf;
       filter.type = "bandpass";
       filter.frequency.value = 4_200;
-      // The last scattered fragments stay audible until the final fade.
-      g.gain.linearRampToValueAtTime(sz.gain * 2.25, t + 0.15);
-      g.gain.exponentialRampToValueAtTime(0.01, t + sz.tailSec - 0.12);
+      const cannon = kind === "cannon";
+      releaseSec = cannon ? 0.3 : 0;
+      g.gain.linearRampToValueAtTime(sz.gain * (cannon ? 2.25 : 0.65), t + (cannon ? 0.15 : 0.02));
+      g.gain.exponentialRampToValueAtTime(0.01, t + sz.tailSec - (cannon ? 0.12 : 0.025));
       g.gain.linearRampToValueAtTime(0, t + sz.tailSec);
     } else {
       if (!this.rumbleBuf) {
@@ -579,7 +581,7 @@ export class AudioEngine {
     live.forEach(v => { try { v.duck.gain.setTargetAtTime(0.4, t, 0.1); } catch {} });
     const me = { src, duck }; live.push(me);
     src.addEventListener?.("ended", () => { const k = live.indexOf(me); if (k >= 0) live.splice(k, 1); });
-    src.start(t); src.stop(t + sz.tailSec + (kind === "cannon" ? 0.3 : 0.45));
+    src.start(t); src.stop(t + sz.tailSec + releaseSec);
   }
   private limitExplosions(src: AudioScheduledSourceNode, duck: GainNode) {
     const c = this.ctx; if (!c) return;

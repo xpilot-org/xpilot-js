@@ -80,7 +80,7 @@ check(m.thrust.levelDb > -40 && m.thrust.steadyStdDb < 1.5, "thrust: audible and
 check(m.thrust.after < -50, "thrust: stops after release");
 check(m["death.ship"].tailEnd >= 4 && m["death.ship"].tailEnd <= 7, "ship death lingers 4-7 s: " + f(m["death.ship"].tailEnd));
 check(m["death.cannon"].tailEnd < m["death.ship"].tailEnd, "cannon tail shorter than a ship's: " + f(m["death.cannon"].tailEnd));
-check(m["death.small"].tailEnd <= 1.6 && m["death.small"].tailEnd < m["death.cannon"].tailEnd, "small explosion is the shortest: " + f(m["death.small"].tailEnd));
+check(m["death.small"].tailEnd > 0 && m["death.small"].tailEnd <= 0.25, "small explosion is a short audible pop: " + f(m["death.small"].tailEnd));
 for (const k of ["death.ship", "death.cannon", "death.small"]) check(m[k].peakDb <= 0.1, k + ": no clipping (" + f(m[k].peakDb) + " dBFS)");
 for (const codec of ["opus", "mp3"]) {
   for (const variant of [1, 2]) {
@@ -96,6 +96,12 @@ for (const codec of ["opus", "mp3"]) {
     check(durationSec >= 0.08 && durationSec <= 0.15 && dominantHz >= 250 && pitchHz[0] < pitchHz[1] && pitchHz[1] < pitchHz[2],
       `${k}: ${f(durationSec * 1000)} ms, strongest bin ${f(dominantHz)} Hz, onset pitch ${pitchHz.map(f).join(" / ")} Hz`);
   }
+}
+for (const [cue, stats] of Object.entries(m.drumAudit)) {
+  if (cue.startsWith("ship.explode.")) continue;
+  const { lowShare, flatness, drumLike, peakDb } = stats;
+  check(!drumLike && peakDb > -50 && peakDb <= -1,
+    `${cue}: bass body ${f(lowShare * 100)}%, onset flatness ${f(flatness)}, peak ${f(peakDb)} dBFS`);
 }
 check(m.pickup.tailEnd < 0.6 && Math.abs(m.pickup.energyDb - m.pickup.aloneEnergyDb) < 1, "pickup plays only the chime (energy equals the chime alone)");
 check(m.tractor.levelDb > -45 && m.tractor.steadyStdDb < 2, "tractor: continuous loop: std " + f(m.tractor.steadyStdDb) + " dB");
