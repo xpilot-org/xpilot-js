@@ -28,7 +28,7 @@ import {
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
 import { audioControls, roarNoise, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
-  COMBAT_TOKENS, MAX_COMBAT_TOKENS_PER_FRAME, PKT_AUDIO_DEDUP_MS, combatGate, createCombatSfxState, deriveCombatSignals } from "../client/src/audio";
+  COMBAT_TOKENS, MAX_COMBAT_TOKENS_PER_FRAME, PKT_AUDIO_DEDUP_MS, combatGate, createCombatSfxState, deriveCombatSignals, beamLevel, BounceTracker, AUDIO_ASSET_VERSION } from "../client/src/audio";
 import "./infinity";
 
 test("buf round-trip", () => {
@@ -1199,7 +1199,7 @@ test("thrust loop 0.5.22: longer (9.5 s) steady roar, generator has no slow cuto
   assert.match(gen, /T=9\.5/);
 });
 
-test("explosion samples are longer (about 1.8 s): file sizes grew well past the old 0.6-0.7 s samples", () => {
+test("explosion samples are big (0.5.23: about 3 s): file sizes grew well past the old 0.6-0.7 s samples", () => {
   const dir = "client/public/audio/vector-arcade/";
   assert.ok(fs.statSync(dir + "ship.explode.1.ogg").size > 9_000);
   assert.ok(fs.statSync(dir + "ship.explode.2.ogg").size > 8_000);
@@ -1302,10 +1302,10 @@ test("audio engine: setPack re-applies snapshot, stops old stems, caches buffers
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/join/audio/"); e.unlock(); e.setSnapshot("combat");
     const flush = () => new Promise(r => setTimeout(r, 0));
     e.setPack(pk("a", 0.3)); await flush(); const oldStem = srcs[0];
-    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg");
+    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg?v=0.5.23");
     e.setPack(pk("b", 0.6)); assert.equal((e as any).buses.world.gain.value, 0.6, "new pack's snapshot applies immediately");
     assert.ok(oldStem.stopped && oldStem.off, "previous pack's stems stop"); await flush();
-    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f));
+    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f + "?v=0.5.23"));
     e.play("weapon.fire", 0.5); assert.equal(gains.at(-1).gain.value, 0.5);
   } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
 });
@@ -1445,7 +1445,7 @@ test("audio pack: Soundza samples are the default (every src has an .ogg + .mp3 
     assert.equal(opusSupported(), true, "headless keeps ogg");
     g.Audio = class { canPlayType(t: string) { return /opus/.test(t) ? "" : "maybe"; } }; assert.equal(opusSupported(), false, "Safari: no Ogg Opus → mp3");
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); assert.equal(e.opus, false);
-    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3");
+    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3?v=0.5.23");
     g.Audio = class { canPlayType() { return "probably"; } }; assert.equal(new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/").opus, true);
   } finally { g.Audio = saved; }
 });
@@ -1466,7 +1466,7 @@ test("audio engine: thrust uses the pack loop (looping buffer, one voice, upgrad
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); e.opus = false;
     e.setPack({ id: "p", name: "p", tokens: { "ship.thrust": { srcs: ["t.loop.ogg"], bus: "world", gain: 0.3, synth: { wave: "sawtooth", freq: 70, dur: 0.12 } } } });
     e.unlock(); e.setThrust(true);
-    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3"]);
+    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3?v=0.5.23"]);
     const synthVoiceBufSrc = bufSrc.length; await new Promise(r => setTimeout(r, 5));
     const loop = bufSrc.slice(synthVoiceBufSrc).find(s => s.loop); assert.ok(loop, "upgraded to the looping sample buffer"); assert.deepEqual(loop.buffer, { decoded: new ArrayBuffer(8) });
     assert.equal(e.thrustActive(), true); const n = bufSrc.length; e.setThrust(true); assert.equal(bufSrc.length, n, "still one voice");
@@ -1598,8 +1598,8 @@ test("audio combat SFX: every trigger, baseline/reset silence, rate limit + per-
   assert.deepEqual(toks(run(base, fr({ self: me({ x: 900, vx: -8 }) }))), [], "teleport is not a bounce");
   // cap + priority: four triggers at once → the top three; the next one waits for its per-token interval
   const all = fr({ self: me({ vx: 8, fuelSum: 50 }), thrustTime: [1, 1], fastshots: [shot], ships: [{ id: 7, shield: true }] as Frame["ships"], damaged: 1, wreckage: [{ x: 500, y: 500, type: 0, size: 1, rot: 0 }] });
-  const r1 = run(base, all); assert.equal(MAX_COMBAT_TOKENS_PER_FRAME, 3); assert.deepEqual(toks(r1), ["ship.explode", "ship.wall_hit", "ship.shield"]);
-  assert.deepEqual(toks(deriveCombatSignals(base, all, 7, r1.state, 1010)), ["weapon.fire"], "per-token min interval");
+  const r1 = run(base, all); assert.equal(MAX_COMBAT_TOKENS_PER_FRAME, 3); assert.deepEqual(toks(r1), ["ship.explode", "ship.shield", "weapon.fire"], "0.5.23: wall_hit suppressed on an explosion frame");
+  assert.deepEqual(toks(deriveCombatSignals(base, all, 7, r1.state, 1010)), [], "weapon.fire already played in r1 (0.5.23: it took the slot wall_hit lost), so its min interval holds it");
   // PKT_AUDIO dedup, both directions; item.pickup goes through the same gate
   const st = run(base, base).state;
   assert.equal(combatGate(st, null, 1000, "server"), false); assert.deepEqual(st.server, {}, "unmapped type leaves state clean");
@@ -1617,7 +1617,7 @@ test("audio combat SFX: every trigger, baseline/reset silence, rate limit + per-
   // queued pickup: same cap + priority as frame-derived tokens; alone it plays once; reset drops it
   const seededAt = (t: number) => ({ ...deriveCombatSignals(null, base, 7, createCombatSfxState(), t).state, pickup: true });
   const capped = deriveCombatSignals(base, all, 7, seededAt(0), 1000);
-  assert.deepEqual(toks(capped), ["ship.explode", "ship.wall_hit", "ship.shield"], "pickup never bypasses the cap"); assert.equal(capped.state.pickup, undefined);
+  assert.deepEqual(toks(capped), ["item.pickup"], "0.5.23: a pickup frame plays only the pickup cue"); assert.equal(capped.state.pickup, undefined);
   const alone = deriveCombatSignals(base, base, 7, seededAt(0), 1000); assert.deepEqual(toks(alone), ["item.pickup"], "pickup alone plays");
   assert.deepEqual(toks(deriveCombatSignals(base, base, 7, alone.state, 2000)), [], "consumed: next steady frame is silent");
   const reset = { ...createCombatSfxState(), pickup: true }, r0 = deriveCombatSignals(null, base, 7, reset, 0);
@@ -1625,4 +1625,112 @@ test("audio combat SFX: every trigger, baseline/reset silence, rate limit + per-
   assert.equal(createCombatSfxState().pickup, undefined, "leave() / onMap reset starts with no queued pickup");
   const va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
   for (const t of COMBAT_TOKENS) assert.ok(va.tokens[t]?.synth, `${t} in vector-arcade`);
+});
+
+test("0.5.23 death/explosion: ship.wall_hit is suppressed on a frame that also plays ship.explode, but still plays on its own", () => {
+  const me = (o: object = {}) => ({ x: 500, y: 500, vx: 0, vy: 0, fuelSum: 100, viewW: 512, viewH: 512, ...o }) as unknown as Frame["self"];
+  const fr = (o: Partial<Frame> = {}) => ({ self: me(), ships: [], fastshots: [], debris: [], lasers: [], missiles: [], wreckage: [], damaged: 0, thrustTime: null, ...o }) as unknown as Frame;
+  const run = (prev: Frame, curr: Frame) => deriveCombatSignals(prev, curr, 7, deriveCombatSignals(null, prev, 7, createCombatSfxState(), 0).state, 1000).tokens.map(x => x.token);
+  const base = fr();
+  assert.deepEqual(run(base, fr({ self: null, damaged: 3 })), ["ship.explode"], "death + damage: explosion only");
+  assert.deepEqual(run(base, fr({ self: me({ vx: -9 }), wreckage: [{ x: 510, y: 500, type: 0, size: 1, rot: 0 }] })), ["ship.explode"], "nearby wreck + velocity jolt: explosion only");
+  assert.deepEqual(run(base, fr({ self: me({ vx: -9 }) })), ["ship.wall_hit"], "a real wall bounce still thuds");
+  assert.deepEqual(run(base, fr({ damaged: 2 })), ["ship.wall_hit"]);
+});
+
+test("0.5.23 item pickup: plays only the pickup cue, and nothing else for 250 ms after", () => {
+  const me = (o: object = {}) => ({ x: 500, y: 500, vx: 0, vy: 0, fuelSum: 100, viewW: 512, viewH: 512, ...o }) as unknown as Frame["self"];
+  const fr = (o: Partial<Frame> = {}) => ({ self: me(), ships: [], fastshots: [], debris: [], lasers: [], missiles: [], wreckage: [], damaged: 0, thrustTime: null, ...o }) as unknown as Frame;
+  const toks = (r: { tokens: { token: string }[] }) => r.tokens.map(x => x.token);
+  const base = fr(), shot = { type: 0, pts: Uint8Array.of(250, 250) };
+  let st = deriveCombatSignals(null, base, 7, createCombatSfxState(), 0).state;
+  st = { ...st, pickup: true };
+  const noisy = fr({ fastshots: [shot], damaged: 2, self: me({ vx: -9 }) });
+  const r = deriveCombatSignals(base, noisy, 7, st, 1000);
+  assert.deepEqual(toks(r), ["item.pickup"], "pickup frame: only the pickup blip");
+  const r2 = deriveCombatSignals(noisy, fr({ fastshots: [shot], damaged: 4, self: me({ vx: 9 }) }), 7, r.state, 1100);
+  assert.deepEqual(toks(r2), [], "within 250 ms after the pickup: other cues stay quiet");
+  const r3 = deriveCombatSignals(noisy, fr({ damaged: 5 }), 7, r2.state, 1300);
+  assert.deepEqual(toks(r3), ["ship.wall_hit"], "after the quiet window, normal cues return");
+  const sg = { ...createCombatSfxState(), seeded: true, pickupAt: 1000 };
+  assert.equal(combatGate(sg, "weapon.fire", 1100, "server"), false, "server PKT_AUDIO cues are quieted too");
+  assert.equal(combatGate({ ...createCombatSfxState(), seeded: true, pickupAt: 1000 }, "weapon.fire", 1300, "server"), true);
+});
+
+test("0.5.23 tractor beam: beamLevel reads tractor-flagged PKT_CONNECTOR lines, ignores the ball connector, louder when our ship is involved", () => {
+  const self = { x: 500, y: 500, viewW: 512, viewH: 512 } as unknown as Frame["self"];
+  assert.deepEqual(beamLevel({ connector: [], self }), { active: false, own: false, level: 0 });
+  assert.equal(beamLevel({ connector: [[100, 100, 200, 200, 0]], self }).active, false, "ball connector (flag 0) is not a beam");
+  const own = beamLevel({ connector: [[505, 498, 300, 300, 1], [498, 506, 300, 300, 1], [503, 503, 300, 300, 1]], self });
+  assert.equal(own.active, true); assert.equal(own.own, true); assert.equal(own.level, 1);
+  const other = beamLevel({ connector: [[100, 100, 150, 150, 1]], self });
+  assert.equal(other.active, true); assert.equal(other.own, false); assert.ok(other.level > 0 && other.level < 0.5, "elsewhere: quieter");
+  assert.equal(beamLevel({ connector: [[100, 100, 150, 150, 1]], self: null }).active, true, "dead / no self: still audible quietly");
+});
+
+test("0.5.23 tractor beam voice: starts once, keeps running while the beam stays continuous (incl. a one-frame gap), stops after it ends; silent when off or muted", async () => {
+  const g = globalThis as any, saved = { AC: g.AudioContext, fetch: g.fetch }, srcs: any[] = [];
+  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime(v: number) { this.value = v; }, setTargetAtTime() {}, exponentialRampToValueAtTime() {}, linearRampToValueAtTime(v: number) { this.value = v; } });
+  const node = (extra: any = {}) => ({ connect() {}, disconnect() {}, ...extra });
+  g.AudioContext = class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node();
+    createGain() { return node({ gain: param() }); } createOscillator() { const s = node({ type: "sine", frequency: param(), start() { srcs.push(this); }, stop() {} }); return s; }
+    createBiquadFilter() { return node({ type: "lowpass", frequency: param(), Q: param() }); }
+    createBufferSource() { const s = node({ playbackRate: param(), loop: false, buffer: null, start() { srcs.push(this); }, stop() {} }); return s; }
+    createBuffer(_c: number, len: number) { return { getChannelData: () => new Float32Array(len) }; }
+    decodeAudioData() { return Promise.resolve({}); } close() { return Promise.resolve(); } resume() { return Promise.resolve(); } };
+  g.fetch = () => Promise.resolve({ arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)) });
+  const on = { active: true, own: true, level: 1 }, off = { active: false, own: false, level: 0 }, wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+  try {
+    const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/");
+    e.setPack({ id: "p", name: "p", tokens: {} }); e.unlock();
+    e.setBeam(on); assert.equal(e.beamActive(), true); assert.equal(e.beamStartCount(), 1);
+    for (let i = 0; i < 20; i++) e.setBeam(on);
+    assert.equal(e.beamStartCount(), 1, "continuous beam: no restart");
+    e.setBeam(off); e.setBeam(on); await wait(160);
+    assert.equal(e.beamStartCount(), 1, "one missing frame does not restart the buzz"); assert.equal(e.beamActive(), true);
+    e.setBeam(off); await wait(160);
+    assert.equal(e.beamActive(), false, "stops after the beam ends");
+    e.setBeam(on); assert.equal(e.beamStartCount(), 2, "a new beam starts a new voice");
+    e.setBeam(off); await wait(160);
+    const m = new AudioEngine({ enabled: true, muted: true, volume: 1 }, "https://x.org/audio/"); m.setPack({ id: "p", name: "p", tokens: {} }); m.unlock();
+    m.setBeam(on); assert.equal(m.beamActive(), false, "F9 mute: no beam sound");
+    const d = new AudioEngine({ enabled: false, muted: false, volume: 1 }, "https://x.org/audio/"); d.setPack({ id: "p", name: "p", tokens: {} }); d.unlock();
+    d.setBeam(on); assert.equal(d.beamActive(), false, "sound off by default: no beam sound");
+  } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
+});
+
+test("0.5.23 bouncing items: a velocity reversal is a bounce; steady motion is not; per-object and global rate limits; distance scaling", () => {
+  const self = { x: 256, y: 256, viewW: 512, viewH: 512 } as unknown as Frame["self"];
+  const F = (items: { x: number; y: number; type: number }[], mines: { x: number; y: number }[] = []) => ({ items, mines, balls: [], self });
+  const bt = new BounceTracker();
+  const ys = [100, 104, 108, 112, 108, 104, 100];   // moving down, then bouncing back up at the 4th step
+  const hits = ys.map((y, i) => bt.update(F([{ x: 250, y, type: 3 }]), 1000 + i * 70).length);
+  assert.deepEqual(hits, [0, 0, 0, 0, 1, 0, 0], "one bounce at the reversal");
+  const bt2 = new BounceTracker(); let n = 0;
+  for (let i = 0; i < 12; i++) n += bt2.update(F([{ x: 100 + i * 4, y: 100 + i * 3, type: 3 }]), 1000 + i * 70).length;
+  assert.equal(n, 0, "straight-line motion never bounces");
+  // repeated bounces of one object within 350 ms: only the first plays
+  const bt3 = new BounceTracker(); const seq = [100, 106, 100, 106, 100, 106]; let m = 0;
+  seq.forEach((y, i) => { m += bt3.update(F([{ x: 250, y, type: 3 }]), 1000 + i * 70).length; });
+  assert.equal(m, 1, "per-object rate limit");
+  // distance: near our ship louder than far away
+  const near = new BounceTracker(), far = new BounceTracker(); let sn = 0, sf = 0;
+  [100, 106, 112, 106].forEach((y, i) => { for (const b of near.update(F([{ x: 256, y: 250 + (y - 100), type: 1 }]), 1000 + i * 70)) sn = b.scale; });
+  [10, 16, 22, 16].forEach((y, i) => { for (const b of far.update(F([{ x: 5, y, type: 1 }]), 1000 + i * 70)) sf = b.scale; });
+  assert.ok(sn > sf && sf > 0, "quieter farther from our ship: " + sn + " vs " + sf);
+  // mines bounce too
+  const bm = new BounceTracker(); let k = 0;
+  [100, 105, 110, 105].forEach((x, i) => { k += bm.update(F([], [{ x, y: 200 }]), 1000 + i * 70).length; });
+  assert.equal(k, 1, "mine bounce");
+});
+
+test("0.5.23 assets: tractor loop, bounce tink, new pickup chime and big explosions exist with mp3 twins; audio URLs are cache-busted with the version", () => {
+  const dir = "client/public/audio/vector-arcade/";
+  for (const n of ["ship.tractor.loop", "item.bounce", "item.pickup", "ship.explode.1", "ship.explode.2"]) for (const ext of ["ogg", "mp3"]) assert.ok(fs.statSync(dir + n + "." + ext).size > 1000, n + "." + ext);
+  for (const ext of ["ogg", "mp3"]) assert.ok(fs.statSync(dir + "ship.explode.1." + ext).size > 25_000, "big explosion " + ext);
+  const pack = JSON.parse(fs.readFileSync(dir + "pack.json", "utf8"));
+  assert.ok(pack.tokens["ship.tractor"] && pack.tokens["item.bounce"]);
+  assert.equal(AUDIO_ASSET_VERSION, JSON.parse(fs.readFileSync("package.json", "utf8")).version);
+  const e = new AudioEngine({ enabled: false, muted: false, volume: 1 }, "https://x.org/join/audio/");
+  assert.match(e.resolveAssetUrl("ship.explode.1.ogg", { id: "vector-arcade" } as any), /ship\.explode\.1\.ogg\?v=0\.5\.23$/);
 });

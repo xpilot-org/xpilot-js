@@ -12,6 +12,8 @@ export type AudioPackManifest = { id: string; name: string; extends?: string;
   snapshots?: Record<string, AudioSnapshot>; stems?: Record<string, { src: string; loop?: boolean }>;
   tokens: Record<string, AudioToken> };
 export const DEFAULT_PACK = "vector-arcade";
+/** Release tag appended to audio asset URLs (?v=) so a new release never plays a cached older sample. Keep equal to package.json. */
+export const AUDIO_ASSET_VERSION = "0.5.23";
 
 /** Flatten the `extends` chain (cycle-safe); a child's entries override its bases'. Unknown id → the default pack. */
 export function resolveAudioPack(id: string, packs: Record<string, AudioPackManifest>): AudioPackManifest | null {
@@ -102,12 +104,16 @@ export const COMBAT_MIN_INTERVAL_MS: Record<string, number> = { "ship.explode": 
 // px radius counting as "near self"; |dv| px/frame that only a bounce causes; position jump = respawn/warp; sparks in a burst
 const NEAR = 160, WALL_DV = 6, TELEPORT = 100;
 // pickup: an item.pickup queued by onPickup, consumed (capped + gated with the rest) by the next deriveCombatSignals
-export type CombatSfxState = { seeded: boolean; derived: Record<string, number>; server: Record<string, number>; pickup?: boolean };
+export type CombatSfxState = { seeded: boolean; derived: Record<string, number>; server: Record<string, number>; pickup?: boolean; pickupAt?: number };
+/** After an item pickup only the pickup cue plays for this long: the pickup frame (and the next few) can also trip the
+ *  shot / wall-hit / explosion detectors, which was heard as a "shot/thump" on top of the blip. */
+export const PICKUP_QUIET_MS = 250;
 export const createCombatSfxState = (): CombatSfxState => ({ seeded: false, derived: {}, server: {} });
 /** Shared dedup gate (records into `st`). Server play of T: recorded, dropped if derived T played within PKT_AUDIO_DEDUP_MS.
  *  Derived T: dropped before the first post-reset frame, inside its min interval, or if the server played T within the window. */
 export function combatGate(st: CombatSfxState, token: string | null, nowMs: number, from: "server" | "derived"): token is string {
   if (!token) return false;   // unmapped PKT_AUDIO: ignored, dedup state untouched
+  if (token !== "item.pickup" && st.pickupAt !== undefined && nowMs - st.pickupAt < PICKUP_QUIET_MS) return false;   // pickup: only the blip
   const since = (m: Record<string, number>) => nowMs - (m[token] ?? -1e9);
   if (from === "server") { st.server[token] = nowMs; return since(st.derived) >= PKT_AUDIO_DEDUP_MS; }
   if (!st.seeded || since(st.derived) < (COMBAT_MIN_INTERVAL_MS[token] ?? 0) || since(st.server) < PKT_AUDIO_DEDUP_MS) return false;
@@ -130,17 +136,27 @@ function combatCounts(f: Frame, selfId: number) {
 /** Frame delta -> combat tokens (priority-ordered, capped, gated). No prev frame / first frame after reset: baseline, emits nothing. */
 export function deriveCombatSignals(prev: Frame | null, curr: Frame, selfId: number, state: CombatSfxState, nowMs: number) {
   const st: CombatSfxState = { seeded: true, derived: { ...state.derived }, server: { ...state.server } }, tokens: { token: string; scale?: number }[] = [];
+  if (state.pickupAt !== undefined) st.pickupAt = state.pickupAt;
   if (!prev || !state.seeded) return { state: st, tokens };
+  if (state.pickup) st.pickupAt = nowMs;
   const p = prev.self, s = curr.self, a = combatCounts(prev, selfId), b = combatCounts(curr, selfId), both = !!p && !!s;
+  const exploded = (!!p && !s) || (!!a && !!b && b.wreck > a.wreck);
   const want: Record<string, boolean> = {
     // death edge, or a new wreck near us
-    "ship.explode": (!!p && !s) || (!!a && !!b && b.wreck > a.wreck),   // death or a new wreck near us. NOT a spark-count burst: our own thrust exhaust is sparks, and it crossed the threshold ~0.1 s after every thrust press
+    "ship.explode": exploded,   // death or a new wreck near us. NOT a spark-count burst: our own thrust exhaust is sparks, and it crossed the threshold ~0.1 s after every thrust press
     // damage counter rose, or a velocity snap without a position jump (respawn / wormhole jumps excluded)
-    "ship.wall_hit": curr.damaged > prev.damaged || (both && Math.hypot(s!.x - p!.x, s!.y - p!.y) <= TELEPORT && Math.hypot(s!.vx - p!.vx, s!.vy - p!.vy) > WALL_DV),
+    // ...but not on a frame that also explodes: a death / nearby blast jolts our velocity, and the wall-hit thud on top of
+    // ship.explode made explosions sound short and high-pitched (logged on the local 4.5.5 server: both fired on the same frame)
+    "ship.wall_hit": !exploded && (curr.damaged > prev.damaged || (both && Math.hypot(s!.x - p!.x, s!.y - p!.y) <= TELEPORT && Math.hypot(s!.vx - p!.vx, s!.vy - p!.vy) > WALL_DV)),
     "ship.shield": !!a && !!b && b.shield && !a.shield,
     "weapon.fire": !!a && !!b && b.shots > a.shots,   // more shots near us: our muzzle (distant enemy fire is out of range)
     "item.pickup": !!state.pickup };   // queued by onPickup; consumed this frame whether or not it wins a slot
-  for (const t of COMBAT_TOKENS) if (want[t] && tokens.length < MAX_COMBAT_TOKENS_PER_FRAME && combatGate(st, t, nowMs, "derived")) tokens.push({ token: t });
+  if (state.pickup) {   // a pickup plays only its own cue
+    if (combatGate(st, "item.pickup", nowMs, "derived")) tokens.push({ token: "item.pickup" });
+    return { state: st, tokens };
+  }
+  const quiet = st.pickupAt !== undefined && nowMs - st.pickupAt < PICKUP_QUIET_MS;
+  for (const t of COMBAT_TOKENS) if (want[t] && !quiet && tokens.length < MAX_COMBAT_TOKENS_PER_FRAME && combatGate(st, t, nowMs, "derived")) tokens.push({ token: t });
   return { state: st, tokens };
 }
 /** Ogg Opus plays everywhere except Safari/WebKit; those get the `.mp3` twin of every `.ogg` asset. Headless (no Audio): keep ogg. */
@@ -162,9 +178,15 @@ export class AudioEngine {
   private stems: AudioBufferSourceNode[] = []; private stemGen = 0;   // bumped on every stop: late loads must not start
   private voices = new Set<AudioScheduledSourceNode>(); private thrustVoice: { gain: GainNode; nodes: AudioNode[]; sample?: boolean; target: number } | null = null;
   private thrustTail: { voice: { gain: GainNode; nodes: AudioNode[]; sample?: boolean; target: number }; timer: ReturnType<typeof setTimeout> } | null = null;   // released voice still fading out: a re-press resumes it
-  private thrustWanted = false; opus = opusSupported();   // false → fetch the .mp3 twin of every .ogg
+  private thrustWanted = false;
+  private beam: { gain: GainNode; nodes: AudioNode[]; src: AudioScheduledSourceNode; sample: boolean; level: number } | null = null;
+  private beamWanted: BeamLevel = { active: false, own: false, level: 0 }; private beamTail: ReturnType<typeof setTimeout> | null = null;
+  private beamStarts = 0; beamActive() { return this.beam !== null; } beamStartCount() { return this.beamStarts; }
+  opus = opusSupported();   // false → fetch the .mp3 twin of every .ogg
   constructor(public prefs: AudioPrefs, private base = audioBaseUrl(globalThis.location?.href ?? "http://localhost/")) {}
-  resolveAssetUrl(src: string, pack = this.pack) { return new URL(`${pack?.id}/${assetName(src, this.opus)}`, this.base).href; }
+  resolveAssetUrl(src: string, pack = this.pack) { const u = new URL(`${pack?.id}/${assetName(src, this.opus)}`, this.base); if (this.assetVersion) u.searchParams.set("v", this.assetVersion); return u.href; }
+  /** Cache-busting tag (the client version) appended to pack asset URLs: audio files keep their names across releases. */
+  assetVersion = AUDIO_ASSET_VERSION;
   /** Call from a user gesture: browsers only start audio after one. */
   unlock() {
     if (!this.prefs.enabled) return;   // opt-in: nothing constructs an AudioContext until the pilot enables effects
@@ -179,9 +201,9 @@ export class AudioEngine {
   }
   setPrefs(p: AudioPrefs) {
     const wasEnabled = this.prefs.enabled; this.prefs = p;
-    if (!p.enabled) { if (wasEnabled) this.shutdown(); else this.stopThrust(false); return; }
+    if (!p.enabled) { if (wasEnabled) this.shutdown(); else { this.stopThrust(false); this.stopBeam(false); } return; }
     if (this.master) this.master.gain.value = p.muted ? 0 : p.volume;
-    if (p.muted) this.stopThrust(); else this.startThrustIfReady();
+    if (p.muted) { this.stopThrust(); this.stopBeam(false); } else { this.startThrustIfReady(); this.startBeamIfReady(); }
   }
   /** Settings "Test" button: one short sample at the current volume (call from a user gesture). False when nothing can be heard (off, muted, no pack yet). */
   preview(): boolean {
@@ -245,7 +267,7 @@ export class AudioEngine {
   }
   /** Runtime disable: silence every voice, close the context, and stay off until the pilot enables effects again. */
   private shutdown() {
-    this.stopThrust(false); this.stopStems();
+    this.stopThrust(false); this.stopBeam(false); this.stopStems();
     for (const v of [...this.voices]) { try { v.stop(); } catch {} try { v.disconnect(); } catch {} }
     this.voices.clear();
     const c = this.ctx; this.ctx = null; this.master = undefined; this.buses = {}; this.stemBus = undefined;
@@ -268,6 +290,56 @@ export class AudioEngine {
   private track(v: AudioScheduledSourceNode) {
     this.voices.add(v); v.onended = () => { this.voices.delete(v); try { v.disconnect(); } catch {} };
   }
+  /** Tractor/pressor beam state for this frame (from beamLevel). Starts the looping buzz when a beam appears, follows its level,
+   *  and stops it BEAM_HOLD_MS after the last frame that showed a beam (bridges single dropped frames without a restart). */
+  setBeam(b: BeamLevel) {
+    this.beamWanted = b;
+    if (b.active) {
+      if (this.beamTail) { clearTimeout(this.beamTail); this.beamTail = null; }
+      if (!this.beam) this.startBeamIfReady(); else this.rampBeam(b.level);
+    } else if (this.beam && !this.beamTail) {
+      this.beamTail = setTimeout(() => { this.beamTail = null; if (!this.beamWanted.active) this.stopBeam(); }, AudioEngine.BEAM_HOLD_MS);
+    }
+  }
+  private static readonly BEAM_HOLD_MS = 120;
+  private static readonly BEAM_FADE_S = 0.08;
+  private static readonly BEAM_GAIN = 0.5;   // own ship involved; others are scaled by beamLevel()
+  private beamTarget(level: number) { const tok = this.pack?.tokens["ship.tractor"]; return AudioEngine.BEAM_GAIN * (tok?.gain ?? 1) * Math.max(0, Math.min(1, level)); }
+  private rampBeam(level: number) {
+    const v = this.beam, c = this.ctx; if (!v || !c || Math.abs(v.level - level) < 0.01) return;
+    v.level = level; const t = c.currentTime, g = v.gain.gain;
+    try { g.cancelScheduledValues(t); g.setValueAtTime(Math.max(0, g.value), t); g.linearRampToValueAtTime(this.beamTarget(level), t + 0.06); } catch {}
+  }
+  private startBeamIfReady() {
+    if (this.beam || !this.beamWanted.active || !this.prefs.enabled || this.prefs.muted) return;
+    const c = this.ctx, out = this.buses.world; if (!c || !out) return;
+    const tok = this.pack?.tokens["ship.tractor"], loop = tok?.srcs.length ? this.buffers.get(this.resolveAssetUrl(tok.srcs[0])) : null;
+    const t0 = c.currentTime, g = c.createGain(), target = this.beamTarget(this.beamWanted.level);
+    g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(target, t0 + AudioEngine.BEAM_FADE_S); g.connect(out);
+    if (loop) {
+      const src = c.createBufferSource(); src.buffer = loop; src.loop = true; src.connect(g);
+      this.beam = { gain: g, nodes: [src, g], src, sample: true, level: this.beamWanted.level }; try { src.start(t0); } catch {}
+    } else {   // fallback: soft 92 Hz buzz (triangle + a quiet fifth) until the loop decodes
+      const o = c.createOscillator(), o2 = c.createOscillator(), lp = c.createBiquadFilter(), g2 = c.createGain();
+      o.type = "triangle"; o.frequency.value = 92; o2.type = "sine"; o2.frequency.value = 276; g2.gain.value = 0.3;
+      lp.type = "lowpass"; lp.frequency.value = 1500;
+      o.connect(lp); o2.connect(g2); g2.connect(lp); lp.connect(g);
+      this.beam = { gain: g, nodes: [o, o2, g2, lp, g], src: o, sample: false, level: this.beamWanted.level };
+      try { o.start(t0); o2.start(t0); } catch {}
+    }
+    this.beamStarts++;
+  }
+  private stopBeam(fade = true) {
+    if (this.beamTail) { clearTimeout(this.beamTail); this.beamTail = null; }
+    const v = this.beam, c = this.ctx; if (!v) return; this.beam = null;
+    const end = () => { for (const n of v.nodes) { try { (n as AudioScheduledSourceNode).stop?.(); } catch {} try { n.disconnect(); } catch {} } };
+    if (!c || !fade) { end(); return; }
+    const t = c.currentTime, g = v.gain.gain;
+    try { g.cancelScheduledValues(t); g.setValueAtTime(Math.max(0, g.value), t); g.linearRampToValueAtTime(0, t + AudioEngine.BEAM_FADE_S); } catch {}
+    setTimeout(end, (AudioEngine.BEAM_FADE_S + 0.05) * 1000);
+  }
+  /** Quiet, pitch-jittered tink for a bouncing item/mine/ball; `scale` falls with distance from our ship. */
+  playBounce(scale: number) { this.play("item.bounce", Math.max(0, Math.min(1, scale))); }
   setSnapshot(name: string) {
     const s = this.pack?.snapshots?.[name]; this.snapshot = name; if (!s || !this.ctx) return;
     const t = this.ctx.currentTime;
@@ -276,7 +348,7 @@ export class AudioEngine {
   }
   play(name: string, scale = 1) {
     const tok = this.pack?.tokens[name], c = this.ctx; if (!tok || !c || !this.prefs.enabled || this.prefs.muted) return;
-    if (name === "ship.thrust" && tok.srcs.length) return;   // the sample is a long engine loop: only setThrust() drives it, never a one-shot
+    if ((name === "ship.thrust" || name === "ship.tractor") && tok.srcs.length) return;   // long loops: only setThrust() / setBeam() drive them, never a one-shot   // the sample is a long engine loop: only setThrust() drives it, never a one-shot
     const now = performance.now(); if (now - (this.last.get(name) ?? -1e9) < (tok.cooldownMs ?? 0)) return; this.last.set(name, now);
     const i = this.rr.get(name) ?? 0; this.rr.set(name, i + 1);
     const g = c.createGain(); g.gain.value = scale * (tok.gain ?? 1) * (1 + (Math.random() * 2 - 1) * (tok.gainJitter ?? 0));
@@ -297,12 +369,80 @@ export class AudioEngine {
       this.loading.set(url, pr); return pr;
     };
     for (const t of Object.values(p.tokens)) t.srcs.forEach(fetchBuf);
-    const th = p.tokens["ship.thrust"]; if (th?.srcs.length) void fetchBuf(th.srcs[0]).then(b => { if (b && this.pack === p) this.upgradeThrust(); });   // a failed load keeps the synth voice running
+    const th = p.tokens["ship.thrust"]; if (th?.srcs.length) void fetchBuf(th.srcs[0]).then(b => { if (b && this.pack === p) this.upgradeThrust(); });
+    const tb = p.tokens["ship.tractor"]; if (tb?.srcs.length) void fetchBuf(tb.srcs[0]).then(b => {   // swap a fallback buzz for the decoded loop
+      if (b && this.pack === p && this.beam && !this.beam.sample) { this.stopBeam(false); this.startBeamIfReady(); } });   // a failed load keeps the synth voice running
     const stems = Object.values(p.stems ?? {}); if (!stems.length) return;
     Promise.all(stems.map(s => fetchBuf(s.src))).then(bufs => {   // start together so stems stay in sync
       if (this.pack !== p || this.stemGen !== gen) return;   // pack switched or stems stopped (leave) while loading
       const at = c.currentTime + 0.1;
       bufs.forEach((b, k) => { if (!b) return; const s = c.createBufferSource(); s.buffer = b; s.loop = stems[k].loop ?? true; s.connect(this.stemBus!); s.start(at); this.stems.push(s); });
     });
+  }
+}
+
+// ---- 0.5.23: tractor/pressor beams and bouncing items (pure detectors, unit-tested) ----
+export type BeamLevel = { active: boolean; own: boolean; level: number };
+/** Tractor/pressor beams on screen, from PKT_CONNECTOR entries whose 5th field (tractor flag) is set. The server sends three
+ *  lines per beam, from the three corners of the target ship to the beam source (a ship, or a cannon). The ball connector uses
+ *  the same packet with the flag clear and is ignored. `own`: our ship is the target or the source (an endpoint within ~40 px). */
+export function beamLevel(f: Pick<Frame, "connector" | "self">): BeamLevel {
+  const beams = f.connector.filter(c => !!c[4]);
+  if (!beams.length) return { active: false, own: false, level: 0 };
+  const s = f.self; if (!s) return { active: true, own: false, level: 0.25 };
+  const vw = s.viewW || 1024, vh = s.viewH || 768, half = Math.hypot(vw, vh) / 2;
+  let own = false, best = Infinity;
+  for (const c of beams) {
+    const d0 = Math.hypot(c[0] - s.x, c[1] - s.y), d1 = Math.hypot(c[2] - s.x, c[3] - s.y);
+    if (Math.min(d0, d1) < 40) own = true;
+    const mx = (c[0] + c[2]) / 2, my = (c[1] + c[3]) / 2;
+    best = Math.min(best, Math.hypot(mx - s.x, my - s.y));
+  }
+  if (own) return { active: true, own: true, level: 1 };
+  const far = Math.min(1, best / half);   // elsewhere on screen: quieter, fading with distance
+  return { active: true, own: false, level: 0.45 - 0.25 * far };
+}
+/** Tracks moving items / mines / balls between frames and reports wall bounces: an object whose velocity along x or y reverses
+ *  (sign flip, both speeds at least MIN_SPEED px/frame) or turns sharply. Objects carry no id, so each is matched to the nearest
+ *  same-kind object in the previous frame. Rate limits: one sound per object every PER_OBJECT_MS, and at most one every GLOBAL_MS. */
+type Obj = { x: number; y: number; k: string };
+type Track = { x: number; y: number; vx: number; vy: number; k: string; id: number; seen: number };
+export type Bounce = { x: number; y: number; scale: number };
+export class BounceTracker {
+  static readonly MIN_SPEED = 1.2;
+  static readonly PER_OBJECT_MS = 350;
+  static readonly GLOBAL_MS = 90;
+  private tracks: Track[] = []; private nextId = 1; private lastObj = new Map<number, number>(); private lastAny = -1e9; private t = 0;
+  reset() { this.tracks = []; this.lastObj.clear(); this.lastAny = -1e9; }
+  update(f: Pick<Frame, "items" | "mines" | "balls" | "self">, nowMs: number): Bounce[] {
+    this.t++;
+    const objs: Obj[] = [...f.items.map(o => ({ x: o.x, y: o.y, k: "i" + o.type })), ...f.mines.map(o => ({ x: o.x, y: o.y, k: "m" })), ...f.balls.map(o => ({ x: o.x, y: o.y, k: "b" }))];
+    const prev = this.tracks, used = new Set<number>(), next: Track[] = [];
+    const out: Bounce[] = [];
+    const s = f.self;
+    for (const o of objs) {
+      let bi = -1, bd = 45;   // max px an object can move between frames and still be the same object
+      prev.forEach((p, i) => { if (used.has(i) || p.k !== o.k) return; const d = Math.hypot(p.x + p.vx - o.x, p.y + p.vy - o.y); if (d < bd) { bd = d; bi = i; } });
+      if (bi < 0) { next.push({ x: o.x, y: o.y, vx: 0, vy: 0, k: o.k, id: this.nextId++, seen: this.t }); continue; }
+      used.add(bi); const p = prev[bi], vx = o.x - p.x, vy = o.y - p.y;
+      const M = BounceTracker.MIN_SPEED;
+      const revX = Math.abs(p.vx) >= M && Math.abs(vx) >= M * 0.5 && Math.sign(vx) === -Math.sign(p.vx);
+      const revY = Math.abs(p.vy) >= M && Math.abs(vy) >= M * 0.5 && Math.sign(vy) === -Math.sign(p.vy);
+      const sp0 = Math.hypot(p.vx, p.vy), sp1 = Math.hypot(vx, vy);
+      const turn = sp0 >= M && sp1 >= M && (p.vx * vx + p.vy * vy) / (sp0 * sp1) < 0.3;   // > ~72 degrees
+      const jumped = Math.hypot(vx, vy) > 60;   // wrap / teleport, not a bounce
+      const tr: Track = { x: o.x, y: o.y, vx, vy, k: o.k, id: p.id, seen: this.t };
+      next.push(tr);
+      if (!(revX || revY || turn) || jumped || !s) continue;
+      const vw = s.viewW || 1024, vh = s.viewH || 768;
+      if (o.x < 0 || o.y < 0 || o.x > vw || o.y > vh) continue;   // on screen only
+      if (nowMs - (this.lastObj.get(p.id) ?? -1e9) < BounceTracker.PER_OBJECT_MS || nowMs - this.lastAny < BounceTracker.GLOBAL_MS) continue;
+      this.lastObj.set(p.id, nowMs); this.lastAny = nowMs;
+      const d = Math.hypot(o.x - s.x, o.y - s.y), half = Math.hypot(vw, vh) / 2;
+      out.push({ x: o.x, y: o.y, scale: Math.max(0.15, 1 - 0.85 * Math.min(1, d / half)) });
+    }
+    this.tracks = next;
+    for (const [id, t] of this.lastObj) if (nowMs - t > 5000) this.lastObj.delete(id);
+    return out;
   }
 }
