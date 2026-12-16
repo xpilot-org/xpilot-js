@@ -20,7 +20,7 @@ export type AudioPackManifest = { id: string; name: string; extends?: string;
   server?: Record<string, string | null> };
 export const DEFAULT_PACK = "vector-arcade";
 /** Release tag appended to audio asset URLs (?v=) so a new release never plays a cached older sample. Keep equal to package.json. */
-export const AUDIO_ASSET_VERSION = "0.5.26";
+export const AUDIO_ASSET_VERSION = "0.5.27";
 
 /** Flatten the `extends` chain (cycle-safe); a child's entries override its bases'. Unknown id → the default pack. */
 export function resolveAudioPack(id: string, packs: Record<string, AudioPackManifest>): AudioPackManifest | null {
@@ -89,23 +89,21 @@ export function audioControls(audio: AudioEngine, packs: Record<string, AudioPac
 export const isMuteShortcut = (e: { code: string; repeat?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }, typing: boolean, enabled = true) =>
   enabled && e.code === "F9" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !typing;
 
-// alive / everAlive: respawn edge (not the first spawn after joining); fuelPulseAt: last low-fuel pulse (ms)
-export type AudioState = { ballState: "none" | "team" | "enemy"; lowFuel: boolean; highSpeed: boolean; locked: boolean; alive?: boolean; everAlive?: boolean; fuelPulseAt?: number };
+// alive / everAlive: respawn edge (not the first spawn after joining)
+export type AudioState = { ballState: "none" | "team" | "enemy"; lowFuel: boolean; highSpeed: boolean; locked: boolean; alive?: boolean; everAlive?: boolean };
 export const AUDIO_IDLE: AudioState = { ballState: "none", lowFuel: false, highSpeed: false, locked: false };
-/** While fuel stays below 20% the low-fuel cue repeats this often (a quiet pulse, not a one-off). */
-export const LOW_FUEL_PULSE_MS = 3000;
 /** Game state → audio state + one-shot tokens on rising edges (steady states never re-fire). */
-export function deriveAudioSignals(frame: Pick<Frame, "self" | "balls">, players: Map<number, Pick<Player, "team">>, prev: AudioState, selfId = -1, nowMs = 0) {
+export function deriveAudioSignals(frame: Pick<Frame, "self" | "balls">, players: Map<number, Pick<Player, "team">>, prev: AudioState, selfId = -1) {
   const s = frame.self, myTeam = players.get(selfId)?.team;
   let ballState: AudioState["ballState"] = "none";
   for (const b of frame.balls) { const t = players.get(b.id)?.team; if (t == null) continue; if (t === myTeam) { ballState = "team"; break; } ballState = "enemy"; }
   const state: AudioState = { ballState, lowFuel: !!s && s.fuelMax > 0 && s.fuelSum / s.fuelMax < 0.2,
-    highSpeed: !!s && Math.hypot(s.vx, s.vy) >= 18, locked: !!s && s.lockId >= 0, alive: !!s, everAlive: !!prev.everAlive || !!s, fuelPulseAt: prev.fuelPulseAt };
+    highSpeed: !!s && Math.hypot(s.vx, s.vy) >= 18, locked: !!s && s.lockId >= 0, alive: !!s, everAlive: !!prev.everAlive || !!s };
   const tokens: string[] = [];
   if (s && !prev.alive && prev.everAlive) tokens.push("ship.respawn");   // back after a death (the first spawn after joining stays quiet)
   if (ballState !== prev.ballState && ballState !== "none") tokens.push(ballState === "team" ? "ball.team_pickup" : "ball.enemy_pickup");
   if (prev.ballState === "team" && ballState !== "team") tokens.push("ball.lost");   // our team no longer holds the ball
-  if (state.lowFuel && (!prev.lowFuel || nowMs - (prev.fuelPulseAt ?? -1e9) >= LOW_FUEL_PULSE_MS)) { tokens.push("hud.low_fuel"); state.fuelPulseAt = nowMs; }
+  if (state.lowFuel && !prev.lowFuel) tokens.push("hud.low_fuel");
   // ship.high_speed is deliberately not played: accelerating on thrust crosses the speed threshold ~0.75 s after every press, and its whoosh
   // was heard as an "explosion" after thrust. The state flag is still tracked.
   if (state.locked && !prev.locked) tokens.push("hud.lock");
