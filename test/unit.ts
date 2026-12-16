@@ -1816,7 +1816,9 @@ test("0.5.24 review fixes: explosion tokens share one dedup key; effects toggle 
 });
 
 const fakeAC = () => {
-  const param = (v = 1) => ({ value: v, cancelScheduledValues() {}, setValueAtTime(x: number) { this.value = x; }, setTargetAtTime(x: number) { this.value = x; }, exponentialRampToValueAtTime() {}, linearRampToValueAtTime(x: number) { this.value = x; } });
+  // setTargetAtTime: the value heads to the earliest scheduled target (later ones, e.g. a duck's recovery, are still in the future)
+  const param = (v = 1) => ({ value: v, _t: undefined as number | undefined, cancelScheduledValues() { this._t = undefined; }, setValueAtTime(x: number) { this.value = x; },
+    setTargetAtTime(x: number, t0: number) { if (this._t === undefined || t0 <= this._t) { this.value = x; this._t = t0; } }, exponentialRampToValueAtTime() {}, linearRampToValueAtTime(x: number) { this.value = x; } });
   const node = (extra: any = {}) => ({ connect(d: any) { (this as any).out = d; }, disconnect() {}, ...extra });
   return class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node();
     createGain() { return node({ gain: param() }); } createOscillator() { return node({ type: "sine", frequency: param(), start() {}, stop() { (this as any).stopped = true; } }); }

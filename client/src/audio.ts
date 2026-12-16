@@ -417,7 +417,7 @@ export class AudioEngine {
   private applyMix() {
     const m = clampMix(this.prefs.mix), t = this.ctx?.currentTime ?? 0;
     for (const [k, v] of [["effects", m.effects], ["ui", m.ui], ["engine", m.engine], ["texture", m.engine]] as const) {
-      const g = this.cats[k]?.gain; if (!g) continue; try { g.setTargetAtTime(v, t, 0.03); } catch {} g.value = v; }
+      const g = this.cats[k]?.gain; if (!g) continue; try { g.setTargetAtTime(v, t, 0.03); } catch { g.value = v; } }
   }
   private register(src: AudioScheduledSourceNode, g: GainNode, name: string, prio: number, t: number) {
     const v = { src, g, name, prio, t }; this.live.push(v);
@@ -434,7 +434,7 @@ export class AudioEngine {
     const t = c.currentTime, now = t < this.duckUntil ? this.duckDepth : 1 - (1 - this.duckDepth) * Math.exp(-(t - this.duckUntil) / 0.5);
     if (lvl > now) return;   // shallower than where the bus is now (holding, or still recovering from a deeper duck); an equal one extends the hold
     this.duckDepth = lvl; this.duckUntil = t + 0.4;
-    for (const d of [this.duckFx, this.duckEng]) { if (!d) continue; try { d.gain.cancelScheduledValues(t); d.gain.setTargetAtTime(lvl, t, 0.02); d.gain.setTargetAtTime(1, t + 0.4, 0.5); } catch {} d.gain.value = lvl; }
+    for (const d of [this.duckFx, this.duckEng]) { if (!d) continue; try { d.gain.cancelScheduledValues(t); d.gain.setTargetAtTime(lvl, t, 0.02); d.gain.setTargetAtTime(1, t + 0.4, 0.5); } catch { d.gain.value = lvl; } }
   }
   // ---- spark crackle (texture bus) ----
   private crackle: { src: AudioBufferSourceNode; g: GainNode } | null = null; private crackleBuf: AudioBuffer | null = null; private crackleLvl = 0; private crackleIdleAt = 0;
@@ -451,8 +451,7 @@ export class AudioEngine {
       src.connect(g); g.connect(out); try { src.start(); } catch {} this.crackle = { src, g };
     }
     const v = this.crackle; if (!v) return;
-    const t = c.currentTime; try { v.g.gain.setTargetAtTime(l * AudioEngine.CRACKLE_GAIN, t, 0.08); v.src.playbackRate.setTargetAtTime(0.7 + 0.8 * l, t, 0.1); } catch {}
-    v.g.gain.value = l * AudioEngine.CRACKLE_GAIN;
+    const t = c.currentTime; try { v.g.gain.setTargetAtTime(l * AudioEngine.CRACKLE_GAIN, t, 0.08); v.src.playbackRate.setTargetAtTime(0.7 + 0.8 * l, t, 0.1); } catch { v.g.gain.value = l * AudioEngine.CRACKLE_GAIN; }
     if (l > 0) this.crackleIdleAt = 0; else if (!this.crackleIdleAt) this.crackleIdleAt = performance.now(); else if (performance.now() - this.crackleIdleAt > 1500) this.stopCrackle();
   }
   /** Leave / map change: silence the crackle and forget its level. */
