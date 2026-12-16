@@ -167,6 +167,33 @@
         "freq": 990,
         "dur": 0.1
       }
+    },
+    "ship.tractor": {
+      "srcs": [
+        "ship.tractor.loop.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.8,
+      "synth": {
+        "wave": "triangle",
+        "freq": 92,
+        "dur": 0.2
+      }
+    },
+    "item.bounce": {
+      "srcs": [
+        "item.bounce.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.35,
+      "pitchJitter": 0.12,
+      "gainJitter": 0.08,
+      "cooldownMs": 60,
+      "synth": {
+        "wave": "triangle",
+        "freq": 620,
+        "dur": 0.08
+      }
     }
   }
 }
