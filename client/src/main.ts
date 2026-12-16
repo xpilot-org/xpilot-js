@@ -322,7 +322,7 @@ async function join() {
     audioCannons = audioMap ? audioMap.cannons.map(k => ({ x: (k.bx + 0.5) * GameMap.BLOCK, y: (k.by + 0.5) * GameMap.BLOCK })) : []; audioMapW = audioMap?.wrap ? audioMap.X * GameMap.BLOCK : 0; audioMapH = audioMap?.wrap ? audioMap.Y * GameMap.BLOCK : 0; R.setMap(m); dbg.map = m.setup.name; audioCtl.setup = m.setup; audio.setPack(resolveAudioPack(selectAudioPack(m.setup, audioPacks, audio.prefs.pack), audioPacks)); combatSfx = createCombatSfxState(); bounceTracker.reset(); audio.setBeam({ active: false, own: false, level: 0 }); audio.resetCrackle(); };
   c.onFrame = f => {
     prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f);
-    const sig = deriveAudioSignals(f, c.players, audioState, c.selfId, performance.now()); audioState = sig.state;
+    const sig = deriveAudioSignals(f, c.players, audioState, c.selfId); audioState = sig.state;
     sig.tokens.forEach(t => audio.play(t === "ship.respawn" && performance.now() - roundEndAt < 20000 ? (roundEndAt = -1e9, "round.start") : t));   // first spawn after a round end = round start
     const cs = deriveCombatSignals(prev, f, c.selfId, combatSfx, performance.now()); combatSfx = cs.state; cs.tokens.forEach(t => audio.play(t.token, t.scale));
     if (!prev) bounceTracker.reset();

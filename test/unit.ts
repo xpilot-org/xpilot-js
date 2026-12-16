@@ -27,7 +27,7 @@ import {
   pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
-import { audioControls, roarNoise, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, serverShipContact, legacyAudioToken, serverSoundToken, SERVER_SOUND_NAMES, DEFAULT_SERVER_MAP, SERVER_COVERED_TOKENS, DEDUP_KEY, explosionSize, chooseVoice, tokenPriority, sparkWallHits, crackleLevel, crackleGrains, clampMix, DUCK_LEVEL, CRACKLE_FULL, serverEventPan, LOW_FUEL_PULSE_MS, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
+import { audioControls, roarNoise, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, serverShipContact, legacyAudioToken, serverSoundToken, SERVER_SOUND_NAMES, DEFAULT_SERVER_MAP, SERVER_COVERED_TOKENS, DEDUP_KEY, explosionSize, chooseVoice, tokenPriority, sparkWallHits, crackleLevel, crackleGrains, clampMix, DUCK_LEVEL, CRACKLE_FULL, serverEventPan, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
   COMBAT_TOKENS, MAX_COMBAT_TOKENS_PER_FRAME, PKT_AUDIO_DEDUP_MS, combatGate, createCombatSfxState, deriveCombatSignals, beamLevel, BounceTracker, AUDIO_ASSET_VERSION } from "../client/src/audio";
 import "./infinity";
 
@@ -1971,17 +1971,63 @@ test("0.5.26 palette: every classic server sound is mapped (only the client-play
   assert.ok(new Set(Object.values(va.server!).filter(Boolean)).size >= 20, "a real palette, not one blip for everything");
   assert.ok(fs.existsSync("tools/gen-palette.py"));
 });
-test("0.5.26 game-state cues: respawn (not the first spawn), ball lost, low-fuel pulse every 3 s", () => {
+test("game-state cues: respawn, ball lost, and transitions to low fuel", () => {
   const players = new Map([[7, { team: 1 }], [8, { team: 1 }], [9, { team: 2 }]]);
   const me = (o: any = {}) => ({ x: 0, y: 0, vx: 0, vy: 0, fuelSum: 900, fuelMax: 1000, lockId: -1, ...o });
-  let st = AUDIO_IDLE; const run = (self: any, balls: any[] = [], now = 0) => { const r = deriveAudioSignals({ self, balls } as any, players, st, 7, now); st = r.state; return r.tokens; };
+  let st = AUDIO_IDLE; const run = (self: any, balls: any[] = []) => { const r = deriveAudioSignals({ self, balls } as any, players, st, 7); st = r.state; return r.tokens; };
   assert.deepEqual(run(me()), [], "first spawn after joining: quiet"); run(null);
   assert.deepEqual(run(me()), ["ship.respawn"]);
   assert.deepEqual(run(me(), [{ id: 8 }]), ["ball.team_pickup"]); assert.deepEqual(run(me(), []), ["ball.lost"]);
   assert.deepEqual(run(me(), [{ id: 9 }]), ["ball.enemy_pickup"]); assert.deepEqual(run(me(), []), [], "enemy losing it is not our loss");
-  assert.deepEqual(run(me({ fuelSum: 100 }), [], 1000), ["hud.low_fuel"]); assert.deepEqual(run(me({ fuelSum: 100 }), [], 2000), []);
-  assert.deepEqual(run(me({ fuelSum: 100 }), [], 1000 + LOW_FUEL_PULSE_MS), ["hud.low_fuel"], "pulse");
+  assert.deepEqual(run(me({ fuelSum: 100 })), ["hud.low_fuel"]);
+  assert.deepEqual(run(me({ fuelSum: 100 })), []);
+  assert.deepEqual(run(me()), []);
+  assert.deepEqual(run(me({ fuelSum: 100 })), ["hud.low_fuel"], "warn again after refueling");
   const main = fs.readFileSync("client/src/main.ts", "utf8"); assert.match(main, /"round\.start"/);
+});
+test("ambient silence: full-fuel idle starts no voices and low fuel only plays on entry", () => {
+  const starts: string[] = [];
+  const FakeContext = fakeAC();
+  class RecordingContext extends FakeContext {
+    createOscillator() {
+      const oscillator = super.createOscillator();
+      return { ...oscillator, start() { starts.push("one-shot"); } };
+    }
+    createBufferSource() {
+      const source = super.createBufferSource();
+      return { ...source, start() { starts.push(this.loop ? "loop" : "one-shot"); } };
+    }
+  }
+  const saved = globalThis.AudioContext;
+  globalThis.AudioContext = RecordingContext as unknown as typeof AudioContext;
+  try {
+    const engine = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/");
+    engine.setPack({ id: "test", name: "Test", tokens: {
+      "hud.low_fuel": { srcs: [], bus: "hud", synth: { wave: "sine", freq: 880, dur: 0.1 } },
+    } });
+    engine.unlock();
+    let state = AUDIO_IDLE;
+    const self = { x: 0, y: 0, vx: 0, vy: 0, lockId: -1, fuelSum: 1000, fuelMax: 1000 };
+    const frame = { self, balls: [] } as Parameters<typeof deriveAudioSignals>[0];
+    const players = new Map([[7, { team: 1 }]]);
+    const run = (now: number) => {
+      (engine.ctx as unknown as RecordingContext).currentTime = now / 1000;
+      const signals = deriveAudioSignals(frame, players, state, 7);
+      state = signals.state;
+      for (const token of signals.tokens) engine.play(token);
+      engine.setThrust(false);
+      engine.setBeam({ active: false, own: false, level: 0 });
+      engine.setCrackle(0);
+    };
+    for (let now = 0; now <= 20_000; now += 50) run(now);
+    assert.deepEqual(starts, [], "no voice or loop during 20 seconds of full-fuel idle");
+
+    self.fuelSum = 100;
+    for (let now = 20_050; now <= 40_050; now += 50) run(now);
+    assert.deepEqual(starts, ["one-shot"], "entering low fuel warns once");
+  } finally {
+    globalThis.AudioContext = saved;
+  }
 });
 test("0.5.26 panning: server volume → distance → the matching on-screen object; centre when at our ship or unsure", () => {
   const self = { x: 1000, y: 1000, viewW: 1000, viewH: 800 } as any;
