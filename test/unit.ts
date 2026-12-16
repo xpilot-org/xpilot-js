@@ -27,7 +27,7 @@ import {
   pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
-import { audioControls, roarNoise, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, serverSoundToken, SERVER_SOUND_NAMES, DEFAULT_SERVER_MAP, SERVER_COVERED_TOKENS, explosionSize, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
+import { audioControls, roarNoise, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, serverSoundToken, SERVER_SOUND_NAMES, DEFAULT_SERVER_MAP, SERVER_COVERED_TOKENS, DEDUP_KEY, explosionSize, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
   COMBAT_TOKENS, MAX_COMBAT_TOKENS_PER_FRAME, PKT_AUDIO_DEDUP_MS, combatGate, createCombatSfxState, deriveCombatSignals, beamLevel, BounceTracker, AUDIO_ASSET_VERSION } from "../client/src/audio";
 import "./infinity";
 
@@ -1801,4 +1801,16 @@ test("0.5.24 request audio: PLAY asks for PKT_AUDIO only while effects are on; t
   assert.match(src, /REQUEST_AUDIO\)\.c\(this\.wantAudio \? 1 : 0\)/); assert.match(src, /setAudio\(on: boolean\)/);
   const main = fs.readFileSync("client/src/main.ts", "utf8");
   assert.match(main, /c\.setAudio\(audio\.prefs\.enabled\)/); assert.match(main, /client\?\.setAudio\(p\.enabled\)/);
+});
+
+test("0.5.24 review fixes: explosion tokens share one dedup key; effects toggle re-learns server audio; REQUEST_AUDIO is repeated", () => {
+  const st = { ...createCombatSfxState(), seeded: true };
+  const me = { x: 500, y: 500, vx: 0, vy: 0, viewW: 1024, viewH: 768, fuelSum: 500, fuelMax: 1000, lockId: -1 };
+  const fr = (o: any = {}) => ({ self: me, ships: [], fastshots: [], debris: [], missiles: [], lasers: [], wreckage: [], damaged: 0, ...o }) as any;
+  const d = deriveCombatSignals(fr(), fr({ self: null }), 7, st, 1000); assert.deepEqual(d.tokens.map(t => t.token), ["ship.explode"]);
+  assert.equal(combatGate(d.state, "explode.cannon", 1100, "server"), false, "a server cannon blast right after the derived guess is the same event");
+  assert.equal(combatGate(d.state, "explode.small", 1000 + PKT_AUDIO_DEDUP_MS + 1, "server"), true);
+  assert.equal(DEDUP_KEY["explode.small"], "ship.explode");
+  const main = fs.readFileSync("client/src/main.ts", "utf8"); assert.match(main, /combatSfx\.serverAudio = undefined/);
+  assert.match(fs.readFileSync("client/src/net/classic.ts", "utf8"), /for \(const ms of \[700, 2000\]\) setTimeout\(send, ms\)/);
 });

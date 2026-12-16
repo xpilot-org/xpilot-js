@@ -359,9 +359,11 @@ const bounceTracker = new BounceTracker();
 const audioPacks: Record<string, AudioPackManifest> = {};
 let audioState = AUDIO_IDLE, combatSfx = createCombatSfxState();
 /** Server sound events seen this session, by classic name (debug / scripted tests: window.__xpAudioEvents). */
+let audioWasEnabled = false;
 const audioEvents: Record<string, number> = {}; (globalThis as any).__xpAudioEvents = audioEvents;
 function renderAudio(p: AudioPrefs) {
-  client?.setAudio(p.enabled);   // server sound events only while effects are on   // the #bar toggle and the Controls overlay mirror the same prefs
+  client?.setAudio(p.enabled);   // server sound events only while effects are on
+  if (p.enabled !== audioWasEnabled) { audioWasEnabled = p.enabled; combatSfx.serverAudio = undefined; }   // re-learn: frame-diff cues cover until the server sends again   // the #bar toggle and the Controls overlay mirror the same prefs
   const b = $("mute"), pct = Math.round(p.volume * 100), sel = $("apack") as HTMLSelectElement;
   b.classList.toggle("hidden", !p.enabled); $("audioopts").classList.toggle("hidden", !p.enabled); ($("aenable") as HTMLInputElement).checked = p.enabled;
   b.textContent = p.muted ? "🔇" : "🔊"; b.classList.toggle("on", p.muted); b.setAttribute("aria-pressed", String(p.muted)); b.title = `${p.muted ? "Unmute" : "Mute"} sound (F9)`;

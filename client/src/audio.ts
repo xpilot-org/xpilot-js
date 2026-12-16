@@ -140,6 +140,9 @@ export function explosionSize(kind: ExplosionKind, level = 1) {
 }
 /** Frame-diff tokens a server that sends PKT_AUDIO already covers: once it has, these heuristics are retired for the connection. */
 export const SERVER_COVERED_TOKENS = ["weapon.fire", "ship.explode", "ship.wall_hit"];
+/** Tokens that are one event for the server/derived dedup gate: the frame-diff guess only knows "an explosion", while the server
+ *  names the object (ship / cannon / small), so all explosion tokens share one dedup key. */
+export const DEDUP_KEY: Record<string, string> = { "explode.cannon": "ship.explode", "explode.small": "ship.explode" };
 /** PKT_AUDIO volume (0–100) → a [0, 1] per-play gain scale. */
 export const legacyAudioScale = (vol: number) => Math.min(1, Math.max(0, vol / 100)) || 0;
 /** Client-side combat SFX from Frame deltas (servers without PKT_AUDIO), deduped against server PKT_AUDIO. Priority order: */
@@ -163,10 +166,10 @@ export function combatGate(st: CombatSfxState, token: string | null, nowMs: numb
   if (from === "server") st.serverAudio = true;   // any PKT_AUDIO, mapped or not: this server reports sound events
   if (!token) return false;   // unmapped PKT_AUDIO: ignored, dedup state untouched
   if (token !== "item.pickup" && (st.pickupPending || (st.pickupAt !== undefined && nowMs - st.pickupAt < PICKUP_QUIET_MS))) {   // pickup: only the blip
-    (from === "server" ? st.server : st.derived)[token] = nowMs; return false;   // remembered, so its dedup partner cannot play right after the window
+    (from === "server" ? st.server : st.derived)[DEDUP_KEY[token] ?? token] = nowMs; return false;   // remembered, so its dedup partner cannot play right after the window
   }
-  const since = (m: Record<string, number>) => nowMs - (m[token] ?? -1e9);
-  if (from === "server") { st.server[token] = nowMs; return since(st.derived) >= PKT_AUDIO_DEDUP_MS; }
+  const key = DEDUP_KEY[token] ?? token, since = (m: Record<string, number>) => nowMs - (m[key] ?? -1e9);
+  if (from === "server") { st.server[key] = nowMs; return since(st.derived) >= PKT_AUDIO_DEDUP_MS; }
   if (!st.seeded || since(st.derived) < (COMBAT_MIN_INTERVAL_MS[token] ?? 0) || since(st.server) < PKT_AUDIO_DEDUP_MS) return false;
   st.derived[token] = nowMs; return true;
 }

@@ -272,7 +272,9 @@ export class ClassicClient {
   wantAudio = false;
   setAudio(on: boolean) {
     if (on === this.wantAudio) return; this.wantAudio = on;
-    if (this.phase === "playing" && this.version >= 0x3250) { this.w.c(PKT.REQUEST_AUDIO).c(on ? 1 : 0); this.flush(); }
+    // REQUEST_AUDIO has no ack: send it now and twice more (the server ignores repeats), so one lost datagram can't leave it stale
+    const send = () => { if (this.wantAudio === on && this.phase === "playing" && this.version >= 0x3250) { this.w.c(PKT.REQUEST_AUDIO).c(on ? 1 : 0); this.flush(); } };
+    send(); for (const ms of [700, 2000]) setTimeout(send, ms);
   }
   private sendVerify() { this.w.c(PKT.VERIFY).s(this.opts.real).s(this.nick).s(this.opts.display); this.flush(); }
   private sendPlay() {
