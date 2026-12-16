@@ -6,8 +6,9 @@ generated (GPL) decaying low rumble underneath, so each explosion lasts ~1.8 s: 
 Input: the pristine shipped samples are read from tools/explosion-src/ (copies of the 0.5.21 files) so reruns are reproducible."""
 import numpy as np, wave, subprocess, os
 sr=48000
-D="/workspace/xpilot-gamepad/xpilot-js/client/public/audio/vector-arcade/"
-SRC="/workspace/xpilot-gamepad/xpilot-js/tools/explosion-src/"
+ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+D=os.path.join(ROOT,"client/public/audio/vector-arcade")+"/"
+SRC=os.path.join(ROOT,"tools/explosion-src")+"/"
 def load(p):
     subprocess.run(["ffmpeg","-loglevel","error","-y","-i",p,"-ac","1","-ar","48000","/tmp/ex.wav"],check=True)
     w=wave.open("/tmp/ex.wav"); return np.frombuffer(w.readframes(w.getnframes()),dtype=np.int16).astype(float)/32768

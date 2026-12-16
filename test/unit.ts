@@ -1228,7 +1228,7 @@ test("audio engine: explosions are capped at 3 concurrent voices and older ones 
     assert.equal(live().length, 3, "fourth explosion drops the oldest");
     assert.ok(!live().includes(first), "oldest removed");
     assert.ok(first.src.stopped, "oldest stopped");
-    const levels = live().map(v => v.gain.gain.value / v.level);
+    const levels = live().map(v => v.duck.gain.value);
     assert.ok(levels[levels.length - 1] === 1, "newest plays at full level");
     assert.ok(levels.slice(0, -1).every(f => f < 1), "older explosions are ducked: " + levels.join(","));
   } finally { g.AudioContext = saved; }
