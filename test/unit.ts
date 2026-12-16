@@ -1915,6 +1915,33 @@ test("0.5.25 mixer engine: category buses follow the mix prefs; voices are cappe
     assert.ok((e as any).duckFx.gain.value < 1 && (e as any).duckEng.gain.value < 1, "ducked under the ship explosion");
   } finally { g.AudioContext = saved; }
 });
+test("cannon debris plays once, and ship and small tails keep their shared rumble", () => {
+  const g = globalThis as any, saved = g.AudioContext; g.AudioContext = fakeAC();
+  try {
+    const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/");
+    e.setPack({ id: "a", name: "a", tokens: {
+      "explode.cannon": { srcs: [], bus: "world", explosion: "cannon" },
+      "ship.explode": { srcs: [], bus: "world", explosion: "ship" },
+      "explode.small": { srcs: [], bus: "world", explosion: "small" },
+    } });
+    e.unlock();
+    e.play("explode.cannon");
+    const cannon = (e as any).rumbles[0].src;
+    const debris: Float32Array = cannon.buffer.getChannelData(0);
+    assert.equal(cannon.loop, false);
+    assert.ok(debris.some(sample => sample !== 0), "the cannon tail is audible");
+    assert.ok(debris.filter(sample => sample !== 0).length < debris.length / 5, "debris is sparse");
+    assert.equal((e as any).duckFx.gain.value, DUCK_LEVEL.cannon);
+    e.play("ship.explode");
+    e.play("explode.small");
+    const [ship, small] = (e as any).rumbles.map((voice: any) => voice.src);
+    assert.equal(cannon.stopped, true, "cannon shares the existing two-tail limit");
+    assert.equal(ship.loop, true);
+    assert.equal(small.loop, true);
+    assert.equal(ship.buffer, small.buffer);
+    assert.notEqual(ship.buffer, cannon.buffer);
+  } finally { g.AudioContext = saved; }
+});
 test("0.5.25 spark crackle: counts sparks at walls, ignores our exhaust while thrusting, smoothed/capped level, own texture bus, stops when idle", () => {
   const self = { x: 1000, y: 1000, vx: 0, vy: 0, viewW: 1024, viewH: 768 } as any;
   // view origin (488, 616); area 0 → a spark at area (2,1) + (10,10) = world (1010, 882) is far from self; (0,0)+(0,0) is (488,616)
