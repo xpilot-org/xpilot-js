@@ -1674,7 +1674,7 @@ test("0.5.23 item pickup: plays only the pickup cue, and nothing else for 250 ms
   const r2 = deriveCombatSignals(noisy, fr({ fastshots: [shot], damaged: 4, self: me({ vx: 9 }) }), 7, r.state, 1100);
   assert.deepEqual(toks(r2), [], "within 250 ms after the pickup: other cues stay quiet");
   const r3 = deriveCombatSignals(noisy, fr({ damaged: 5 }), 7, r2.state, 1300);
-  assert.deepEqual(toks(r3), ["ship.wall_hit"], "after the quiet window, normal cues return");
+  assert.deepEqual(toks(r3), ["ship.bounce"], "after the quiet window, the bounce cue returns");
   const sg = { ...createCombatSfxState(), seeded: true, pickupAt: 1000 };
   assert.equal(combatGate(sg, "weapon.fire", 1100, "server"), false, "server PKT_AUDIO cues are quieted too");
   assert.equal(combatGate({ ...createCombatSfxState(), seeded: true, pickupAt: 1000 }, "weapon.fire", 1300, "server"), true);
