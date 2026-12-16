@@ -83,7 +83,8 @@ export function deriveAudioSignals(frame: Pick<Frame, "self" | "balls">, players
   const tokens: string[] = [];
   if (ballState !== prev.ballState && ballState !== "none") tokens.push(ballState === "team" ? "ball.team_pickup" : "ball.enemy_pickup");
   if (state.lowFuel && !prev.lowFuel) tokens.push("hud.low_fuel");
-  if (state.highSpeed && !prev.highSpeed) tokens.push("ship.high_speed");
+  // ship.high_speed is deliberately not played: accelerating on thrust crosses the speed threshold ~0.75 s after every press, and its whoosh
+  // was heard as an "explosion" after thrust. The state flag is still tracked.
   if (state.locked && !prev.locked) tokens.push("hud.lock");
   return { state, tokens, snapshot: state.lowFuel ? "low_fuel" : state.locked || ballState !== "none" ? "combat" : "normal" };
 }
@@ -99,7 +100,7 @@ export const PKT_AUDIO_DEDUP_MS = 200;   // a server and a derived play of one t
 /** Minimum gap between derived plays per token (on top of the pack's cooldownMs). Thrust is a continuous voice, not a token. */
 export const COMBAT_MIN_INTERVAL_MS: Record<string, number> = { "ship.explode": 500, "ship.wall_hit": 150, "ship.shield": 250, "weapon.fire": 60, "item.pickup": 80 };
 // px radius counting as "near self"; |dv| px/frame that only a bounce causes; position jump = respawn/warp; sparks in a burst
-const NEAR = 160, WALL_DV = 6, TELEPORT = 100, DEBRIS_BURST = 12;
+const NEAR = 160, WALL_DV = 6, TELEPORT = 100;
 // pickup: an item.pickup queued by onPickup, consumed (capped + gated with the rest) by the next deriveCombatSignals
 export type CombatSfxState = { seeded: boolean; derived: Record<string, number>; server: Record<string, number>; pickup?: boolean };
 export const createCombatSfxState = (): CombatSfxState => ({ seeded: false, derived: {}, server: {} });
@@ -132,8 +133,8 @@ export function deriveCombatSignals(prev: Frame | null, curr: Frame, selfId: num
   if (!prev || !state.seeded) return { state: st, tokens };
   const p = prev.self, s = curr.self, a = combatCounts(prev, selfId), b = combatCounts(curr, selfId), both = !!p && !!s;
   const want: Record<string, boolean> = {
-    // death edge, or a new wreck / spark burst crossing DEBRIS_BURST near us (edge: a persisting cloud never re-fires)
-    "ship.explode": (!!p && !s) || (!!a && !!b && (b.wreck > a.wreck || (b.debris >= DEBRIS_BURST && a.debris < DEBRIS_BURST))),
+    // death edge, or a new wreck near us
+    "ship.explode": (!!p && !s) || (!!a && !!b && b.wreck > a.wreck),   // death or a new wreck near us. NOT a spark-count burst: our own thrust exhaust is sparks, and it crossed the threshold ~0.1 s after every thrust press
     // damage counter rose, or a velocity snap without a position jump (respawn / wormhole jumps excluded)
     "ship.wall_hit": curr.damaged > prev.damaged || (both && Math.hypot(s!.x - p!.x, s!.y - p!.y) <= TELEPORT && Math.hypot(s!.vx - p!.vx, s!.vy - p!.vy) > WALL_DV),
     "ship.shield": !!a && !!b && b.shield && !a.shield,
@@ -159,7 +160,8 @@ export class AudioEngine {
   private master?: GainNode; private buses: Record<string, GainNode> = {}; private stemBus?: GainNode;
   private buffers = new Map<string, AudioBuffer | null>(); private loading = new Map<string, Promise<AudioBuffer | null>>(); private rr = new Map<string, number>(); private last = new Map<string, number>();
   private stems: AudioBufferSourceNode[] = []; private stemGen = 0;   // bumped on every stop: late loads must not start
-  private voices = new Set<AudioScheduledSourceNode>(); private thrustVoice: { gain: GainNode; nodes: AudioNode[]; sample?: boolean } | null = null;
+  private voices = new Set<AudioScheduledSourceNode>(); private thrustVoice: { gain: GainNode; nodes: AudioNode[]; sample?: boolean; target: number } | null = null;
+  private thrustTail: { voice: { gain: GainNode; nodes: AudioNode[]; sample?: boolean; target: number }; timer: ReturnType<typeof setTimeout> } | null = null;   // released voice still fading out: a re-press resumes it
   private thrustWanted = false; opus = opusSupported();   // false → fetch the .mp3 twin of every .ogg
   constructor(public prefs: AudioPrefs, private base = audioBaseUrl(globalThis.location?.href ?? "http://localhost/")) {}
   resolveAssetUrl(src: string, pack = this.pack) { return new URL(`${pack?.id}/${assetName(src, this.opus)}`, this.base).href; }
@@ -193,39 +195,53 @@ export class AudioEngine {
   /** Local thrusting state → one continuous engine voice; never the 3-token combat cap or the dedup gate. */
   setThrust(on: boolean) { this.thrustWanted = on; if (on) this.startThrustIfReady(); else this.stopThrust(); }
   thrustActive() { return this.thrustVoice !== null; }
+  /** Attack of the engine voice (s): a smooth swell, no transient. */ private static readonly THRUST_ATTACK_S = 0.16;
+  /** Release of the engine voice (s). */
+  private static readonly THRUST_RELEASE_S = 0.14;
   private startThrustIfReady() {
     if (this.thrustVoice || !this.thrustWanted || !this.prefs.enabled || this.prefs.muted) return;
     const c = this.ctx, out = this.buses.world; if (!c || !out) return;
     const tok = this.pack?.tokens["ship.thrust"], loop = tok?.srcs.length ? this.buffers.get(this.resolveAssetUrl(tok.srcs[0])) : null;
+    const tail = this.thrustTail;
+    if (tail && (!loop || tail.voice.sample)) {   // pressed again while the last voice is still fading out: bring that same voice back up
+      clearTimeout(tail.timer); this.thrustTail = null; this.thrustVoice = tail.voice;
+      const g = tail.voice.gain.gain, t = c.currentTime;
+      try { g.cancelScheduledValues(t); g.setValueAtTime(Math.max(0, g.value), t); g.linearRampToValueAtTime(tail.voice.target, t + AudioEngine.THRUST_ATTACK_S); } catch {}
+      return;
+    }
+    if (tail) this.endTail();   // the decoded loop replaces a fading synth voice
     if (loop) {   // pack sample: the seamless engine loop through one gain ramp
-      const t0 = c.currentTime, g = c.createGain(), src = c.createBufferSource();
-      g.gain.setValueAtTime(1e-4, t0); g.gain.exponentialRampToValueAtTime(tok?.gain ?? 0.55, t0 + 0.08); g.connect(out);
-      src.buffer = loop; src.loop = true; src.connect(g); this.thrustVoice = { gain: g, nodes: [src], sample: true };
+      const t0 = c.currentTime, g = c.createGain(), src = c.createBufferSource(), target = tok?.gain ?? 0.55;
+      g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(target, t0 + AudioEngine.THRUST_ATTACK_S); g.connect(out);
+      src.buffer = loop; src.loop = true; src.connect(g); this.thrustVoice = { gain: g, nodes: [src], sample: true, target };
       try { src.start(t0); } catch {}
       return;
     }
     // Fallback until the pack loop decodes (or if it never does): a rocket-style roar, i.e. brown-ish noise through a ~600 Hz lowpass
     // whose cutoff breathes slowly. No oscillator is heard directly: a sawtooth/square at 70-100 Hz is exactly the buzz we avoid.
     const t = c.currentTime, gain = c.createGain(), lp = c.createBiquadFilter(), hp = c.createBiquadFilter(), noise = c.createBufferSource();
-    gain.gain.setValueAtTime(1e-4, t); gain.gain.exponentialRampToValueAtTime(0.55, t + 0.08); gain.connect(out);
+    gain.gain.setValueAtTime(0, t); gain.gain.linearRampToValueAtTime(0.55, t + AudioEngine.THRUST_ATTACK_S); gain.connect(out);
     hp.type = "highpass"; hp.frequency.value = 70; hp.connect(gain);
     lp.type = "lowpass"; lp.frequency.value = 600; lp.Q.value = 0.5; lp.connect(hp);
     const buf = c.createBuffer(1, Math.floor(c.sampleRate * 3), c.sampleRate); roarNoise(buf.getChannelData(0), c.sampleRate);
     noise.buffer = buf; noise.loop = true; noise.connect(lp);
     const lfo = c.createOscillator(), depth = c.createGain(); lfo.type = "sine"; lfo.frequency.value = 0.37; depth.gain.value = 180; lfo.connect(depth); depth.connect(lp.frequency);
-    this.thrustVoice = { gain, nodes: [noise, lfo, depth, lp, hp] };
+    this.thrustVoice = { gain, nodes: [noise, lfo, depth, lp, hp], target: 0.55 };
     for (const n of [noise, lfo] as AudioScheduledSourceNode[]) { try { n.start(t); } catch {} }
   }
+  private static endVoice(v: { nodes: AudioNode[] }) { for (const n of v.nodes) { try { (n as AudioScheduledSourceNode).stop?.(); } catch {} try { n.disconnect(); } catch {} } }
+  private endTail() { const t = this.thrustTail; if (!t) return; clearTimeout(t.timer); this.thrustTail = null; AudioEngine.endVoice(t.voice); }
   /** The loop file finished decoding while a synth voice was already droning: swap to the sample. */
-  private upgradeThrust() { if (this.thrustVoice && !this.thrustVoice.sample && this.thrustWanted) { this.stopThrust(false); this.startThrustIfReady(); } }
+  private upgradeThrust() { if (this.thrustVoice && !this.thrustVoice.sample && this.thrustWanted) { this.stopThrust(false); this.startThrustIfReady(); } else if (!this.thrustVoice && this.thrustTail && !this.thrustTail.voice.sample && this.thrustWanted) { this.endTail(); this.startThrustIfReady(); } }
   private stopThrust(fade = true) {
-    const v = this.thrustVoice, c = this.ctx; if (!v) return;
+    const v = this.thrustVoice, c = this.ctx; if (!v) { if (!fade) this.endTail(); return; }
     this.thrustVoice = null;
-    const end = () => { for (const n of v.nodes) { try { (n as AudioScheduledSourceNode).stop?.(); } catch {} try { n.disconnect(); } catch {} } };
-    if (!c || !fade) { end(); return; }
+    if (!c || !fade) { this.endTail(); AudioEngine.endVoice(v); return; }
+    this.endTail();   // at most one fading voice
     const t = c.currentTime, g = v.gain.gain;
-    try { g.cancelScheduledValues(t); g.setValueAtTime(Math.max(1e-4, g.value), t); g.exponentialRampToValueAtTime(1e-4, t + 0.08); } catch {}
-    setTimeout(end, 120);
+    try { g.cancelScheduledValues(t); g.setValueAtTime(Math.max(0, g.value), t); g.linearRampToValueAtTime(0, t + AudioEngine.THRUST_RELEASE_S); } catch {}
+    const tail = { voice: v, timer: setTimeout(() => { if (this.thrustTail === tail) { this.thrustTail = null; AudioEngine.endVoice(v); } }, (AudioEngine.THRUST_RELEASE_S + 0.06) * 1000) };
+    this.thrustTail = tail;
   }
   /** Runtime disable: silence every voice, close the context, and stay off until the pilot enables effects again. */
   private shutdown() {

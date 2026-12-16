@@ -1099,7 +1099,7 @@ test("thrust loop assets: a generated roar replaces the buzzing Soundza sample, 
 
 test("audio engine: preview() plays one sample only when sound is on, unmuted and a pack is loaded", () => {
   const g = globalThis as any, saved = g.AudioContext, started: any[] = [];
-  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {} });
+  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {} });
   const node = (extra: any = {}) => ({ connect() {}, disconnect() {}, ...extra });
   g.AudioContext = class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node();
     createGain() { return node({ gain: param() }); } createOscillator() { return node({ type: "sine", frequency: param(), start() { started.push(this); }, stop() {} }); }
@@ -1131,6 +1131,63 @@ test("Controls overlay audio section: one labelled switch, volume with percentag
   assert.doesNotMatch(html, /id="amute"/); assert.match(html, /<kbd>F9<\/kbd>/);
   const css = fs.readFileSync("client/public/app.css", "utf8");
   assert.match(css, /#audioopts\.hidden \{ display:none; \}/); assert.match(css, /#audioctl \.hidden, #audioctl label\.hidden \{ display:none; \}/, "label display:inline-flex must not beat .hidden"); assert.match(css, /#audioctl label\.hidden \{ display:none; \}/, "label display:inline-flex must not beat .hidden");
+});
+
+
+test("thrust onset: smooth 160 ms linear fade-in from silence, and a re-press during the fade-out resumes the same voice instead of restarting the loop", async () => {
+  const g = globalThis as any, saved = { AC: g.AudioContext, fetch: g.fetch }, bufSrc: any[] = [], gains: any[] = [];
+  const param = () => { const ev: any[] = []; return { value: 1, ev, cancelScheduledValues(t: number) { ev.push(["cancel", t]); }, setValueAtTime(v: number, t: number) { ev.push(["set", v, t]); this.value = v; },
+    setTargetAtTime() {}, exponentialRampToValueAtTime(v: number, t: number) { ev.push(["exp", v, t]); }, linearRampToValueAtTime(v: number, t: number) { ev.push(["lin", v, t]); this.value = v; } }; };
+  const node = (extra: any = {}) => ({ connect() {}, disconnect() {}, ...extra });
+  const source = (extra: any = {}) => node({ start() {}, stop() { (this as any).stopped = true; }, ...extra });
+  g.AudioContext = class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node();
+    createGain() { const n = node({ gain: param() }); gains.push(n); return n; } createOscillator() { return source({ type: "sine", frequency: param() }); }
+    createBiquadFilter() { return node({ type: "lowpass", frequency: param(), Q: param() }); }
+    createBufferSource() { const s = source({ playbackRate: param(), loop: false, buffer: null }); bufSrc.push(s); return s; }
+    createBuffer(_c: number, len: number) { return { getChannelData: () => new Float32Array(len) }; }
+    decodeAudioData(a: any) { return Promise.resolve({ decoded: a }); } close() { return Promise.resolve(); } resume() { return Promise.resolve(); } };
+  g.fetch = () => Promise.resolve({ arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)) });
+  try {
+    const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/");
+    e.setPack({ id: "p", name: "p", tokens: { "ship.thrust": { srcs: ["t.loop.ogg"], bus: "world", gain: 0.3 } } });
+    e.unlock(); await new Promise(r => setTimeout(r, 5));
+    e.setThrust(true);
+    const loop = bufSrc.find(s => s.loop); assert.ok(loop, "looping sample voice");
+    const vg = gains.find(n => n.gain.ev.some((x: any[]) => x[0] === "lin" && x[1] === 0.3)); assert.ok(vg, "voice gain ramps linearly to the pack gain");
+    const ev = vg.gain.ev; const set = ev.find((x: any[]) => x[0] === "set"), lin = ev.find((x: any[]) => x[0] === "lin");
+    assert.equal(set[1], 0, "starts from silence"); assert.ok(!ev.some((x: any[]) => x[0] === "exp"), "no exponential ramp (it stays near zero then jumps)");
+    const attack = lin[2] - set[2]; assert.ok(attack >= 0.12 && attack <= 0.2, "attack 120-200 ms, got " + attack);
+    const started = bufSrc.length;
+    // release, then press again during the fade-out
+    e.setThrust(false); assert.equal(e.thrustActive(), false);
+    assert.ok(vg.gain.ev.some((x: any[]) => x[0] === "lin" && x[1] === 0), "release fades out");
+    e.setThrust(true); assert.equal(e.thrustActive(), true);
+    assert.equal(bufSrc.length, started, "no new source: the running loop is resumed");
+    assert.ok(!loop.stopped, "the fading source was not stopped");
+    const lastLin = vg.gain.ev.filter((x: any[]) => x[0] === "lin").pop(); assert.equal(lastLin[1], 0.3, "resumes by ramping back up to the target");
+    // after the fade-out has finished, a new press starts a fresh voice
+    e.setThrust(false); await new Promise(r => setTimeout(r, 260));
+    assert.ok(loop.stopped, "faded-out voice is stopped");
+    e.setThrust(true); assert.equal(bufSrc.length, started + 1, "fresh start after the tail ended");
+    e.setThrust(false);
+  } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
+});
+
+test("thrust does not trigger explosion or whoosh cues: spark burst ignored, high-speed whoosh removed", () => {
+  const me = (o: object = {}) => ({ x: 500, y: 500, vx: 0, vy: 0, fuelSum: 100, viewW: 512, viewH: 512, ...o }) as unknown as Frame["self"];
+  const fr = (o: Partial<Frame> = {}) => ({ self: me(), ships: [{ id: 7, shield: false, eshield: false }], fastshots: [], debris: [], lasers: [],
+    missiles: [], wreckage: [], damaged: 0, thrustTime: null, ...o }) as unknown as Frame;
+  // exhaust sparks build up near us over the first frames of thrust: 0 -> 9 -> 19 -> 40 points
+  const sparks = (n: number) => fr({ debris: [{ type: 0, pts: new Uint8Array(n * 2).fill(250) }] });
+  let st = deriveCombatSignals(null, fr(), 7, createCombatSfxState(), 0).state, prev = fr();
+  for (const n of [9, 19, 40, 80]) { const r = deriveCombatSignals(prev, sparks(n), 7, st, 1000 + n); st = r.state; prev = sparks(n); assert.deepEqual(r.tokens, [], "sparks " + n); }
+  // real death still explodes
+  assert.deepEqual(deriveCombatSignals(prev, fr({ self: null }), 7, st, 2000).tokens.map(x => x.token), ["ship.explode"]);
+  // speed rising through 18 plays nothing
+  const players = new Map<number, { team: number }>();
+  let a = AUDIO_IDLE; const seen: string[] = [];
+  for (const v of [0, 5, 10, 15, 18, 22, 30]) { const o = deriveAudioSignals({ self: me({ vx: v }) as any, balls: [] }, players as any, a, 7); a = o.state; seen.push(...o.tokens); }
+  assert.deepEqual(seen, []);
 });
 
 import "./smooth";
@@ -1188,7 +1245,7 @@ test("audio: PKT_AUDIO volume scale clamps to [0, 1]; asset base follows the bun
 
 test("audio engine: setPack re-applies snapshot, stops old stems, caches buffers by resolved URL; play scales gain", async () => {
   const g = globalThis as any, saved = { AC: g.AudioContext, fetch: g.fetch }, fetched: string[] = [], srcs: any[] = [], gains: any[] = [];
-  const param = () => ({ value: 1, setTargetAtTime(v: number) { this.value = v; }, setValueAtTime() {}, exponentialRampToValueAtTime() {} });
+  const param = () => ({ value: 1, setTargetAtTime(v: number) { this.value = v; }, setValueAtTime() {}, exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {} });
   const node = (extra = {}) => ({ connect() {}, disconnect() { (this as any).off = true; }, ...extra });
   g.AudioContext = class { currentTime = 0; state = "running"; destination = node();
     createGain() { const n = node({ gain: param() }); gains.push(n); return n; }
@@ -1234,7 +1291,7 @@ test("audio signals: ball/fuel/speed/lock edges fire once; legacy sound tokens",
   assert.deepEqual(run(self, [{ id: 7 }]).tokens, ["ball.team_pickup"]); assert.deepEqual(run(self, [{ id: 7 }]).tokens, []);
   assert.deepEqual(run(self, [{ id: 9 }]).tokens, ["ball.enemy_pickup"]); run(self);
   const o = run({ ...self, fuelSum: 100, vx: 15, vy: 12, lockId: 4 });
-  assert.deepEqual(o.tokens, ["hud.low_fuel", "ship.high_speed", "hud.lock"]); assert.equal(o.snapshot, "low_fuel");
+  assert.deepEqual(o.tokens, ["hud.low_fuel", "hud.lock"], "high speed no longer plays a whoosh"); assert.equal(o.snapshot, "low_fuel");
   assert.deepEqual(run({ ...self, fuelSum: 100, vx: 15, vy: 12, lockId: 4 }).tokens, []);
   assert.equal(run({ ...self, lockId: 4 }).snapshot, "combat");
   assert.equal(legacyAudioToken(1), "weapon.fire"); assert.equal(legacyAudioToken(5), "ship.explode"); assert.equal(legacyAudioToken(250), null);
@@ -1295,7 +1352,7 @@ test("audio stems: a stem load resolving after stopStems() (leave) never starts 
 
 test("audio engine: opt-in gate (no AudioContext, no fetches), runtime toggle, one continuous thrust voice", () => {
   const g = globalThis as any, saved = { AC: g.AudioContext, fetch: g.fetch }, created: any[] = [], starts: any[] = [], fetched: string[] = [], closes: number[] = [];
-  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime(v: number) { this.value = v; }, exponentialRampToValueAtTime() {} });
+  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime(v: number) { this.value = v; }, exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {} });
   const node = (extra: any = {}) => ({ connect() {}, disconnect() { (this as any).off = true; }, ...extra });
   const source = (extra: any = {}) => node({ start(t?: number) { starts.push(this); }, stop() { (this as any).stopped = true; }, ...extra });
   g.AudioContext = class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node(); constructor() { created.push(this); }
@@ -1351,7 +1408,7 @@ test("audio pack: Soundza samples are the default (every src has an .ogg + .mp3 
 
 test("audio engine: thrust uses the pack loop (looping buffer, one voice, upgrades from synth once decoded); play() never one-shots the loop", async () => {
   const g = globalThis as any, saved = { AC: g.AudioContext, fetch: g.fetch }, fetched: string[] = [], bufSrc: any[] = [];
-  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {} });
+  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {} });
   const node = (extra: any = {}) => ({ connect() {}, disconnect() {}, ...extra });
   const source = (extra: any = {}) => node({ start() {}, stop() { (this as any).stopped = true; }, ...extra });
   g.AudioContext = class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node();
@@ -1488,7 +1545,8 @@ test("audio combat SFX: every trigger, baseline/reset silence, rate limit + per-
   assert.deepEqual(toks(run(base, fr({ self: null }))), ["ship.explode"]);
   assert.deepEqual(toks(run(base, fr({ wreckage: [{ x: 510, y: 500, type: 0, size: 1, rot: 0 }] }))), ["ship.explode"]);
   const burst = fr({ debris: [{ type: 0, pts: new Uint8Array(40).fill(250) }] });
-  assert.deepEqual(toks(run(base, burst)), ["ship.explode"]); assert.deepEqual(toks(run(burst, burst)), [], "persisting debris");
+  assert.deepEqual(toks(run(base, burst)), [], "a spark burst alone is not an explosion (thrust exhaust sparks)"); assert.deepEqual(toks(run(burst, burst)), [], "persisting debris");
+  assert.deepEqual(toks(run(base, fr({ debris: burst.debris, wreckage: [{ x: 510, y: 500, type: 0, size: 1, rot: 0 }] }))), ["ship.explode"], "sparks + a new wreck still explode");
   assert.deepEqual(toks(run(base, fr({ ships: [{ id: 7, eshield: true }] as Frame["ships"] }))), ["ship.shield"]);
   assert.deepEqual(toks(run(base, fr({ ships: [{ id: 3, shield: true }] as Frame["ships"] }))), [], "someone else's shield");
   assert.deepEqual(toks(run(base, fr({ damaged: 2 }))), ["ship.wall_hit"]);
