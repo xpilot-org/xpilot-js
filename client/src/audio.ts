@@ -20,7 +20,7 @@ export type AudioPackManifest = { id: string; name: string; extends?: string;
   server?: Record<string, string | null> };
 export const DEFAULT_PACK = "vector-arcade";
 /** Release tag appended to audio asset URLs (?v=) so a new release never plays a cached older sample. Keep equal to package.json. */
-export const AUDIO_ASSET_VERSION = "0.5.27";
+export const AUDIO_ASSET_VERSION = "0.5.28";
 
 /** Flatten the `extends` chain (cycle-safe); a child's entries override its bases'. Unknown id → the default pack. */
 export function resolveAudioPack(id: string, packs: Record<string, AudioPackManifest>): AudioPackManifest | null {
@@ -366,7 +366,9 @@ export function crackleGrains(out: Float32Array, sampleRate = 48000, rate = 240,
 export class AudioEngine {
   ctx: AudioContext | null = null; pack: AudioPackManifest | null = null; snapshot = "normal";
   private master?: GainNode; private buses: Record<string, GainNode> = {}; private stemBus?: GainNode;
-  private buffers = new Map<string, AudioBuffer | null>(); private loading = new Map<string, Promise<AudioBuffer | null>>(); private rr = new Map<string, number>(); private last = new Map<string, number>();
+  private buffers = new Map<string, AudioBuffer | null>(); private rr = new Map<string, number>();
+  protected readonly loading = new Map<string, Promise<AudioBuffer | null>>();
+  protected readonly last = new Map<string, number>();
   private stems: AudioBufferSourceNode[] = []; private stemGen = 0;   // bumped on every stop: late loads must not start
   private voices = new Set<AudioScheduledSourceNode>(); private thrustVoice: { gain: GainNode; nodes: AudioNode[]; sample?: boolean; target: number } | null = null;
   private thrustTail: { voice: { gain: GainNode; nodes: AudioNode[]; sample?: boolean; target: number }; timer: ReturnType<typeof setTimeout> } | null = null;   // released voice still fading out: a re-press resumes it
@@ -560,7 +562,12 @@ export class AudioEngine {
       filter.type = "lowpass";
       filter.frequency.value = sz.lowHz;
       g.gain.linearRampToValueAtTime(sz.gain, t + 0.15);
-      g.gain.setTargetAtTime(0, t + 0.15, Math.max(0.05, (sz.tailSec - 0.15) / 6.9));
+      // Keep the legacy rumble audible through its size-scaled duration, then fade out.
+      const decay = Math.max(0.05, (sz.tailSec - 0.15) / 3.2);
+      const fadeStart = t + sz.tailSec;
+      g.gain.setTargetAtTime(0, t + 0.15, decay);
+      g.gain.setValueAtTime(sz.gain * Math.exp(-(sz.tailSec - 0.15) / decay), fadeStart);
+      g.gain.linearRampToValueAtTime(0, fadeStart + 0.4);
       filter.frequency.setValueAtTime(sz.lowHz * 1.6, t);
       filter.frequency.setTargetAtTime(sz.lowHz * 0.6, t + 0.1, sz.tailSec / 3);
     }
@@ -572,7 +579,7 @@ export class AudioEngine {
     live.forEach(v => { try { v.duck.gain.setTargetAtTime(0.4, t, 0.1); } catch {} });
     const me = { src, duck }; live.push(me);
     src.addEventListener?.("ended", () => { const k = live.indexOf(me); if (k >= 0) live.splice(k, 1); });
-    src.start(t); src.stop(t + sz.tailSec + 0.3);
+    src.start(t); src.stop(t + sz.tailSec + (kind === "cannon" ? 0.3 : 0.45));
   }
   private limitExplosions(src: AudioScheduledSourceNode, duck: GainNode) {
     const c = this.ctx; if (!c) return;

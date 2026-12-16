@@ -863,9 +863,9 @@
     "generated": true,
     "title": "Rising ship wall-bounce spring",
     "license": "GPL-2.0-only",
-    "note": "Generated with bun tools/gen-ship-bounce.ts.",
+    "note": "Generated with bun tools/gen-ship-bounce.ts. Stage D normalizes the Opus and MP3 files.",
     "duration_s": 0.124,
-    "bytes": 1604
+    "bytes": 1588
   },
   "item.bounce.ogg": {
     "generated": true,

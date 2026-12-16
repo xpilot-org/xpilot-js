@@ -1305,10 +1305,10 @@ test("audio engine: setPack re-applies snapshot, stops old stems, caches buffers
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/join/audio/"); e.unlock(); e.setSnapshot("combat");
     const flush = () => new Promise(r => setTimeout(r, 0));
     e.setPack(pk("a", 0.3)); await flush(); const oldStem = srcs[0];
-    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg?v=0.5.27");
+    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg?v=0.5.28");
     e.setPack(pk("b", 0.6)); assert.equal((e as any).buses.world.gain.value, 0.6, "new pack's snapshot applies immediately");
     assert.ok(oldStem.stopped && oldStem.off, "previous pack's stems stop"); await flush();
-    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f + "?v=0.5.27"));
+    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f + "?v=0.5.28"));
     e.play("weapon.fire", 0.5); assert.equal(gains.at(-1).gain.value, 0.5);
   } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
 });
@@ -1441,14 +1441,14 @@ test("audio pack: Soundza samples are the default (every src has an .ogg + .mp3 
   assert.ok(fs.existsSync(dir + "CREDITS.md")); assert.match(fs.readFileSync(dir + "CREDITS.md", "utf8"), /NOT covered by the repository's GPL/);
   assert.deepEqual(va.tokens["weapon.fire"].srcs, ["weapon.fire.1.ogg", "weapon.fire.2.ogg"], "darker fire variant 3 dropped");
   assert.deepEqual(va.tokens["ship.thrust"].srcs, ["ship.thrust.loop.ogg"]);
-  for (const t of Object.values(va.tokens)) assert.ok((t.gain ?? 1) <= 0.8, "no jarring gains");
+  for (const t of Object.values(va.tokens)) assert.ok((t.gain ?? 1) <= 1.5, "no jarring gains (loudness is normalized in the files; gains compensate)");
   assert.equal(assetName("a.ogg", true), "a.ogg"); assert.equal(assetName("a.ogg", false), "a.mp3"); assert.equal(assetName("a.wav", false), "a.wav");
   const g = globalThis as any, saved = g.Audio;
   try {
     assert.equal(opusSupported(), true, "headless keeps ogg");
     g.Audio = class { canPlayType(t: string) { return /opus/.test(t) ? "" : "maybe"; } }; assert.equal(opusSupported(), false, "Safari: no Ogg Opus → mp3");
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); assert.equal(e.opus, false);
-    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3?v=0.5.27");
+    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3?v=0.5.28");
     g.Audio = class { canPlayType() { return "probably"; } }; assert.equal(new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/").opus, true);
   } finally { g.Audio = saved; }
 });
@@ -1469,7 +1469,7 @@ test("audio engine: thrust uses the pack loop (looping buffer, one voice, upgrad
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); e.opus = false;
     e.setPack({ id: "p", name: "p", tokens: { "ship.thrust": { srcs: ["t.loop.ogg"], bus: "world", gain: 0.3, synth: { wave: "sawtooth", freq: 70, dur: 0.12 } } } });
     e.unlock(); e.setThrust(true);
-    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3?v=0.5.27"]);
+    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3?v=0.5.28"]);
     const synthVoiceBufSrc = bufSrc.length; await new Promise(r => setTimeout(r, 5));
     const loop = bufSrc.slice(synthVoiceBufSrc).find(s => s.loop); assert.ok(loop, "upgraded to the looping sample buffer"); assert.deepEqual(loop.buffer, { decoded: new ArrayBuffer(8) });
     assert.equal(e.thrustActive(), true); const n = bufSrc.length; e.setThrust(true); assert.equal(bufSrc.length, n, "still one voice");
@@ -1799,7 +1799,7 @@ test("0.5.23 assets: tractor loop, bounce tink, new pickup chime and big explosi
   assert.ok(pack.tokens["ship.tractor"] && pack.tokens["item.bounce"]);
   assert.equal(AUDIO_ASSET_VERSION, JSON.parse(fs.readFileSync("package.json", "utf8")).version);
   const e = new AudioEngine({ enabled: false, muted: false, volume: 1 }, "https://x.org/join/audio/");
-  assert.match(e.resolveAssetUrl("ship.explode.1.ogg", { id: "vector-arcade" } as any), /ship\.explode\.1\.ogg\?v=0\.5\.27$/);
+  assert.match(e.resolveAssetUrl("ship.explode.1.ogg", { id: "vector-arcade" } as any), /ship\.explode\.1\.ogg\?v=0\.5\.28$/);
 });
 
 test("0.5.23 review fixes: bounce on-screen test is relative to our ship (world coords); fast bounces still match; pickup pending quiets server cues; quieted cues are remembered", () => {
@@ -2070,4 +2070,32 @@ test("0.5.26 panning: server volume → distance → the matching on-screen obje
   assert.equal(serverEventPan("fire_shot", 50, null, null), 0);
   const top = { self: { x: 1000, y: 20, viewW: 1000 }, ships: [{ id: 5, x: 1300, y: 3480 }], mines: [], missiles: [] } as any;   // 40 px across the seam of a 3500 px map
   assert.ok(serverEventPan("fire_shot", Math.round(100 * (1 - 300 / 525)), top, null, [], 3500, 3500) > 0.4, "vertical wrap (review fix)");
+});
+
+test("0.5.28 loudness: every pack asset is measured in loudness.json, within tolerance or peak-limited", () => {
+  const va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8"));
+  const loud = JSON.parse(fs.readFileSync("client/public/audio/loudness.json", "utf8"));
+  const files = new Set<string>();
+  for (const token of Object.values(va.tokens) as { srcs: string[] }[]) {
+    for (const src of token.srcs) files.add(`${va.id}/${src}`);
+  }
+  assert.ok(files.size > 20);
+  assert.deepEqual(Object.keys(loud.assets).sort(), [...files].sort());
+  for (const file of files) {
+    const entry = loud.assets[file];
+    for (const [path, { rms, peak, bytes }] of [[file, entry], [file.replace(/\.ogg$/, ".mp3"), entry.mp3]] as const) {
+      assert.equal(bytes, fs.statSync(`client/public/audio/${path}`).size, `${path}: recorded byte count`);
+      assert.ok(peak <= loud.peak_max_dbfs, `${path}: peak ${peak} dBFS`);
+      assert.ok(Math.abs(rms - loud.target_rms_dbfs) <= loud.tolerance_db ||
+        (rms < loud.target_rms_dbfs - loud.tolerance_db && peak >= loud.peak_max_dbfs - 0.5),
+      `${path}: RMS ${rms} dBFS and peak ${peak} dBFS`);
+    }
+  }
+});
+test("0.5.28 soundboard page and offline render harness ship", () => {
+  const html = fs.readFileSync("client/public/soundboard.html", "utf8");
+  assert.match(html, /soundboard\.js/);
+  assert.match(fs.readFileSync("package.json", "utf8"), /--outfile=client\/public\/app\.js/);
+  assert.match(fs.readFileSync("package.json", "utf8"), /soundboard\.ts/);
+  assert.ok(fs.readFileSync("test/render-harness.ts", "utf8").includes("OfflineAudioContext"));
 });

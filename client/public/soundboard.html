@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XPilot JS soundboard</title>
+<link rel="stylesheet" href="app.css">
+<style>
+body { overflow:auto; padding:24px; font:14px/1.5 system-ui, sans-serif; color:var(--text); }
+h1 { font-size:20px; margin:0 0 4px; } h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--cyan); margin:22px 0 8px; }
+.grid { display:flex; flex-wrap:wrap; gap:8px; } button { padding:4px 10px; }
+.ctl { display:flex; flex-wrap:wrap; gap:8px 22px; align-items:center; } .ctl label { display:inline-flex; gap:8px; align-items:center; }
+table { border-collapse:collapse; font-size:13px; } td { padding:2px 10px; border-bottom:1px solid var(--line); } td:first-child { color:var(--dim); text-align:right; }
+</style></head>
+<body>
+<h1>Soundboard</h1><div id="ver" class="ahint">Loading…</div>
+<h2>Mixer</h2>
+<div class="ctl"><label>Volume <input id="vol" type="range" min="0" max="100" value="70"></label><label>Effects <input id="fx" type="range" min="0" max="100" value="100"></label>
+<label>UI <input id="ui" type="range" min="0" max="100" value="100"></label><label>Engine/ambient <input id="eng" type="range" min="0" max="100" value="100"></label>
+<label>Pan <input id="pan" type="range" min="-100" max="100" value="0"></label><label>Server volume <input id="svol" type="range" min="10" max="100" value="100"></label></div>
+<h2>Scenarios</h2><div id="scenes" class="grid"></div>
+<h2>Tokens</h2><div id="tokens" class="grid"></div>
+<h2>Classic server events</h2><table><tbody id="server"></tbody></table>
+<script type="module" src="soundboard.js"></script>
+</body></html>

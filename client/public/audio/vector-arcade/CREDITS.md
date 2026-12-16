@@ -60,6 +60,11 @@ Every sound went through Soundza's effects chain (`POST https://api.soundza.com/
 
 0.5.26 palette (GPL-2.0-only, tools/gen-palette.py): `weapon.missile`, `weapon.laser`, `weapon.cannon`, `weapon.nuke`, `ship.hit`, `mine.drop`, `ball.connect`, `ball.drop`, `ball.lost`, `device.on`, `device.off`, `device.ecm`, `device.warp`, `device.fail`, `round.win`, `round.draw`, `hud.alert`, `ship.respawn`. Synthesized tones, sweeps and filtered noise; they cover the rest of the classic server sound set and the client game-state cues.
 
+0.5.28 normalizes decoded Opus and MP3 assets to −16 dBFS active RMS within
+1 dB, subject to a −1 dBFS sample peak ceiling. Pack token gains compensate
+for the normalization. The loudness report records both formats. Run
+`bun tools/normalize-audio.ts --check` to verify it.
+
 0.5.27 cannon explosion (GPL-2.0-only, `tools/gen-cannon-explosion.ts`)
 adds two generated broadband cracks with inharmonic metallic strikes.
 The engine adds sparse, band-passed debris over the size-scaled tail.
