@@ -1597,7 +1597,7 @@ test("audio combat SFX: every trigger, baseline/reset silence, rate limit + per-
   assert.deepEqual(toks(run(base, fr({ ships: [{ id: 7, eshield: true }] as Frame["ships"] }))), ["ship.shield"]);
   assert.deepEqual(toks(run(base, fr({ ships: [{ id: 3, shield: true }] as Frame["ships"] }))), [], "someone else's shield");
   assert.deepEqual(toks(run(base, fr({ damaged: 2 }))), ["ship.wall_hit"]);
-  assert.deepEqual(toks(run(base, fr({ self: me({ vx: -8 }) }))), ["ship.wall_hit"]);
+  assert.deepEqual(toks(run(base, fr({ self: me({ vx: -8 }) }))), ["ship.bounce"]);
   assert.deepEqual(toks(run(base, fr({ self: me({ x: 900, vx: -8 }) }))), [], "teleport is not a bounce");
   // cap + priority: four triggers at once → the top three; the next one waits for its per-token interval
   const all = fr({ self: me({ vx: 8, fuelSum: 50 }), thrustTime: [1, 1], fastshots: [shot], ships: [{ id: 7, shield: true }] as Frame["ships"], damaged: 1, wreckage: [{ x: 500, y: 500, type: 0, size: 1, rot: 0 }] });
@@ -1638,8 +1638,27 @@ test("0.5.23 death/explosion: ship.wall_hit is suppressed on a frame that also p
   const base = fr();
   assert.deepEqual(run(base, fr({ self: null, damaged: 3 })), ["ship.explode"], "death + damage: explosion only");
   assert.deepEqual(run(base, fr({ self: me({ vx: -9 }), wreckage: [{ x: 510, y: 500, type: 0, size: 1, rot: 0 }] })), ["ship.explode"], "nearby wreck + velocity jolt: explosion only");
-  assert.deepEqual(run(base, fr({ self: me({ vx: -9 }) })), ["ship.wall_hit"], "a real wall bounce still thuds");
+  assert.deepEqual(run(base, fr({ self: me({ vx: -9 }) })), ["ship.bounce"], "a real wall bounce plays the spring cue");
   assert.deepEqual(run(base, fr({ damaged: 2 })), ["ship.wall_hit"]);
+});
+
+test("ship bounce plays one spring cue when server and client detect the same impact", () => {
+  const pack = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
+  const bounce = serverSoundToken(SERVER_SOUND_NAMES.indexOf("player_bounced"), pack);
+  assert.equal(bounce, "ship.bounce");
+  assert.equal(serverSoundToken(SERVER_SOUND_NAMES.indexOf("player_hit_player"), pack), "ship.wall_hit");
+
+  const self = { x: 500, y: 500, vx: 8, vy: 0, viewW: 512, viewH: 512 };
+  const before = { self, ships: [], fastshots: [], missiles: [], debris: [], lasers: [], wreckage: [], damaged: 0 } as Frame;
+  const after = { ...before, self: { ...self, x: 502, vx: -8 } } as Frame;
+  const seed = () => deriveCombatSignals(null, before, 7, createCombatSfxState(), 0).state;
+  const clientFirst = deriveCombatSignals(before, after, 7, seed(), 1000);
+  assert.deepEqual(clientFirst.tokens.map(({ token }) => token), ["ship.bounce"]);
+  assert.equal(combatGate(clientFirst.state, bounce, 1050, "server"), false);
+
+  const serverFirst = seed();
+  assert.equal(combatGate(serverFirst, bounce, 1000, "server"), true);
+  assert.deepEqual(deriveCombatSignals(before, after, 7, serverFirst, 1050).tokens, []);
 });
 
 test("0.5.23 item pickup: plays only the pickup cue, and nothing else for 250 ms after", () => {
@@ -1655,7 +1674,7 @@ test("0.5.23 item pickup: plays only the pickup cue, and nothing else for 250 ms
   const r2 = deriveCombatSignals(noisy, fr({ fastshots: [shot], damaged: 4, self: me({ vx: 9 }) }), 7, r.state, 1100);
   assert.deepEqual(toks(r2), [], "within 250 ms after the pickup: other cues stay quiet");
   const r3 = deriveCombatSignals(noisy, fr({ damaged: 5 }), 7, r2.state, 1300);
-  assert.deepEqual(toks(r3), ["ship.wall_hit"], "after the quiet window, normal cues return");
+  assert.deepEqual(toks(r3), ["ship.bounce"], "after the quiet window, the bounce cue returns");
   const sg = { ...createCombatSfxState(), seeded: true, pickupAt: 1000 };
   assert.equal(combatGate(sg, "weapon.fire", 1100, "server"), false, "server PKT_AUDIO cues are quieted too");
   assert.equal(combatGate({ ...createCombatSfxState(), seeded: true, pickupAt: 1000 }, "weapon.fire", 1300, "server"), true);

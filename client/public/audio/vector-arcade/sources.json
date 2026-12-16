@@ -859,6 +859,14 @@
     "duration_s": 4.0,
     "bytes": 30494
   },
+  "ship.bounce.ogg": {
+    "generated": true,
+    "title": "Rising ship wall-bounce spring",
+    "license": "GPL-2.0-only",
+    "note": "Generated with bun tools/gen-ship-bounce.ts.",
+    "duration_s": 0.124,
+    "bytes": 1604
+  },
   "item.bounce.ogg": {
     "generated": true,
     "title": "Springy bounce (generated)",
