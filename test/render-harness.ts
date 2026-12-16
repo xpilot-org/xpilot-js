@@ -6,7 +6,7 @@ import { AUDIO_IDLE, AudioEngine, BounceTracker, beamLevel, resolveAudioPack, cr
 const SR = 48000;
 type Step = [number, (e: AudioEngine) => void, number?];   // [time s, action, real ms to wait before resuming (lets setTimeout holds run)]
 type Codec = "opus" | "mp3";
-async function render(sec: number, steps: Step[], codec: Codec = "opus", cannonVariant?: number) {
+async function render(sec: number, steps: Step[], codec: Codec = "opus", variant?: { token: string; index: number }) {
   const ctx = new OfflineAudioContext(2, Math.round(sec * SR), SR);
   let voices = 0, oscillators = 0, firstVoice = Infinity;
   const trackStart = <T extends AudioScheduledSourceNode>(source: T): T => {
@@ -24,9 +24,9 @@ async function render(sec: number, steps: Step[], codec: Codec = "opus", cannonV
   ctx.createOscillator = () => trackStart(oscillator());
   (globalThis as any).AudioContext = function () { return ctx; };
   const pack = await (await fetch("/audio/vector-arcade/pack.json")).json() as AudioPackManifest;
-  if (cannonVariant !== undefined) {
-    const token = pack.tokens["explode.cannon"], source = token.srcs[cannonVariant];
-    if (!source) throw new Error(`Missing cannon cue variant ${cannonVariant + 1}`);
+  if (variant) {
+    const token = pack.tokens[variant.token], source = token?.srcs[variant.index];
+    if (!source) throw new Error(`Missing cue ${variant.token} variant ${variant.index + 1}`);
     token.srcs = [source];
   }
   const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, location.origin + "/audio/");
@@ -112,6 +112,40 @@ function springSpectrum(samples: Float32Array, start: number) {
   return { dominantHz: dominantHz(start, 8192), pitchHz, durationSec: (audibleEnd(samples, start) - start) / SR };
 }
 
+function drumProfile(samples: Float32Array, start: number) {
+  if (!Number.isFinite(start)) throw new Error("Audited cue produced no voice");
+  const size = 2048, bins = new Float64Array(size / 2);
+  const end = audibleEnd(samples, start), head = Math.min(end, start + SR * 0.15);
+  for (let at = start; at < head; at += size / 2) {
+    spectrum(samples, at, size).forEach((power, bin) => { bins[bin] += power; });
+  }
+  let total = 0, weighted = 0, low = 0;
+  let noise = 0, logNoise = 0, noiseBins = 0;
+  bins.forEach((power, index) => {
+    const hz = index * SR / size;
+    total += power;
+    weighted += power * hz;
+    if (hz < 350) low += power;
+    if (hz >= 150 && hz <= 5000) {
+      noise += power;
+      logNoise += Math.log(Math.max(power, 1e-20));
+      noiseBins++;
+    }
+  });
+  const block = SR / 100, envelope: number[] = [];
+  for (let at = start; at <= end; at += block) {
+    let power = 0;
+    for (let i = at; i < Math.min(at + block, samples.length); i++) power += samples[i] ** 2;
+    envelope.push(power);
+  }
+  const peak = Math.max(...envelope), threshold = peak * 0.01;
+  let last = envelope.length - 1;
+  while (last > 0 && envelope[last] < threshold) last--;
+  const decay = last - envelope.indexOf(peak);
+  return { centroidHz: weighted / total, lowShare: low / total, flatness: Math.exp(logNoise / noiseBins) / (noise / noiseBins),
+    decayMs: (decay + 1) * 10, durationMs: 1000 * (end - start) / SR };
+}
+
 const frame = (o: any = {}) => ({ self: { x: 500, y: 500, vx: 0, vy: 0, viewW: 1024, viewH: 768, fuelSum: 500, fuelMax: 1000, lockId: -1 },
   ships: [], items: [], balls: [], mines: [], connector: [], fastshots: [], debris: [], missiles: [], lasers: [], wreckage: [], damaged: 0, recvAt: 0, ...o });
 (globalThis as any).scenarios = async () => {
@@ -153,7 +187,7 @@ const frame = (o: any = {}) => ({ self: { x: 500, y: 500, vx: 0, vy: 0, viewW: 1
   }
   for (const codec of ["opus", "mp3"] as const) {
     for (const variant of [0, 1]) {
-      const r = await render(3.2, [[0.1, e => e.play("explode.cannon", 1)]], codec, variant);
+      const r = await render(3.2, [[0.1, e => e.play("explode.cannon", 1)]], codec, { token: "explode.cannon", index: variant });
       out[`cannon.${codec}.${variant + 1}`] = { ...cannonSpectrum(r.samples, Math.round(r.firstVoice * SR)), peakDb: r.peakDb,
         voices: r.voices, oscillators: r.oscillators };
     }
@@ -187,5 +221,18 @@ const frame = (o: any = {}) => ({ self: { x: 500, y: 500, vx: 0, vy: 0, viewW: 1
   out.pickup = { tailEnd: pickup.end - 0.1, energyDb: pickup.energy, aloneEnergyDb: alone.energy };
   const tractor = await render(3.8, [[0.1, e => e.setBeam({ active: true, own: true, level: 1 })], [1.6, e => e.setBeam({ active: true, own: true, level: 1 })], [3.1, e => e.setBeam({ active: false, own: false, level: 0 }), 600]]);
   out.tractor = { steadyStdDb: tractor.std(0.5, 3.0), levelDb: tractor.at(2), after: tractor.at(3.7) };
+  const pack = await (await fetch("/audio/vector-arcade/pack.json")).json() as AudioPackManifest;
+  const audit: Record<string, ReturnType<typeof drumProfile>> = {};
+  for (const token of ["weapon.cannon", "explode.small", "ship.hit", "ship.wall_hit", "explode.cannon", "weapon.fire",
+    "weapon.missile", "ball.enemy_pickup", "device.ecm", "ship.explode"]) {
+    const sources = pack.tokens[token].srcs;
+    for (let index = 0; index < sources.length; index++) {
+      const r = await render(7.2, [[0.1, e => e.play(token)]], "opus", { token, index });
+      audit[sources[index]] = drumProfile(r.samples, Math.round(r.firstVoice * SR));
+    }
+  }
+  const spark = await render(1, [[0.05, e => e.setCrackle(80)], [0.55, e => e.resetCrackle()]]);
+  audit["spark crackle"] = drumProfile(spark.samples, Math.round(spark.firstVoice * SR));
+  out.drumAudit = audit;
   return out;
 };
