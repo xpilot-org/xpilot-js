@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Generates two small 0.5.23 cues (GPL, generated here): item.bounce.{ogg,mp3} and item.pickup.{ogg,mp3}.
+"""Generates two small cues (GPL, generated here): item.bounce.{ogg,mp3} and item.pickup.{ogg,mp3}.
 Needs numpy + ffmpeg. Run from the repo root:  python3 tools/gen-small-sfx.py
-- item.bounce: a short (~0.14 s) soft tink/thud: a damped 620 Hz partial plus a low 180 Hz thud, quick decay.
+- item.bounce (0.5.24): a quick springy bounce (~0.11 s): a rubbery thump with a fast upward pitch blip (150 -> ~470 Hz).
 - item.pickup: a short two-note rising chime (E6 -> B6, ~0.32 s) with soft bell partials, replacing the coin blip."""
 import numpy as np, wave, subprocess, os, sys
 sr=48000
@@ -15,9 +15,12 @@ def write(name,x,peak_db):
     subprocess.run(["ffmpeg","-loglevel","error","-y","-i",p,"-c:a","libopus","-b:a","64k","-ar","48000","-ac","1",D+name+".ogg"],check=True)
     subprocess.run(["ffmpeg","-loglevel","error","-y","-i",p,"-c:a","libmp3lame","-b:a","96k","-ar","48000","-ac","1",D+name+".mp3"],check=True)
     print(name, round(len(x)/sr,3),"s")
-# bounce
-t=np.arange(int(0.14*sr))/sr
-b=(np.sin(2*np.pi*620*t)*np.exp(-t/0.028)+0.35*np.sin(2*np.pi*1240*t)*np.exp(-t/0.012)+0.8*np.sin(2*np.pi*180*t)*np.exp(-t/0.045))
+# bounce (0.5.24): a quick springy "boing", not a tick: a rubbery low thump whose pitch blips upward fast (~0.11 s)
+t=np.arange(int(0.11*sr))/sr
+f=150+330*(1-np.exp(-t/0.025))               # 150 Hz -> ~470 Hz in ~50 ms: the springy upward blip
+ph=2*np.pi*np.cumsum(f)/sr
+env=(1-np.exp(-t/0.002))*np.exp(-t/0.032)
+b=(np.sin(ph)+0.3*np.sin(2*ph)*np.exp(-t/0.015))*env+0.7*np.sin(2*np.pi*95*t)*np.exp(-t/0.022)
 write("item.bounce",b,-6.0)
 # pickup chime
 def note(f,dur,amp):

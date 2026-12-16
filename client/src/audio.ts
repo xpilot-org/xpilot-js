@@ -5,23 +5,28 @@ import type { Frame, Player, Self } from "./net/classic";
 import { DEBRIS_TYPES } from "./net/proto";
 
 export type AudioToken = { srcs: string[]; bus: "world" | "hud"; gain?: number; pitchJitter?: number; gainJitter?: number;
-  cooldownMs?: number; synth?: { wave: OscillatorType; freq: number; dur: number } };
+  cooldownMs?: number; synth?: { wave: OscillatorType; freq: number; dur: number };
+  /** An explosion head: the engine adds a rumble tail whose length and low-end weight scale with this object's size (see explosionSize). */
+  explosion?: ExplosionKind };
 export type AudioSnapshot = { worldGain: number; hudGain: number; stemGain?: number };
 export type AudioPackManifest = { id: string; name: string; extends?: string;
   match?: { namePattern?: string; authorPattern?: string; modeMask?: number };
   snapshots?: Record<string, AudioSnapshot>; stems?: Record<string, { src: string; loop?: boolean }>;
-  tokens: Record<string, AudioToken> };
+  tokens: Record<string, AudioToken>;
+  /** Classic server sound name (sounds.txt / audio.h, see SERVER_SOUND_NAMES) → token; null = deliberately silent. Missing names use
+   *  DEFAULT_SERVER_MAP. A pack is just this mapping plus its samples. */
+  server?: Record<string, string | null> };
 export const DEFAULT_PACK = "vector-arcade";
 /** Release tag appended to audio asset URLs (?v=) so a new release never plays a cached older sample. Keep equal to package.json. */
-export const AUDIO_ASSET_VERSION = "0.5.23";
+export const AUDIO_ASSET_VERSION = "0.5.24";
 
 /** Flatten the `extends` chain (cycle-safe); a child's entries override its bases'. Unknown id → the default pack. */
 export function resolveAudioPack(id: string, packs: Record<string, AudioPackManifest>): AudioPackManifest | null {
   const chain: AudioPackManifest[] = [];
   for (let p: AudioPackManifest | undefined = packs[id] ?? packs[DEFAULT_PACK]; p && !chain.includes(p); p = p.extends ? packs[p.extends] : undefined) chain.push(p);
   if (!chain.length) return null;
-  const out: AudioPackManifest = { ...chain[0], tokens: {}, snapshots: {}, stems: {} };
-  for (const p of chain.reverse()) { Object.assign(out.tokens, p.tokens); Object.assign(out.snapshots!, p.snapshots); Object.assign(out.stems!, p.stems); }
+  const out: AudioPackManifest = { ...chain[0], tokens: {}, snapshots: {}, stems: {}, server: {} };
+  for (const p of chain.reverse()) { Object.assign(out.tokens, p.tokens); Object.assign(out.snapshots!, p.snapshots); Object.assign(out.stems!, p.stems); Object.assign(out.server!, p.server); }
   return out;
 }
 /** Player override wins; else the first pack whose `match` fits the map's name/author/mode; else the default. */
@@ -90,9 +95,54 @@ export function deriveAudioSignals(frame: Pick<Frame, "self" | "balls">, players
   if (state.locked && !prev.locked) tokens.push("hud.lock");
   return { state, tokens, snapshot: state.lowFuel ? "low_fuel" : state.locked || ballState !== "none" ? "combat" : "normal" };
 }
-/** Classic PKT_AUDIO sound ids (server sounds.h order, subset) → semantic tokens. */
-const LEGACY: Record<number, string> = { 1: "weapon.fire", 2: "weapon.fire", 3: "weapon.fire", 4: "weapon.fire", 5: "ship.explode", 13: "ship.wall_hit", 23: "ship.thrust" };
-export function legacyAudioToken(soundType: number): string | null { return LEGACY[soundType] ?? null; }
+/** Classic PKT_AUDIO sound ids: index = id (common/audio.h enum, MAX_SOUNDS = 83), value = its sounds.txt name. */
+export const SERVER_SOUND_NAMES = ["start", "fire_shot", "fire_torpedo", "fire_heat_shot", "fire_smart_shot", "player_explosion", "player_hit_player",
+  "player_hit_cannon", "player_hit_mine", "player_eat_torpedo_shot", "player_eat_heat_shot", "player_eat_smart_shot", "drop_mine", "player_hit_wall",
+  "worm_hole", "wideangle_shot_pickup", "sensor_pack_pickup", "back_shot_pickup", "smart_shot_pickup", "cloaking_device_pickup", "energy_pack_pickup",
+  "mine_pack_pickup", "refuel", "thrust", "cloak", "change_home", "ecm_pickup", "afterburner_pickup", "tank_pickup", "drop_moving_mine", "mine_explosion",
+  "ecm", "tank_detach", "cannon_fire", "player_shot_themself", "declare_war", "player_hit_cannonfire", "object_explosion", "player_eat_shot",
+  "transporter_pickup", "transporter_success", "transporter_fail", "deflector_pickup", "deflector", "hyperjump_pickup", "hyperjump",
+  "phasing_device_pickup", "phasing_on", "phasing_off", "mirror_pickup", "armor_pickup", "nuke_launch", "nuke_explosion", "player_ran_over_player",
+  "laser_pickup", "emergency_thrust_pickup", "autopilot_pickup", "tractor_beam_pickup", "player_bounced", "fire_laser", "autopilot_on", "autopilot_off",
+  "emergency_thrust_on", "emergency_thrust_off", "tractor_beam", "pressor_beam", "connect_ball", "drop_ball", "explode_ball", "destroy_ball",
+  "destroy_target", "team_win", "team_draw", "player_win", "player_draw", "player_roasted", "player_eat_laser", "emergency_shield_pickup",
+  "emergency_shield_on", "emergency_shield_off", "cannon_explosion", "asteroid_hit", "asteroid_break"];
+/** Fallback server-name → token map for packs without a `server` section. null = silent on purpose: the client plays these itself
+ *  (own thrust loop, tractor/pressor loop, refuel) or the server repeats them every frame. Names not listed are unmapped (silent). */
+export const DEFAULT_SERVER_MAP: Record<string, string | null> = {
+  start: null, thrust: null, tractor_beam: null, pressor_beam: null, refuel: null,
+  fire_shot: "weapon.fire", fire_torpedo: "weapon.fire", fire_heat_shot: "weapon.fire", fire_smart_shot: "weapon.fire", fire_laser: "weapon.fire",
+  cannon_fire: "weapon.fire", nuke_launch: "weapon.fire",
+  player_explosion: "ship.explode", nuke_explosion: "ship.explode",
+  cannon_explosion: "explode.cannon", destroy_target: "explode.cannon",
+  mine_explosion: "explode.small", object_explosion: "explode.small", asteroid_break: "explode.small", explode_ball: "explode.small",
+  destroy_ball: "explode.small", player_hit_mine: "explode.small",
+  player_hit_wall: "ship.wall_hit", player_bounced: "ship.wall_hit", player_hit_player: "ship.wall_hit", player_hit_cannon: "ship.wall_hit",
+  player_ran_over_player: "ship.wall_hit",
+};
+for (const n of SERVER_SOUND_NAMES) if (n.endsWith("_pickup") && !(n in DEFAULT_SERVER_MAP)) DEFAULT_SERVER_MAP[n] = "item.pickup";
+/** PKT_AUDIO id → token through the pack's `server` map (falling back to DEFAULT_SERVER_MAP); unknown ids → null. */
+export function serverSoundToken(soundType: number, pack?: Pick<AudioPackManifest, "server"> | null): string | null {
+  const name = SERVER_SOUND_NAMES[soundType]; if (!name) return null;
+  if (pack?.server && name in pack.server) return pack.server[name] ?? null;
+  return DEFAULT_SERVER_MAP[name] ?? null;
+}
+/** Back-compat name for serverSoundToken without a pack. */
+export function legacyAudioToken(soundType: number): string | null { return serverSoundToken(soundType); }
+/** Explosion size → rumble tail. Size comes from the object type (ship > cannon > small) and, where we have it, the server volume (0–1,
+ *  which also carries distance) or a debris count. Bigger explosions linger longer and weigh more in the low end. */
+export type ExplosionKind = "ship" | "cannon" | "small";
+export const EXPLOSION_TAIL: Record<ExplosionKind, { minSec: number; maxSec: number; lowHz: number; gain: number }> = {
+  ship: { minSec: 4, maxSec: 6, lowHz: 85, gain: 0.55 }, cannon: { minSec: 2, maxSec: 3, lowHz: 150, gain: 0.32 }, small: { minSec: 0.5, maxSec: 1, lowHz: 320, gain: 0.16 } };
+export function explosionSize(kind: ExplosionKind, level = 1) {
+  const k = EXPLOSION_TAIL[kind] ?? EXPLOSION_TAIL.small, v = Math.min(1, Math.max(0, isFinite(level) ? level : 1));
+  return { tailSec: k.minSec + (k.maxSec - k.minSec) * v, lowHz: k.lowHz * (1.15 - 0.3 * v), gain: k.gain * (0.5 + 0.5 * v) };
+}
+/** Frame-diff tokens a server that sends PKT_AUDIO already covers: once it has, these heuristics are retired for the connection. */
+export const SERVER_COVERED_TOKENS = ["weapon.fire", "ship.explode", "ship.wall_hit"];
+/** Tokens that are one event for the server/derived dedup gate: the frame-diff guess only knows "an explosion", while the server
+ *  names the object (ship / cannon / small), so all explosion tokens share one dedup key. */
+export const DEDUP_KEY: Record<string, string> = { "explode.cannon": "ship.explode", "explode.small": "ship.explode" };
 /** PKT_AUDIO volume (0–100) → a [0, 1] per-play gain scale. */
 export const legacyAudioScale = (vol: number) => Math.min(1, Math.max(0, vol / 100)) || 0;
 /** Client-side combat SFX from Frame deltas (servers without PKT_AUDIO), deduped against server PKT_AUDIO. Priority order: */
@@ -104,7 +154,8 @@ export const COMBAT_MIN_INTERVAL_MS: Record<string, number> = { "ship.explode": 
 // px radius counting as "near self"; |dv| px/frame that only a bounce causes; position jump = respawn/warp; sparks in a burst
 const NEAR = 160, WALL_DV = 6, TELEPORT = 100;
 // pickup: an item.pickup queued by onPickup, consumed (capped + gated with the rest) by the next deriveCombatSignals
-export type CombatSfxState = { seeded: boolean; derived: Record<string, number>; server: Record<string, number>; pickup?: boolean; pickupAt?: number; pickupPending?: boolean };
+// serverAudio: this server has sent PKT_AUDIO since the last reset, so SERVER_COVERED_TOKENS come from it only
+export type CombatSfxState = { seeded: boolean; derived: Record<string, number>; server: Record<string, number>; pickup?: boolean; pickupAt?: number; pickupPending?: boolean; serverAudio?: boolean };
 /** After an item pickup only the pickup cue plays for this long: the pickup frame (and the next few) can also trip the
  *  shot / wall-hit / explosion detectors, which was heard as a "shot/thump" on top of the blip. */
 export const PICKUP_QUIET_MS = 250;
@@ -112,12 +163,13 @@ export const createCombatSfxState = (): CombatSfxState => ({ seeded: false, deri
 /** Shared dedup gate (records into `st`). Server play of T: recorded, dropped if derived T played within PKT_AUDIO_DEDUP_MS.
  *  Derived T: dropped before the first post-reset frame, inside its min interval, or if the server played T within the window. */
 export function combatGate(st: CombatSfxState, token: string | null, nowMs: number, from: "server" | "derived"): token is string {
+  if (from === "server") st.serverAudio = true;   // any PKT_AUDIO, mapped or not: this server reports sound events
   if (!token) return false;   // unmapped PKT_AUDIO: ignored, dedup state untouched
   if (token !== "item.pickup" && (st.pickupPending || (st.pickupAt !== undefined && nowMs - st.pickupAt < PICKUP_QUIET_MS))) {   // pickup: only the blip
-    (from === "server" ? st.server : st.derived)[token] = nowMs; return false;   // remembered, so its dedup partner cannot play right after the window
+    (from === "server" ? st.server : st.derived)[DEDUP_KEY[token] ?? token] = nowMs; return false;   // remembered, so its dedup partner cannot play right after the window
   }
-  const since = (m: Record<string, number>) => nowMs - (m[token] ?? -1e9);
-  if (from === "server") { st.server[token] = nowMs; return since(st.derived) >= PKT_AUDIO_DEDUP_MS; }
+  const key = DEDUP_KEY[token] ?? token, since = (m: Record<string, number>) => nowMs - (m[key] ?? -1e9);
+  if (from === "server") { st.server[key] = nowMs; return since(st.derived) >= PKT_AUDIO_DEDUP_MS; }
   if (!st.seeded || since(st.derived) < (COMBAT_MIN_INTERVAL_MS[token] ?? 0) || since(st.server) < PKT_AUDIO_DEDUP_MS) return false;
   st.derived[token] = nowMs; return true;
 }
@@ -140,6 +192,7 @@ export function deriveCombatSignals(prev: Frame | null, curr: Frame, selfId: num
   const st: CombatSfxState = { seeded: true, derived: { ...state.derived }, server: { ...state.server } }, tokens: { token: string; scale?: number }[] = [];
   if (state.pickupAt !== undefined) st.pickupAt = state.pickupAt;
   if (state.pickupPending) st.pickupPending = true;
+  if (state.serverAudio) st.serverAudio = true;
   if (!prev || !state.seeded) return { state: st, tokens };
   if (state.pickup || state.pickupPending) { st.pickupAt = nowMs; delete st.pickupPending; }
   const p = prev.self, s = curr.self, a = combatCounts(prev, selfId), b = combatCounts(curr, selfId), both = !!p && !!s;
@@ -159,7 +212,7 @@ export function deriveCombatSignals(prev: Frame | null, curr: Frame, selfId: num
     return { state: st, tokens };
   }
   const quiet = st.pickupAt !== undefined && nowMs - st.pickupAt < PICKUP_QUIET_MS;
-  for (const t of COMBAT_TOKENS) if (want[t] && !quiet && tokens.length < MAX_COMBAT_TOKENS_PER_FRAME && combatGate(st, t, nowMs, "derived")) tokens.push({ token: t });
+  for (const t of COMBAT_TOKENS) if (want[t] && !quiet && !(st.serverAudio && SERVER_COVERED_TOKENS.includes(t)) && tokens.length < MAX_COMBAT_TOKENS_PER_FRAME && combatGate(st, t, nowMs, "derived")) tokens.push({ token: t });
   return { state: st, tokens };
 }
 /** Ogg Opus plays everywhere except Safari/WebKit; those get the `.mp3` twin of every `.ogg` asset. Headless (no Audio): keep ogg. */
@@ -273,12 +326,32 @@ export class AudioEngine {
     this.stopThrust(false); this.stopBeam(false); this.stopStems();
     for (const v of [...this.voices]) { try { v.stop(); } catch {} try { v.disconnect(); } catch {} }
     this.voices.clear();
-    const c = this.ctx; this.ctx = null; this.master = undefined; this.buses = {}; this.stemBus = undefined;
+    const c = this.ctx; this.ctx = null; this.master = undefined; this.buses = {}; this.stemBus = undefined; this.rumbles = []; this.explosions = []; this.rumbleBuf = null;
     if (c && c.state !== "closed") { try { void c.close(); } catch {} }
   }
   /** Explosions: at most MAX_EXPLOSION_VOICES overlap; each new one ducks the older ones so a pile-up does not mask everything. */
   private explosions: { src: AudioScheduledSourceNode; duck: GainNode }[] = [];
   private static readonly MAX_EXPLOSION_VOICES = 3;
+  /** Lingering rumble tails (low-passed brown noise, exponential decay); at most MAX_RUMBLES, a new one ducks the older ones. */
+  private rumbles: { src: AudioBufferSourceNode; duck: GainNode }[] = []; private rumbleBuf: AudioBuffer | null = null;
+  static readonly MAX_RUMBLES = 2;
+  rumbleCount() { return this.rumbles.length; }
+  private rumble(sz: { tailSec: number; lowHz: number; gain: number }) {
+    const c = this.ctx; if (!c) return; const bus = this.buses.world; if (!bus) return;
+    if (!this.rumbleBuf) { this.rumbleBuf = c.createBuffer(1, Math.floor(c.sampleRate * 3), c.sampleRate); roarNoise(this.rumbleBuf.getChannelData(0), c.sampleRate); }
+    const t = c.currentTime, src = c.createBufferSource(), lp = c.createBiquadFilter(), g = c.createGain(), duck = c.createGain();
+    src.buffer = this.rumbleBuf; src.loop = true; lp.type = "lowpass"; lp.frequency.value = sz.lowHz; lp.Q.value = 0.7;
+    // swells in over ~0.15 s under the head, then decays to -60 dB at tailSec
+    g.gain.setValueAtTime(1e-4, t); g.gain.linearRampToValueAtTime(sz.gain, t + 0.15); g.gain.setTargetAtTime(0, t + 0.15, Math.max(0.05, (sz.tailSec - 0.15) / 6.9));
+    lp.frequency.setValueAtTime(sz.lowHz * 1.6, t); lp.frequency.setTargetAtTime(sz.lowHz * 0.6, t + 0.1, sz.tailSec / 3);   // darkens as it fades
+    src.connect(lp); lp.connect(g); g.connect(duck); duck.connect(bus); this.track(src);
+    const live = this.rumbles;
+    while (live.length >= AudioEngine.MAX_RUMBLES) { const old = live.shift()!; try { old.duck.gain.setTargetAtTime(0, t, 0.08); old.src.stop(t + 0.5); } catch {} }
+    live.forEach(v => { try { v.duck.gain.setTargetAtTime(0.4, t, 0.1); } catch {} });
+    const me = { src, duck }; live.push(me);
+    src.addEventListener?.("ended", () => { const k = live.indexOf(me); if (k >= 0) live.splice(k, 1); });
+    src.start(t); src.stop(t + sz.tailSec + 0.3);
+  }
   private limitExplosions(src: AudioScheduledSourceNode, duck: GainNode) {
     const c = this.ctx; if (!c) return;
     const live = this.explosions;
@@ -355,12 +428,13 @@ export class AudioEngine {
     const now = performance.now(); if (now - (this.last.get(name) ?? -1e9) < (tok.cooldownMs ?? 0)) return; this.last.set(name, now);
     const i = this.rr.get(name) ?? 0; this.rr.set(name, i + 1);
     const g = c.createGain(); g.gain.value = scale * (tok.gain ?? 1) * (1 + (Math.random() * 2 - 1) * (tok.gainJitter ?? 0));
-    if (name === "ship.explode") { const duck = c.createGain(); duck.gain.value = 1; g.connect(duck); duck.connect(this.buses[tok.bus]); (g as GainNode & { duck?: GainNode }).duck = duck; } else g.connect(this.buses[tok.bus]);
+    if (tok.explosion) { const duck = c.createGain(); duck.gain.value = 1; g.connect(duck); duck.connect(this.buses[tok.bus]); (g as GainNode & { duck?: GainNode }).duck = duck; } else g.connect(this.buses[tok.bus]);
     const rate = 1 + (Math.random() * 2 - 1) * (tok.pitchJitter ?? 0), buf = tok.srcs.length ? this.buffers.get(this.resolveAssetUrl(tok.srcs[i % tok.srcs.length])) : null;
-    if (buf) { const s = c.createBufferSource(); s.buffer = buf; s.playbackRate.value = rate; s.connect(g); this.track(s); if (name === "ship.explode") this.limitExplosions(s, (g as GainNode & { duck?: GainNode }).duck ?? g); s.start(); return; }
+    if (tok.explosion) this.rumble(explosionSize(tok.explosion, scale));
+    if (buf) { const s = c.createBufferSource(); s.buffer = buf; s.playbackRate.value = rate; s.connect(g); this.track(s); if (tok.explosion) this.limitExplosions(s, (g as GainNode & { duck?: GainNode }).duck ?? g); s.start(); return; }
     if (!tok.synth) return;   // procedural fallback until (or unless) the files load
     const o = c.createOscillator(), t = c.currentTime, d = tok.synth.dur; o.type = tok.synth.wave; o.frequency.value = tok.synth.freq * rate;
-    g.gain.setValueAtTime(g.gain.value, t); g.gain.exponentialRampToValueAtTime(1e-4, t + d); o.connect(g); this.track(o); if (name === "ship.explode") this.limitExplosions(o, (g as GainNode & { duck?: GainNode }).duck ?? g); o.start(t); o.stop(t + d);
+    g.gain.setValueAtTime(g.gain.value, t); g.gain.exponentialRampToValueAtTime(1e-4, t + d); o.connect(g); this.track(o); if (tok.explosion) this.limitExplosions(o, (g as GainNode & { duck?: GainNode }).duck ?? g); o.start(t); o.stop(t + d);
   }
   private load() {
     const c = this.ctx, p = this.pack, gen = this.stemGen; if (!c || !p || !this.prefs.enabled) return;

@@ -78,7 +78,8 @@
         "wave": "sawtooth",
         "freq": 55,
         "dur": 0.6
-      }
+      },
+      "explosion": "ship"
     },
     "hud.lock": {
       "srcs": [
@@ -194,6 +195,90 @@
         "freq": 620,
         "dur": 0.08
       }
+    },
+    "explode.cannon": {
+      "srcs": [
+        "explode.cannon.1.ogg",
+        "explode.cannon.2.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.5,
+      "pitchJitter": 0.08,
+      "gainJitter": 0.08,
+      "cooldownMs": 80,
+      "explosion": "cannon",
+      "synth": {
+        "wave": "square",
+        "freq": 140,
+        "dur": 0.35
+      }
+    },
+    "explode.small": {
+      "srcs": [
+        "explode.small.1.ogg",
+        "explode.small.2.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.4,
+      "pitchJitter": 0.12,
+      "gainJitter": 0.1,
+      "cooldownMs": 60,
+      "explosion": "small",
+      "synth": {
+        "wave": "triangle",
+        "freq": 220,
+        "dur": 0.15
+      }
     }
+  },
+  "server": {
+    "start": null,
+    "thrust": null,
+    "tractor_beam": null,
+    "pressor_beam": null,
+    "refuel": null,
+    "fire_shot": "weapon.fire",
+    "fire_torpedo": "weapon.fire",
+    "fire_heat_shot": "weapon.fire",
+    "fire_smart_shot": "weapon.fire",
+    "fire_laser": "weapon.fire",
+    "cannon_fire": "weapon.fire",
+    "nuke_launch": "weapon.fire",
+    "player_explosion": "ship.explode",
+    "nuke_explosion": "ship.explode",
+    "cannon_explosion": "explode.cannon",
+    "destroy_target": "explode.cannon",
+    "mine_explosion": "explode.small",
+    "object_explosion": "explode.small",
+    "asteroid_break": "explode.small",
+    "explode_ball": "explode.small",
+    "destroy_ball": "explode.small",
+    "player_hit_mine": "explode.small",
+    "player_hit_wall": "ship.wall_hit",
+    "player_bounced": "ship.wall_hit",
+    "player_hit_player": "ship.wall_hit",
+    "player_hit_cannon": "ship.wall_hit",
+    "player_ran_over_player": "ship.wall_hit",
+    "wideangle_shot_pickup": "item.pickup",
+    "sensor_pack_pickup": "item.pickup",
+    "back_shot_pickup": "item.pickup",
+    "smart_shot_pickup": "item.pickup",
+    "cloaking_device_pickup": "item.pickup",
+    "energy_pack_pickup": "item.pickup",
+    "mine_pack_pickup": "item.pickup",
+    "ecm_pickup": "item.pickup",
+    "afterburner_pickup": "item.pickup",
+    "tank_pickup": "item.pickup",
+    "transporter_pickup": "item.pickup",
+    "deflector_pickup": "item.pickup",
+    "hyperjump_pickup": "item.pickup",
+    "phasing_device_pickup": "item.pickup",
+    "mirror_pickup": "item.pickup",
+    "armor_pickup": "item.pickup",
+    "laser_pickup": "item.pickup",
+    "emergency_thrust_pickup": "item.pickup",
+    "autopilot_pickup": "item.pickup",
+    "tractor_beam_pickup": "item.pickup",
+    "emergency_shield_pickup": "item.pickup"
   }
 }

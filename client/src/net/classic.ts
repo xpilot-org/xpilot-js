@@ -268,6 +268,14 @@ export class ClassicClient {
     this.lastTry = now(); this.sendPlay();
   }
   private session = false;
+  /** Ask the server for PKT_AUDIO sound events (classic >= 3.2.5). Sent with PLAY and again whenever effects are switched on or off. */
+  wantAudio = false;
+  setAudio(on: boolean) {
+    if (on === this.wantAudio) return; this.wantAudio = on;
+    // REQUEST_AUDIO has no ack: send it now and twice more (the server ignores repeats), so one lost datagram can't leave it stale
+    const send = () => { if (this.wantAudio === on && this.phase === "playing" && this.version >= 0x3250) { this.w.c(PKT.REQUEST_AUDIO).c(on ? 1 : 0); this.flush(); } };
+    send(); for (const ms of [700, 2000]) setTimeout(send, ms);
+  }
   private sendVerify() { this.w.c(PKT.VERIFY).s(this.opts.real).s(this.nick).s(this.opts.display); this.flush(); }
   private sendPlay() {
     const w = this.w;
@@ -279,7 +287,7 @@ export class ClassicClient {
       [PKT.TURNRESISTANCE, T.turnresistance], [PKT.TURNRESISTANCE_S, T.turnresistanceS]] as const) w.c(t).h(Math.trunc(v * 256));
     this.writeDisplay();
     for (let b = 0; b < 4; b++) w.c(PKT.MODIFIERBANK).c(b).s("");
-    if (this.version >= 0x3250) w.c(PKT.REQUEST_AUDIO).c(0);
+    if (this.version >= 0x3250) w.c(PKT.REQUEST_AUDIO).c(this.wantAudio ? 1 : 0);   // server sound events (PKT_AUDIO) only while effects are on
     if (this.version >= 0x3280) w.c(PKT.ASYNC_FPS).c(this.opts.fps || this.setup?.fps || 20);
     this.flush();
   }
