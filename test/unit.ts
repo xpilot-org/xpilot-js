@@ -1099,7 +1099,7 @@ test("thrust loop assets: a generated roar replaces the buzzing Soundza sample, 
 
 test("audio engine: preview() plays one sample only when sound is on, unmuted and a pack is loaded", () => {
   const g = globalThis as any, saved = g.AudioContext, started: any[] = [];
-  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {} });
+  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {} });
   const node = (extra: any = {}) => ({ connect() {}, disconnect() {}, ...extra });
   g.AudioContext = class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node();
     createGain() { return node({ gain: param() }); } createOscillator() { return node({ type: "sine", frequency: param(), start() { started.push(this); }, stop() {} }); }
@@ -1131,6 +1131,46 @@ test("Controls overlay audio section: one labelled switch, volume with percentag
   assert.doesNotMatch(html, /id="amute"/); assert.match(html, /<kbd>F9<\/kbd>/);
   const css = fs.readFileSync("client/public/app.css", "utf8");
   assert.match(css, /#audioopts\.hidden \{ display:none; \}/); assert.match(css, /#audioctl \.hidden, #audioctl label\.hidden \{ display:none; \}/, "label display:inline-flex must not beat .hidden"); assert.match(css, /#audioctl label\.hidden \{ display:none; \}/, "label display:inline-flex must not beat .hidden");
+});
+
+
+test("thrust onset: smooth 160 ms linear fade-in from silence, and a re-press during the fade-out resumes the same voice instead of restarting the loop", async () => {
+  const g = globalThis as any, saved = { AC: g.AudioContext, fetch: g.fetch }, bufSrc: any[] = [], gains: any[] = [];
+  const param = () => { const ev: any[] = []; return { value: 1, ev, cancelScheduledValues(t: number) { ev.push(["cancel", t]); }, setValueAtTime(v: number, t: number) { ev.push(["set", v, t]); this.value = v; },
+    setTargetAtTime() {}, exponentialRampToValueAtTime(v: number, t: number) { ev.push(["exp", v, t]); }, linearRampToValueAtTime(v: number, t: number) { ev.push(["lin", v, t]); this.value = v; } }; };
+  const node = (extra: any = {}) => ({ connect() {}, disconnect() {}, ...extra });
+  const source = (extra: any = {}) => node({ start() {}, stop() { (this as any).stopped = true; }, ...extra });
+  g.AudioContext = class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node();
+    createGain() { const n = node({ gain: param() }); gains.push(n); return n; } createOscillator() { return source({ type: "sine", frequency: param() }); }
+    createBiquadFilter() { return node({ type: "lowpass", frequency: param(), Q: param() }); }
+    createBufferSource() { const s = source({ playbackRate: param(), loop: false, buffer: null }); bufSrc.push(s); return s; }
+    createBuffer(_c: number, len: number) { return { getChannelData: () => new Float32Array(len) }; }
+    decodeAudioData(a: any) { return Promise.resolve({ decoded: a }); } close() { return Promise.resolve(); } resume() { return Promise.resolve(); } };
+  g.fetch = () => Promise.resolve({ arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)) });
+  try {
+    const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/");
+    e.setPack({ id: "p", name: "p", tokens: { "ship.thrust": { srcs: ["t.loop.ogg"], bus: "world", gain: 0.3 } } });
+    e.unlock(); await new Promise(r => setTimeout(r, 5));
+    e.setThrust(true);
+    const loop = bufSrc.find(s => s.loop); assert.ok(loop, "looping sample voice");
+    const vg = gains.find(n => n.gain.ev.some((x: any[]) => x[0] === "lin" && x[1] === 0.3)); assert.ok(vg, "voice gain ramps linearly to the pack gain");
+    const ev = vg.gain.ev; const set = ev.find((x: any[]) => x[0] === "set"), lin = ev.find((x: any[]) => x[0] === "lin");
+    assert.equal(set[1], 0, "starts from silence"); assert.ok(!ev.some((x: any[]) => x[0] === "exp"), "no exponential ramp (it stays near zero then jumps)");
+    const attack = lin[2] - set[2]; assert.ok(attack >= 0.12 && attack <= 0.2, "attack 120-200 ms, got " + attack);
+    const started = bufSrc.length;
+    // release, then press again during the fade-out
+    e.setThrust(false); assert.equal(e.thrustActive(), false);
+    assert.ok(vg.gain.ev.some((x: any[]) => x[0] === "lin" && x[1] === 0), "release fades out");
+    e.setThrust(true); assert.equal(e.thrustActive(), true);
+    assert.equal(bufSrc.length, started, "no new source: the running loop is resumed");
+    assert.ok(!loop.stopped, "the fading source was not stopped");
+    const lastLin = vg.gain.ev.filter((x: any[]) => x[0] === "lin").pop(); assert.equal(lastLin[1], 0.3, "resumes by ramping back up to the target");
+    // after the fade-out has finished, a new press starts a fresh voice
+    e.setThrust(false); await new Promise(r => setTimeout(r, 260));
+    assert.ok(loop.stopped, "faded-out voice is stopped");
+    e.setThrust(true); assert.equal(bufSrc.length, started + 1, "fresh start after the tail ended");
+    e.setThrust(false);
+  } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
 });
 
 import "./smooth";
@@ -1188,7 +1228,7 @@ test("audio: PKT_AUDIO volume scale clamps to [0, 1]; asset base follows the bun
 
 test("audio engine: setPack re-applies snapshot, stops old stems, caches buffers by resolved URL; play scales gain", async () => {
   const g = globalThis as any, saved = { AC: g.AudioContext, fetch: g.fetch }, fetched: string[] = [], srcs: any[] = [], gains: any[] = [];
-  const param = () => ({ value: 1, setTargetAtTime(v: number) { this.value = v; }, setValueAtTime() {}, exponentialRampToValueAtTime() {} });
+  const param = () => ({ value: 1, setTargetAtTime(v: number) { this.value = v; }, setValueAtTime() {}, exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {} });
   const node = (extra = {}) => ({ connect() {}, disconnect() { (this as any).off = true; }, ...extra });
   g.AudioContext = class { currentTime = 0; state = "running"; destination = node();
     createGain() { const n = node({ gain: param() }); gains.push(n); return n; }
@@ -1295,7 +1335,7 @@ test("audio stems: a stem load resolving after stopStems() (leave) never starts 
 
 test("audio engine: opt-in gate (no AudioContext, no fetches), runtime toggle, one continuous thrust voice", () => {
   const g = globalThis as any, saved = { AC: g.AudioContext, fetch: g.fetch }, created: any[] = [], starts: any[] = [], fetched: string[] = [], closes: number[] = [];
-  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime(v: number) { this.value = v; }, exponentialRampToValueAtTime() {} });
+  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime(v: number) { this.value = v; }, exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {} });
   const node = (extra: any = {}) => ({ connect() {}, disconnect() { (this as any).off = true; }, ...extra });
   const source = (extra: any = {}) => node({ start(t?: number) { starts.push(this); }, stop() { (this as any).stopped = true; }, ...extra });
   g.AudioContext = class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node(); constructor() { created.push(this); }
@@ -1351,7 +1391,7 @@ test("audio pack: Soundza samples are the default (every src has an .ogg + .mp3 
 
 test("audio engine: thrust uses the pack loop (looping buffer, one voice, upgrades from synth once decoded); play() never one-shots the loop", async () => {
   const g = globalThis as any, saved = { AC: g.AudioContext, fetch: g.fetch }, fetched: string[] = [], bufSrc: any[] = [];
-  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {} });
+  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {}, exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {} });
   const node = (extra: any = {}) => ({ connect() {}, disconnect() {}, ...extra });
   const source = (extra: any = {}) => node({ start() {}, stop() { (this as any).stopped = true; }, ...extra });
   g.AudioContext = class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node();
