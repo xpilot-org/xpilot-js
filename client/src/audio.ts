@@ -159,9 +159,9 @@ export function explosionSize(kind: ExplosionKind, level = 1) {
  *  on-screen object of the right kind at about that distance is the source. Returns -1 (left) .. 1 (right); 0 when unsure. */
 export const SOUND_RANGE = 15 * 35;
 export function serverEventPan(name: string, vol: number, f: Pick<Frame, "self" | "ships" | "mines" | "missiles"> | null,
-  prev: Pick<Frame, "ships"> | null, cannons: { x: number; y: number }[] = [], mapW = 0): number {
+  prev: Pick<Frame, "ships"> | null, cannons: { x: number; y: number }[] = [], mapW = 0, mapH = 0): number {
   const s = f?.self; if (!s || vol >= 95) return 0;   // at our ship (or we can't tell)
-  const d = (100 - vol) / 100 * SOUND_RANGE, w = (dx: number) => (mapW > 0 ? dx - mapW * Math.round(dx / mapW) : dx);
+  const d = (100 - vol) / 100 * SOUND_RANGE, w = (dx: number) => (mapW > 0 ? dx - mapW * Math.round(dx / mapW) : dx), wy = (dy: number) => (mapH > 0 ? dy - mapH * Math.round(dy / mapH) : dy);
   const ships = f!.ships.filter(o => Math.hypot(o.x - s.x, o.y - s.y) > 8);
   let cand: { x: number; y: number }[];
   if (name === "player_explosion") { const now = new Set(f!.ships.map(o => o.id)); cand = (prev?.ships ?? []).filter(o => !now.has(o.id)); if (!cand.length) cand = ships; }
@@ -169,7 +169,7 @@ export function serverEventPan(name: string, vol: number, f: Pick<Frame, "self" 
   else if (/mine|object_explosion|asteroid/.test(name)) cand = [...f!.mines, ...f!.missiles];
   else cand = name === "player_hit_cannon" ? [...ships, ...cannons] : ships;
   let best: { x: number; y: number } | null = null, err = 1e9;
-  for (const o of cand) { const e = Math.abs(Math.max(Math.abs(w(o.x - s.x)), Math.abs(o.y - s.y)) - d); if (e < err) { err = e; best = o; } }
+  for (const o of cand) { const e = Math.abs(Math.max(Math.abs(w(o.x - s.x)), Math.abs(wy(o.y - s.y))) - d); if (e < err) { err = e; best = o; } }
   if (!best || err > 90) return 0;
   return Math.max(-1, Math.min(1, w(best.x - s.x) / ((s.viewW || 1024) / 2))) * 0.85;
 }

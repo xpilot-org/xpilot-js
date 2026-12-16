@@ -1932,4 +1932,6 @@ test("0.5.26 panning: server volume → distance → the matching on-screen obje
   assert.ok(serverEventPan("cannon_fire", 81, f, null, [{ x: 1100, y: 1000 }]) > 0, "cannons for cannon events");
   assert.equal(serverEventPan("fire_shot", 20, f, null), 0, "nothing near 420 px: centre");
   assert.equal(serverEventPan("fire_shot", 50, null, null), 0);
+  const top = { self: { x: 1000, y: 20, viewW: 1000 }, ships: [{ id: 5, x: 1300, y: 3480 }], mines: [], missiles: [] } as any;   // 40 px across the seam of a 3500 px map
+  assert.ok(serverEventPan("fire_shot", Math.round(100 * (1 - 300 / 525)), top, null, [], 3500, 3500) > 0.4, "vertical wrap (review fix)");
 });

@@ -319,7 +319,7 @@ async function join() {
   c.setTuning(bankOf(tuning)); quietTune(1800);
   c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); tuneVis.poke(); canvas.focus({ preventScroll: true }); } };
   c.onMap = m => { audioMap = m instanceof GameMap ? m : null; roundEndAt = -1e9;
-    audioCannons = audioMap ? audioMap.cannons.map(k => ({ x: (k.bx + 0.5) * GameMap.BLOCK, y: (k.by + 0.5) * GameMap.BLOCK })) : []; audioMapW = audioMap?.wrap ? audioMap.X * GameMap.BLOCK : 0; R.setMap(m); dbg.map = m.setup.name; audioCtl.setup = m.setup; audio.setPack(resolveAudioPack(selectAudioPack(m.setup, audioPacks, audio.prefs.pack), audioPacks)); combatSfx = createCombatSfxState(); bounceTracker.reset(); audio.setBeam({ active: false, own: false, level: 0 }); audio.resetCrackle(); };
+    audioCannons = audioMap ? audioMap.cannons.map(k => ({ x: (k.bx + 0.5) * GameMap.BLOCK, y: (k.by + 0.5) * GameMap.BLOCK })) : []; audioMapW = audioMap?.wrap ? audioMap.X * GameMap.BLOCK : 0; audioMapH = audioMap?.wrap ? audioMap.Y * GameMap.BLOCK : 0; R.setMap(m); dbg.map = m.setup.name; audioCtl.setup = m.setup; audio.setPack(resolveAudioPack(selectAudioPack(m.setup, audioPacks, audio.prefs.pack), audioPacks)); combatSfx = createCombatSfxState(); bounceTracker.reset(); audio.setBeam({ active: false, own: false, level: 0 }); audio.resetCrackle(); };
   c.onFrame = f => {
     prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f);
     const sig = deriveAudioSignals(f, c.players, audioState, c.selfId, performance.now()); audioState = sig.state;
@@ -334,7 +334,7 @@ async function join() {
   c.onAudio = (type, vol) => {   // server sound events: the pack's server map picks the token; volume carries distance (and explosion size)
     const name = SERVER_SOUND_NAMES[type] ?? "id" + type; audioEvents[name] = (audioEvents[name] ?? 0) + 1;
     const t = serverSoundToken(type, audio.pack); if (t === "round.win" || t === "round.draw") roundEndAt = performance.now();
-    if (combatGate(combatSfx, t, performance.now(), "server")) audio.play(t, legacyAudioScale(vol), serverEventPan(name, vol, frame, prev, audioCannons, audioMapW)); };
+    if (combatGate(combatSfx, t, performance.now(), "server")) audio.play(t, legacyAudioScale(vol), serverEventPan(name, vol, frame, prev, audioCannons, audioMapW, audioMapH)); };
   c.setAudio(audio.prefs.enabled);
   c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
   (window as any).__xpC = c;   // e2e
@@ -363,7 +363,7 @@ const bounceTracker = new BounceTracker();
 const audioPacks: Record<string, AudioPackManifest> = {};
 let audioState = AUDIO_IDLE, combatSfx = createCombatSfxState();
 /** Server sound events seen this session, by classic name (debug / scripted tests: window.__xpAudioEvents). */
-let audioWasEnabled = false, audioMap: GameMap | null = null, audioCannons: { x: number; y: number }[] = [], audioMapW = 0, roundEndAt = -1e9;
+let audioWasEnabled = false, audioMap: GameMap | null = null, audioCannons: { x: number; y: number }[] = [], audioMapW = 0, audioMapH = 0, roundEndAt = -1e9;
 const solidAt = (x: number, y: number) => !!audioMap && solidSides(audioMap.type(Math.floor(x / GameMap.BLOCK), Math.floor(y / GameMap.BLOCK))) !== 0;
 /** Which bus the one Volume slider edits: master, or a category (Effects / UI / Engine-ambient); keeps the Audio pane its old size. */
 let volCat: "master" | keyof AudioMix = "master";
