@@ -27,7 +27,7 @@ import {
   pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
-import { audioControls, roarNoise, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, serverSoundToken, SERVER_SOUND_NAMES, DEFAULT_SERVER_MAP, SERVER_COVERED_TOKENS, DEDUP_KEY, explosionSize, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
+import { audioControls, roarNoise, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, serverSoundToken, SERVER_SOUND_NAMES, DEFAULT_SERVER_MAP, SERVER_COVERED_TOKENS, DEDUP_KEY, explosionSize, chooseVoice, tokenPriority, sparkWallHits, crackleLevel, crackleGrains, clampMix, DUCK_LEVEL, CRACKLE_FULL, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
   COMBAT_TOKENS, MAX_COMBAT_TOKENS_PER_FRAME, PKT_AUDIO_DEDUP_MS, combatGate, createCombatSfxState, deriveCombatSignals, beamLevel, BounceTracker, AUDIO_ASSET_VERSION } from "../client/src/audio";
 import "./infinity";
 
@@ -1305,10 +1305,10 @@ test("audio engine: setPack re-applies snapshot, stops old stems, caches buffers
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/join/audio/"); e.unlock(); e.setSnapshot("combat");
     const flush = () => new Promise(r => setTimeout(r, 0));
     e.setPack(pk("a", 0.3)); await flush(); const oldStem = srcs[0];
-    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg?v=0.5.24");
+    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg?v=0.5.25");
     e.setPack(pk("b", 0.6)); assert.equal((e as any).buses.world.gain.value, 0.6, "new pack's snapshot applies immediately");
     assert.ok(oldStem.stopped && oldStem.off, "previous pack's stems stop"); await flush();
-    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f + "?v=0.5.24"));
+    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f + "?v=0.5.25"));
     e.play("weapon.fire", 0.5); assert.equal(gains.at(-1).gain.value, 0.5);
   } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
 });
@@ -1349,10 +1349,10 @@ test("audio signals: ball/fuel/speed/lock edges fire once; legacy sound tokens",
 });
 test("audio prefs: sound is opt-in (0.5.14 saved prefs stay off), mute/volume/pack round-trip, volume clamped; engine no-ops headless", () => {
   const store: Record<string, unknown> = { audioMuted: false, audioVolume: 0.8 }; const get = (k: string) => store[k], set = (k: string, v: unknown) => { store[k] = v; };
-  assert.deepEqual(readAudioPrefs(get), { enabled: false, muted: false, volume: 0.8, pack: undefined }, "audioMuted:false from 0.5.14 stays silent");
+  assert.deepEqual(readAudioPrefs(get), { enabled: false, muted: false, volume: 0.8, pack: undefined, mix: { effects: 1, ui: 1, engine: 1 } }, "audioMuted:false from 0.5.14 stays silent");
   store.audioEnabled = true; delete store.audioVolume;
-  assert.deepEqual(readAudioPrefs(get), { enabled: true, muted: false, volume: 0.7, pack: undefined });
-  saveAudioPrefs(set, { enabled: true, muted: true, volume: 3, pack: "ball" }); assert.deepEqual(readAudioPrefs(get), { enabled: true, muted: true, volume: 1, pack: "ball" });
+  assert.deepEqual(readAudioPrefs(get), { enabled: true, muted: false, volume: 0.7, pack: undefined, mix: { effects: 1, ui: 1, engine: 1 } });
+  saveAudioPrefs(set, { enabled: true, muted: true, volume: 3, pack: "ball" }); assert.deepEqual(readAudioPrefs(get), { enabled: true, muted: true, volume: 1, pack: "ball", mix: { effects: 1, ui: 1, engine: 1 } });
   saveAudioPrefs(set, { enabled: false, muted: true, volume: 0.5 }); assert.equal(readAudioPrefs(get).enabled, false);
   store.audioVolume = -2; assert.equal(readAudioPrefs(get).volume, 0);
   const e = new AudioEngine(readAudioPrefs(get)); e.unlock(); e.setSnapshot("combat"); e.play("weapon.fire"); e.setThrust(true); assert.equal(e.ctx, null); assert.equal(e.thrustActive(), false);
@@ -1448,7 +1448,7 @@ test("audio pack: Soundza samples are the default (every src has an .ogg + .mp3 
     assert.equal(opusSupported(), true, "headless keeps ogg");
     g.Audio = class { canPlayType(t: string) { return /opus/.test(t) ? "" : "maybe"; } }; assert.equal(opusSupported(), false, "Safari: no Ogg Opus → mp3");
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); assert.equal(e.opus, false);
-    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3?v=0.5.24");
+    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3?v=0.5.25");
     g.Audio = class { canPlayType() { return "probably"; } }; assert.equal(new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/").opus, true);
   } finally { g.Audio = saved; }
 });
@@ -1469,7 +1469,7 @@ test("audio engine: thrust uses the pack loop (looping buffer, one voice, upgrad
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); e.opus = false;
     e.setPack({ id: "p", name: "p", tokens: { "ship.thrust": { srcs: ["t.loop.ogg"], bus: "world", gain: 0.3, synth: { wave: "sawtooth", freq: 70, dur: 0.12 } } } });
     e.unlock(); e.setThrust(true);
-    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3?v=0.5.24"]);
+    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3?v=0.5.25"]);
     const synthVoiceBufSrc = bufSrc.length; await new Promise(r => setTimeout(r, 5));
     const loop = bufSrc.slice(synthVoiceBufSrc).find(s => s.loop); assert.ok(loop, "upgraded to the looping sample buffer"); assert.deepEqual(loop.buffer, { decoded: new ArrayBuffer(8) });
     assert.equal(e.thrustActive(), true); const n = bufSrc.length; e.setThrust(true); assert.equal(bufSrc.length, n, "still one voice");
@@ -1736,7 +1736,7 @@ test("0.5.23 assets: tractor loop, bounce tink, new pickup chime and big explosi
   assert.ok(pack.tokens["ship.tractor"] && pack.tokens["item.bounce"]);
   assert.equal(AUDIO_ASSET_VERSION, JSON.parse(fs.readFileSync("package.json", "utf8")).version);
   const e = new AudioEngine({ enabled: false, muted: false, volume: 1 }, "https://x.org/join/audio/");
-  assert.match(e.resolveAssetUrl("ship.explode.1.ogg", { id: "vector-arcade" } as any), /ship\.explode\.1\.ogg\?v=0\.5\.24$/);
+  assert.match(e.resolveAssetUrl("ship.explode.1.ogg", { id: "vector-arcade" } as any), /ship\.explode\.1\.ogg\?v=0\.5\.25$/);
 });
 
 test("0.5.23 review fixes: bounce on-screen test is relative to our ship (world coords); fast bounces still match; pickup pending quiets server cues; quieted cues are remembered", () => {
@@ -1813,4 +1813,71 @@ test("0.5.24 review fixes: explosion tokens share one dedup key; effects toggle 
   assert.equal(DEDUP_KEY["explode.small"], "ship.explode");
   const main = fs.readFileSync("client/src/main.ts", "utf8"); assert.match(main, /combatSfx\.serverAudio = undefined/);
   assert.match(fs.readFileSync("client/src/net/classic.ts", "utf8"), /for \(const ms of \[700, 2000\]\) setTimeout\(send, ms\)/);
+});
+
+const fakeAC = () => {
+  const param = (v = 1) => ({ value: v, cancelScheduledValues() {}, setValueAtTime(x: number) { this.value = x; }, setTargetAtTime(x: number) { this.value = x; }, exponentialRampToValueAtTime() {}, linearRampToValueAtTime(x: number) { this.value = x; } });
+  const node = (extra: any = {}) => ({ connect(d: any) { (this as any).out = d; }, disconnect() {}, ...extra });
+  return class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node();
+    createGain() { return node({ gain: param() }); } createOscillator() { return node({ type: "sine", frequency: param(), start() {}, stop() { (this as any).stopped = true; } }); }
+    createBiquadFilter() { return node({ type: "lowpass", frequency: param(), Q: param() }); }
+    createBufferSource() { return node({ playbackRate: param(), loop: false, buffer: null, start() { (this as any).started = true; }, stop() { (this as any).stopped = true; } }); }
+    createBuffer(_c: number, len: number) { const d = new Float32Array(len); return { getChannelData: () => d }; }
+    decodeAudioData(a: any) { return Promise.resolve({ decoded: a }); } close() { return Promise.resolve(); } resume() { return Promise.resolve(); } };
+};
+test("0.5.25 mixer: per-token cap steals the oldest of that token; a full global cap steals the lowest priority <= new, else drops", () => {
+  const L = (n: string, p: number, t: number) => ({ name: n, prio: p, t });
+  assert.equal(chooseVoice([], "a", 2, 4, 20), -1);
+  assert.equal(chooseVoice([L("a", 2, 5), L("a", 2, 1), L("b", 2, 0)], "a", 2, 2, 20), 1, "per-token cap: oldest 'a'");
+  const full = [L("x", 3, 0), L("y", 1, 5), L("z", 1, 2), L("w", 5, 1)];
+  assert.equal(chooseVoice(full, "n", 2, 4, 4), 2, "lowest priority, then oldest");
+  assert.equal(chooseVoice([L("x", 5, 0), L("w", 4, 1)], "n", 2, 4, 2), -2, "only higher-priority voices: drop");
+  assert.equal(tokenPriority("ship.explode", { bus: "world" }), 5); assert.equal(tokenPriority("hud.lock", { bus: "hud" }), 4); assert.equal(tokenPriority("x", { bus: "world", priority: 7 }), 7);
+  assert.ok(DUCK_LEVEL.ship! < DUCK_LEVEL.cannon! && DUCK_LEVEL.small === undefined, "big explosions duck deeper; small ones not at all");
+});
+test("0.5.25 mixer engine: category buses follow the mix prefs; voices are capped; a ship explosion ducks the other effects and the engine bus", () => {
+  const g = globalThis as any, saved = g.AudioContext; g.AudioContext = fakeAC();
+  try {
+    const e = new AudioEngine({ enabled: true, muted: false, volume: 1, mix: { effects: 0.5, ui: 0.25, engine: 0.75 } }, "https://x.org/audio/");
+    e.setPack({ id: "a", name: "a", tokens: { "weapon.fire": { srcs: [], bus: "world", synth: { wave: "square", freq: 880, dur: 0.06 } },
+      "ship.explode": { srcs: [], bus: "world", explosion: "ship", synth: { wave: "sawtooth", freq: 55, dur: 0.6 } } } });
+    e.unlock();
+    assert.equal(e.catGain("effects"), 0.5); assert.equal(e.catGain("ui"), 0.25); assert.equal(e.catGain("engine"), 0.75); assert.equal(e.catGain("texture"), 0.75, "crackle follows Engine/ambient");
+    e.setPrefs({ ...e.prefs, mix: { effects: 1, ui: 1, engine: 0.1 } }); assert.equal(e.catGain("engine"), 0.1);
+    for (let i = 0; i < 10; i++) { (e as any).last.clear(); e.play("weapon.fire"); }
+    assert.equal(e.liveVoices().filter(n => n === "weapon.fire").length, 4, "per-token cap 4");
+    e.play("ship.explode");
+    assert.ok((e as any).duckFx.gain.value < 1 && (e as any).duckEng.gain.value < 1, "ducked under the ship explosion");
+  } finally { g.AudioContext = saved; }
+});
+test("0.5.25 spark crackle: counts sparks at walls, ignores our exhaust while thrusting, smoothed/capped level, own texture bus, stops when idle", () => {
+  const self = { x: 1000, y: 1000, vx: 0, vy: 0, viewW: 1024, viewH: 768 } as any;
+  // view origin (488, 616); area 0 → a spark at area (2,1) + (10,10) = world (1010, 882) is far from self; (0,0)+(0,0) is (488,616)
+  const solid = (x: number, y: number) => x < 500;   // a wall on the left of the view
+  const f = (pts: number[], area = 0) => ({ self, debris: [{ type: area, pts: new Uint8Array(pts) }] }) as any;
+  assert.equal(sparkWallHits(f([5, 5, 200, 5]), solid, false), 1, "one spark at the wall, one in open space");
+  const xa = 4, nearSelf = f([0, 0], 1 * xa + 2);   // area (2,1): world (1000, 872)... 128 px from self
+  assert.equal(sparkWallHits(nearSelf, () => true, false), 1); assert.equal(sparkWallHits(nearSelf, () => true, true) <= 1, true);
+  const exhaust = { self, debris: [{ type: 1 * xa + 1, pts: new Uint8Array([255, 128]) }] } as any;   // ≈ (999, 872+128=1000): at our ship
+  assert.equal(sparkWallHits(exhaust, () => true, false), 1); assert.equal(sparkWallHits(exhaust, () => true, true), 0, "own exhaust excluded while thrusting");
+  let l = 0; for (let i = 0; i < 30; i++) l = crackleLevel(l, 1000); assert.ok(l <= 1 && l > 0.95, "capped at 1");
+  const one = crackleLevel(0, CRACKLE_FULL); assert.ok(one < 0.5, "smoothed attack: " + one);
+  for (let i = 0; i < 80; i++) l = crackleLevel(l, 0); assert.equal(l, 0, "decays to silence");
+  const buf = crackleGrains(new Float32Array(48000), 48000, 200, (() => { let x = 1; return () => (x = (x * 16807) % 2147483647) / 2147483647; })());
+  assert.ok(Math.max(...buf.map(Math.abs)) <= 1.0001 && buf.some(v => v !== 0));
+  const g = globalThis as any, saved = g.AudioContext; g.AudioContext = fakeAC();
+  try {
+    const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); e.unlock();
+    e.setCrackle(0); assert.equal(e.crackleActive(), false, "no sparks, no loop");
+    for (let i = 0; i < 5; i++) e.setCrackle(80); assert.equal(e.crackleActive(), true);
+    const v = (e as any).crackle; assert.equal(v.g.out, (e as any).cats.texture, "on its own texture bus"); assert.ok(v.g.gain.value <= AudioEngine.CRACKLE_GAIN, "quiet");
+    e.setPrefs({ ...e.prefs, muted: true }); assert.equal(e.crackleActive(), false, "mute stops it");
+  } finally { g.AudioContext = saved; }
+  assert.deepEqual(clampMix({ effects: 2, ui: NaN }), { effects: 1, ui: 1, engine: 1 });
+});
+test("0.5.25 Audio pane: one Volume slider with a channel picker (Volume / Effects / UI / Engine-ambient), same row as before", () => {
+  const html = fs.readFileSync("client/public/index.html", "utf8");
+  assert.match(html, /<select id="avolcat"[^>]*><option value="master">Volume<\/option><option value="effects">Effects<\/option><option value="ui">UI<\/option><option value="engine">Engine\/ambient<\/option><\/select>/);
+  assert.equal((html.match(/type="range"/g) || []).length, 1, "still one slider: pane size unchanged");
+  assert.match(fs.readFileSync("client/src/main.ts", "utf8"), /mix: \{ \.\.\.clampMix\(audio\.prefs\.mix\), \[volCat\]: v \}/);
 });
