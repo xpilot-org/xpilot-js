@@ -27,7 +27,7 @@ import {
   pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
-import { audioControls, roarNoise, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
+import { audioControls, roarNoise, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, serverSoundToken, SERVER_SOUND_NAMES, DEFAULT_SERVER_MAP, SERVER_COVERED_TOKENS, explosionSize, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
   COMBAT_TOKENS, MAX_COMBAT_TOKENS_PER_FRAME, PKT_AUDIO_DEDUP_MS, combatGate, createCombatSfxState, deriveCombatSignals, beamLevel, BounceTracker, AUDIO_ASSET_VERSION } from "../client/src/audio";
 import "./infinity";
 
@@ -1218,9 +1218,10 @@ test("audio engine: explosions are capped at 3 concurrent voices and older ones 
     decodeAudioData(a: any) { return Promise.resolve({ decoded: a }); } close() { return Promise.resolve(); } resume() { return Promise.resolve(); } };
   try {
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/");
-    e.setPack({ id: "a", name: "a", tokens: { "ship.explode": { srcs: [], bus: "world", gain: 0.6, synth: { wave: "sawtooth", freq: 55, dur: 0.6 } } } });
+    e.setPack({ id: "a", name: "a", tokens: { "ship.explode": { srcs: [], bus: "world", gain: 0.6, explosion: "ship", synth: { wave: "sawtooth", freq: 55, dur: 0.6 } } } });
     e.unlock();
     const live = () => (e as any).explosions as any[];
+    const rum = () => (e as any).rumbles as any[];
     for (let i = 0; i < 3; i++) e.play("ship.explode");
     assert.equal(live().length, 3);
     const first = live()[0];
@@ -1231,6 +1232,8 @@ test("audio engine: explosions are capped at 3 concurrent voices and older ones 
     const levels = live().map(v => v.duck.gain.value);
     assert.ok(levels[levels.length - 1] === 1, "newest plays at full level");
     assert.ok(levels.slice(0, -1).every(f => f < 1), "older explosions are ducked: " + levels.join(","));
+    assert.equal(rum().length, AudioEngine.MAX_RUMBLES, "0.5.24: rumble tails are capped too");
+    assert.ok(rum()[0].duck.gain.value < 1 && rum()[rum().length - 1].duck.gain.value === 1, "older tails ducked under the newest");
   } finally { g.AudioContext = saved; }
 });
 
@@ -1302,10 +1305,10 @@ test("audio engine: setPack re-applies snapshot, stops old stems, caches buffers
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/join/audio/"); e.unlock(); e.setSnapshot("combat");
     const flush = () => new Promise(r => setTimeout(r, 0));
     e.setPack(pk("a", 0.3)); await flush(); const oldStem = srcs[0];
-    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg?v=0.5.23");
+    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg?v=0.5.24");
     e.setPack(pk("b", 0.6)); assert.equal((e as any).buses.world.gain.value, 0.6, "new pack's snapshot applies immediately");
     assert.ok(oldStem.stopped && oldStem.off, "previous pack's stems stop"); await flush();
-    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f + "?v=0.5.23"));
+    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f + "?v=0.5.24"));
     e.play("weapon.fire", 0.5); assert.equal(gains.at(-1).gain.value, 0.5);
   } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
 });
@@ -1339,10 +1342,10 @@ test("audio signals: ball/fuel/speed/lock edges fire once; legacy sound tokens",
   assert.deepEqual(run({ ...self, fuelSum: 100, vx: 15, vy: 12, lockId: 4 }).tokens, []);
   assert.equal(run({ ...self, lockId: 4 }).snapshot, "combat");
   assert.equal(legacyAudioToken(1), "weapon.fire"); assert.equal(legacyAudioToken(5), "ship.explode"); assert.equal(legacyAudioToken(250), null);
-  assert.equal(legacyAudioToken(23), "ship.thrust"); assert.notEqual(legacyAudioToken(13), "ship.thrust");
+  assert.equal(legacyAudioToken(23), null, "0.5.24: server thrust is silent (our own thrust loop plays)"); assert.notEqual(legacyAudioToken(13), "ship.thrust");
   assert.equal(legacyAudioToken(13), "ship.wall_hit");
   const va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
-  for (const n of [1, 2, 3, 4, 5, 13, 23]) assert.ok(va.tokens[legacyAudioToken(n)!], `legacy sound ${n} → undefined token`);
+  for (const n of [1, 2, 3, 4, 5, 13]) assert.ok(va.tokens[legacyAudioToken(n)!], `legacy sound ${n} → undefined token`);
 });
 test("audio prefs: sound is opt-in (0.5.14 saved prefs stay off), mute/volume/pack round-trip, volume clamped; engine no-ops headless", () => {
   const store: Record<string, unknown> = { audioMuted: false, audioVolume: 0.8 }; const get = (k: string) => store[k], set = (k: string, v: unknown) => { store[k] = v; };
@@ -1445,7 +1448,7 @@ test("audio pack: Soundza samples are the default (every src has an .ogg + .mp3 
     assert.equal(opusSupported(), true, "headless keeps ogg");
     g.Audio = class { canPlayType(t: string) { return /opus/.test(t) ? "" : "maybe"; } }; assert.equal(opusSupported(), false, "Safari: no Ogg Opus → mp3");
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); assert.equal(e.opus, false);
-    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3?v=0.5.23");
+    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3?v=0.5.24");
     g.Audio = class { canPlayType() { return "probably"; } }; assert.equal(new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/").opus, true);
   } finally { g.Audio = saved; }
 });
@@ -1466,7 +1469,7 @@ test("audio engine: thrust uses the pack loop (looping buffer, one voice, upgrad
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); e.opus = false;
     e.setPack({ id: "p", name: "p", tokens: { "ship.thrust": { srcs: ["t.loop.ogg"], bus: "world", gain: 0.3, synth: { wave: "sawtooth", freq: 70, dur: 0.12 } } } });
     e.unlock(); e.setThrust(true);
-    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3?v=0.5.23"]);
+    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3?v=0.5.24"]);
     const synthVoiceBufSrc = bufSrc.length; await new Promise(r => setTimeout(r, 5));
     const loop = bufSrc.slice(synthVoiceBufSrc).find(s => s.loop); assert.ok(loop, "upgraded to the looping sample buffer"); assert.deepEqual(loop.buffer, { decoded: new ArrayBuffer(8) });
     assert.equal(e.thrustActive(), true); const n = bufSrc.length; e.setThrust(true); assert.equal(bufSrc.length, n, "still one voice");
@@ -1605,9 +1608,10 @@ test("audio combat SFX: every trigger, baseline/reset silence, rate limit + per-
   assert.equal(combatGate(st, null, 1000, "server"), false); assert.deepEqual(st.server, {}, "unmapped type leaves state clean");
   assert.equal(combatGate(st, "weapon.fire", 1000, "server"), true);
   assert.deepEqual(toks(deriveCombatSignals(base, fr({ fastshots: [shot] }), 7, st, 1000 + PKT_AUDIO_DEDUP_MS - 1)), [], "server suppresses derived");
-  const d = deriveCombatSignals(base, fr({ fastshots: [shot] }), 7, st, 1000 + PKT_AUDIO_DEDUP_MS); assert.deepEqual(toks(d), ["weapon.fire"]);
-  assert.equal(combatGate(d.state, "weapon.fire", 1000 + PKT_AUDIO_DEDUP_MS + 50, "server"), false, "derived suppresses server");
-  assert.equal(combatGate(d.state, "weapon.fire", 1000 + 2 * PKT_AUDIO_DEDUP_MS, "server"), true);
+  assert.deepEqual(toks(deriveCombatSignals(base, fr({ fastshots: [shot] }), 7, st, 1000 + PKT_AUDIO_DEDUP_MS)), [], "0.5.24: once the server sends audio, the shot guess is retired");
+  const d = deriveCombatSignals(base, fr({ fastshots: [shot] }), 7, { ...createCombatSfxState(), seeded: true }, 1000); assert.deepEqual(toks(d), ["weapon.fire"]);
+  assert.equal(combatGate(d.state, "weapon.fire", 1050, "server"), false, "derived suppresses a late server echo");
+  assert.equal(combatGate(d.state, "weapon.fire", 1000 + PKT_AUDIO_DEDUP_MS, "server"), true);
   assert.equal(combatGate(d.state, "item.pickup", 2000, "derived"), true); assert.equal(combatGate(d.state, "item.pickup", 2010, "derived"), false);
   assert.equal(combatGate(createCombatSfxState(), "item.pickup", 0, "derived"), false, "reset (leave / map change): nothing until a new baseline");
   // team fastshot: type carries the DEBRIS_TYPES (128) team offset; 1024x768 view = 12 areas, area 6 + (0,128) is self
@@ -1732,7 +1736,7 @@ test("0.5.23 assets: tractor loop, bounce tink, new pickup chime and big explosi
   assert.ok(pack.tokens["ship.tractor"] && pack.tokens["item.bounce"]);
   assert.equal(AUDIO_ASSET_VERSION, JSON.parse(fs.readFileSync("package.json", "utf8")).version);
   const e = new AudioEngine({ enabled: false, muted: false, volume: 1 }, "https://x.org/join/audio/");
-  assert.match(e.resolveAssetUrl("ship.explode.1.ogg", { id: "vector-arcade" } as any), /ship\.explode\.1\.ogg\?v=0\.5\.23$/);
+  assert.match(e.resolveAssetUrl("ship.explode.1.ogg", { id: "vector-arcade" } as any), /ship\.explode\.1\.ogg\?v=0\.5\.24$/);
 });
 
 test("0.5.23 review fixes: bounce on-screen test is relative to our ship (world coords); fast bounces still match; pickup pending quiets server cues; quieted cues are remembered", () => {
@@ -1752,4 +1756,49 @@ test("0.5.23 review fixes: bounce on-screen test is relative to our ship (world 
   const q: CombatSfxState = { ...createCombatSfxState(), seeded: true, pickupAt: 1000 };
   assert.equal(combatGate(q, "ship.wall_hit", 1200, "server"), false);
   assert.equal(combatGate(q, "ship.wall_hit", 1300, "derived"), false, "derived partner of a quieted server cue stays deduped after the window");
+});
+
+test("0.5.24 server sound events: 83 classic names; pack server map → tokens with DEFAULT_SERVER_MAP fallback; loops the client plays are silent", () => {
+  assert.equal(SERVER_SOUND_NAMES.length, 83); assert.equal(SERVER_SOUND_NAMES[5], "player_explosion"); assert.equal(SERVER_SOUND_NAMES[80], "cannon_explosion"); assert.equal(SERVER_SOUND_NAMES[82], "asteroid_break");
+  assert.equal(serverSoundToken(5), "ship.explode"); assert.equal(serverSoundToken(80), "explode.cannon"); assert.equal(serverSoundToken(30), "explode.small");
+  assert.equal(serverSoundToken(37), "explode.small", "object explosion"); assert.equal(serverSoundToken(15), "item.pickup", "every *_pickup → item.pickup");
+  for (const n of ["thrust", "tractor_beam", "pressor_beam", "start", "refuel"]) assert.equal(serverSoundToken(SERVER_SOUND_NAMES.indexOf(n)), null, n);
+  assert.equal(serverSoundToken(83), null); assert.equal(serverSoundToken(-1), null);
+  const pack = { server: { fire_shot: "custom.zap", player_explosion: null } };
+  assert.equal(serverSoundToken(1, pack), "custom.zap"); assert.equal(serverSoundToken(5, pack), null, "a pack can silence an id"); assert.equal(serverSoundToken(80, pack), "explode.cannon", "missing names fall back");
+  const va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
+  for (const [n, t] of Object.entries(va.server!)) { assert.ok(SERVER_SOUND_NAMES.includes(n), "unknown server name " + n); if (t) assert.ok(va.tokens[t], n + " → missing token " + t); }
+  for (const [n, t] of Object.entries(DEFAULT_SERVER_MAP)) if (t) assert.ok(va.tokens[t], "default " + n + " → " + t);
+  const child = resolveAudioPack("c", { [va.id]: va, c: { id: "c", name: "c", extends: va.id, tokens: {}, server: { fire_shot: null } } })!;
+  assert.equal(child.server!.fire_shot, null); assert.equal(child.server!.player_explosion, "ship.explode", "server maps merge through extends");
+});
+test("0.5.24 dedupe: after any PKT_AUDIO the frame-diff shot/explosion/wall-hit guesses retire; shield and pickup stay; servers without audio keep them", () => {
+  const me = (o: any = {}) => ({ x: 500, y: 500, vx: 0, vy: 0, viewW: 1024, viewH: 768, fuelSum: 500, fuelMax: 1000, lockId: -1, ...o });
+  const fr = (o: any = {}) => ({ self: me(), ships: [], fastshots: [], debris: [], missiles: [], lasers: [], wreckage: [], damaged: 0, ...o }) as any;
+  const base = fr(), dead = fr({ self: null });
+  const legacy = deriveCombatSignals(base, dead, 7, { ...createCombatSfxState(), seeded: true }, 1000);
+  assert.deepEqual(legacy.tokens.map(t => t.token), ["ship.explode"], "no server audio: frame-diff fallback");
+  const st = { ...createCombatSfxState(), seeded: true }; combatGate(st, null, 900, "server");
+  assert.equal(st.serverAudio, true, "even an unmapped id (e.g. start) marks the server as audio-capable");
+  const r = deriveCombatSignals(base, dead, 7, st, 1000); assert.deepEqual(r.tokens, [], "server reports explosions: no guess"); assert.equal(r.state.serverAudio, true, "flag survives frames");
+  assert.deepEqual(SERVER_COVERED_TOKENS.sort(), ["ship.explode", "ship.wall_hit", "weapon.fire"]);
+  assert.equal(deriveCombatSignals(base, fr({ ships: [{ id: 7, x: 500, y: 500, shield: true }] }), 7, r.state, 1100).tokens[0]?.token, "ship.shield", "shield stays client-side");
+  assert.deepEqual(createCombatSfxState().serverAudio, undefined, "reset on a new map/connection");
+});
+test("0.5.24 explosion size: the bigger the explosion the longer the tail and the deeper its low end; server volume scales within a kind", () => {
+  const sh = explosionSize("ship"), ca = explosionSize("cannon"), sm = explosionSize("small");
+  assert.ok(sh.tailSec >= 4 && sh.tailSec <= 6 && ca.tailSec >= 2 && ca.tailSec <= 3 && sm.tailSec >= 0.5 && sm.tailSec <= 1, [sh, ca, sm].map(x => x.tailSec).join());
+  assert.ok(sh.lowHz < ca.lowHz && ca.lowHz < sm.lowHz, "bigger = lower"); assert.ok(sh.gain > ca.gain && ca.gain > sm.gain);
+  const far = explosionSize("ship", 0.1); assert.ok(far.tailSec < sh.tailSec && far.tailSec >= 4); assert.equal(explosionSize("ship", NaN).tailSec, sh.tailSec);
+  const va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
+  assert.equal(va.tokens["ship.explode"].explosion, "ship"); assert.equal(va.tokens["explode.cannon"].explosion, "cannon"); assert.equal(va.tokens["explode.small"].explosion, "small");
+  const dir = "client/public/audio/vector-arcade/";
+  for (const n of ["explode.cannon.1", "explode.cannon.2", "explode.small.1", "explode.small.2", "item.bounce"]) for (const ext of ["ogg", "mp3"]) assert.ok(fs.statSync(dir + n + "." + ext).size > 800, n + "." + ext);
+  assert.ok(fs.existsSync("tools/gen-explosion-kinds.py"));
+});
+test("0.5.24 request audio: PLAY asks for PKT_AUDIO only while effects are on; toggling sends REQUEST_AUDIO mid-game", () => {
+  const src = fs.readFileSync("client/src/net/classic.ts", "utf8");
+  assert.match(src, /REQUEST_AUDIO\)\.c\(this\.wantAudio \? 1 : 0\)/); assert.match(src, /setAudio\(on: boolean\)/);
+  const main = fs.readFileSync("client/src/main.ts", "utf8");
+  assert.match(main, /c\.setAudio\(audio\.prefs\.enabled\)/); assert.match(main, /client\?\.setAudio\(p\.enabled\)/);
 });

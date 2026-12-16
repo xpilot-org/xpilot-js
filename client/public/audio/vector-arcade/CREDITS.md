@@ -53,3 +53,5 @@ Every sound went through Soundza's effects chain (`POST https://api.soundza.com/
 `weapon.fire.3` (Retro Shooter Fire 4) was dropped from the shipped pack: it is darker than the other two fire variants. Retuned per-token gains live in `pack.json`.
 
 0.5.23 generated cues: `ship.tractor.loop` (4.0 s seamless electric buzz, 92 Hz hum with a gentle 5.5 Hz warble, tools/gen-tractor-loop.py) and `item.bounce` (0.14 s soft tink/thud, tools/gen-small-sfx.py). Both GPL-2.0-only.
+
+0.5.24 generated cues (GPL-2.0-only): `item.bounce` replaced by a quick springy bounce (0.11 s rubbery thump with a fast 150 to 470 Hz upward pitch blip, tools/gen-small-sfx.py); `explode.cannon.1/2` (0.9 s metallic crack and clank with debris ticks) and `explode.small.1/2` (0.32 s light pop) for cannon, mine, object and asteroid explosions (tools/gen-explosion-kinds.py). Explosion rumble tails are synthesized at play time, with a length set by explosion size.

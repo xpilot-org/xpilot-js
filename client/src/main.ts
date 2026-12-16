@@ -13,7 +13,7 @@ import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
 import { GameMap } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { AudioEngine, AUDIO_IDLE, combatGate, createCombatSfxState, deriveCombatSignals, audioControls, isMuteShortcut, type AudioPrefs, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, legacyAudioToken, readAudioPrefs, beamLevel, BounceTracker, AUDIO_ASSET_VERSION, resolveAudioPack, lazyOnce, selectAudioPack, type AudioPackManifest } from "./audio";
+import { AudioEngine, AUDIO_IDLE, combatGate, createCombatSfxState, deriveCombatSignals, audioControls, isMuteShortcut, type AudioPrefs, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, serverSoundToken, SERVER_SOUND_NAMES, readAudioPrefs, beamLevel, BounceTracker, AUDIO_ASSET_VERSION, resolveAudioPack, lazyOnce, selectAudioPack, type AudioPackManifest } from "./audio";
 import { backAction, joinButtons, type JoinMode } from "./overlay";
 import {
   TUNE_SPECS, SwapPulse, TuneVisibility, pickBank, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
@@ -328,7 +328,10 @@ async function join() {
     for (const b of bounceTracker.update(f, performance.now())) audio.playBounce(b.scale);
     if (sig.snapshot !== audio.snapshot) audio.setSnapshot(sig.snapshot);
   };
-  c.onAudio = (type, vol) => { const t = legacyAudioToken(type); if (combatGate(combatSfx, t, performance.now(), "server")) audio.play(t, legacyAudioScale(vol)); };
+  c.onAudio = (type, vol) => {   // server sound events: the pack's server map picks the token; volume carries distance (and explosion size)
+    const name = SERVER_SOUND_NAMES[type] ?? "id" + type; audioEvents[name] = (audioEvents[name] ?? 0) + 1;
+    const t = serverSoundToken(type, audio.pack); if (combatGate(combatSfx, t, performance.now(), "server")) audio.play(t, legacyAudioScale(vol)); };
+  c.setAudio(audio.prefs.enabled);
   c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
   (window as any).__xpC = c;   // e2e
   c.onPlayers = () => { dbg.players = c.players.size; dbg.selfId = c.selfId; dbg.selfName = c.players.get(c.selfId)?.name || ""; dbg.nick = c.nick; dbg.selfFlagged = c.selfFlagged; };
@@ -355,7 +358,10 @@ const audio = new AudioEngine(readAudioPrefs(k => getPref(k as never)), audioBas
 const bounceTracker = new BounceTracker();
 const audioPacks: Record<string, AudioPackManifest> = {};
 let audioState = AUDIO_IDLE, combatSfx = createCombatSfxState();
-function renderAudio(p: AudioPrefs) {   // the #bar toggle and the Controls overlay mirror the same prefs
+/** Server sound events seen this session, by classic name (debug / scripted tests: window.__xpAudioEvents). */
+const audioEvents: Record<string, number> = {}; (globalThis as any).__xpAudioEvents = audioEvents;
+function renderAudio(p: AudioPrefs) {
+  client?.setAudio(p.enabled);   // server sound events only while effects are on   // the #bar toggle and the Controls overlay mirror the same prefs
   const b = $("mute"), pct = Math.round(p.volume * 100), sel = $("apack") as HTMLSelectElement;
   b.classList.toggle("hidden", !p.enabled); $("audioopts").classList.toggle("hidden", !p.enabled); ($("aenable") as HTMLInputElement).checked = p.enabled;
   b.textContent = p.muted ? "🔇" : "🔊"; b.classList.toggle("on", p.muted); b.setAttribute("aria-pressed", String(p.muted)); b.title = `${p.muted ? "Unmute" : "Mute"} sound (F9)`;
