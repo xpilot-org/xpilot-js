@@ -101,16 +101,17 @@ function cannonSpectrum(samples: Float32Array, start: number) {
   return { centroidHz: weighted / headPower, lowPeakShare, tailSec: (end - start) / SR };
 }
 
+function dominantHz(samples: Float32Array, start: number, size: number) {
+  const power = spectrum(samples, start, size);
+  let peakBin = 0;
+  power.forEach((value, bin) => { if (value > power[peakBin]) peakBin = bin; });
+  return peakBin * SR / size;
+}
+
 function springSpectrum(samples: Float32Array, start: number) {
-  const dominantHz = (at: number, size: number) => {
-    const power = spectrum(samples, at, size);
-    let peakBin = 0;
-    power.forEach((value, bin) => { if (value > power[peakBin]) peakBin = bin; });
-    return peakBin * SR / size;
-  };
-  const pitchHz = [0.004, 0.028, 0.052, 0.076].map(sec => dominantHz(start + Math.round(sec * SR), 2048));
+  const pitchHz = [0.004, 0.028, 0.052, 0.076].map(sec => dominantHz(samples, start + Math.round(sec * SR), 2048));
   const { flatness } = drumProfile(samples, start);
-  return { dominantHz: dominantHz(start, 8192), pitchHz, flatness, durationSec: (audibleEnd(samples, start) - start) / SR };
+  return { dominantHz: dominantHz(samples, start, 8192), pitchHz, flatness, durationSec: (audibleEnd(samples, start) - start) / SR };
 }
 
 function drumProfile(samples: Float32Array, start: number) {
@@ -226,20 +227,24 @@ const frame = (o: any = {}) => ({ self: { x: 500, y: 500, vx: 0, vy: 0, viewW: 1
   const tractor = await render(3.8, [[0.1, e => e.setBeam({ active: true, own: true, level: 1 })], [1.6, e => e.setBeam({ active: true, own: true, level: 1 })], [3.1, e => e.setBeam({ active: false, own: false, level: 0 }), 600]]);
   out.tractor = { steadyStdDb: tractor.std(0.5, 3.0), levelDb: tractor.at(2), after: tractor.at(3.7) };
   const pack = await (await fetch("/audio/vector-arcade/pack.json")).json() as AudioPackManifest;
-  const audit: Record<string, ReturnType<typeof drumProfile> & { peakDb: number }> = {};
+  const audit: Record<string, ReturnType<typeof drumProfile> & { peakDb: number; energyDb: number; pitchHz?: number[] }> = {};
   for (const token of ["weapon.cannon", "explode.small", "ship.hit", "ship.wall_hit", "explode.cannon", "weapon.fire",
-    "weapon.missile", "ball.enemy_pickup", "device.ecm", "ship.explode"]) {
+    "weapon.missile", "ball.enemy_pickup", "ball.lost", "device.ecm", "ship.explode"]) {
     const sources = pack.tokens[token].srcs;
     for (let index = 0; index < sources.length; index++) {
       for (const codec of ["opus", "mp3"] as const) {
         const r = await render(7.2, [[0.1, e => e.play(token)]], codec, { token, index });
         const source = codec === "opus" ? sources[index] : sources[index].replace(/\.ogg$/, ".mp3");
-        audit[source] = { ...drumProfile(r.samples, Math.round(r.firstVoice * SR)), peakDb: r.peakDb };
+        const start = Math.round(r.firstVoice * SR);
+        const pitchTimes = token.startsWith("ball.") ? [0.04, 0.20, 0.36] :
+          token === "weapon.cannon" || token === "weapon.fire" ? [0.004, 0.030, 0.060] : [];
+        const pitchHz = pitchTimes.length ? pitchTimes.map(sec => dominantHz(r.samples, start + Math.round(sec * SR), 2048)) : undefined;
+        audit[source] = { ...drumProfile(r.samples, start), pitchHz, peakDb: r.peakDb, energyDb: r.energy };
       }
     }
   }
   const spark = await render(1, [[0.05, e => e.setCrackle(80)], [0.55, e => e.resetCrackle()]]);
-  audit["spark crackle"] = { ...drumProfile(spark.samples, Math.round(spark.firstVoice * SR)), peakDb: spark.peakDb };
+  audit["spark crackle"] = { ...drumProfile(spark.samples, Math.round(spark.firstVoice * SR)), peakDb: spark.peakDb, energyDb: spark.energy };
   out.drumAudit = audit;
   return out;
 };

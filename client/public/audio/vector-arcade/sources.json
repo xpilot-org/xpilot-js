@@ -88,69 +88,12 @@
     "bytes": 2832
   },
   "ship.wall_hit.3.ogg": {
-    "soundza_id": "cmv5o3mqs02mx06l4snfeezy8",
-    "title": "Metal Falling 3",
-    "pack": "Breaks, Hits & Bangs",
-    "url": "https://soundza.com/sound/metal-falling-3",
-    "license": "Soundza Standard License",
-    "attribution": "\"Metal Falling 3\" on Soundza (https://soundza.com/sound/metal-falling-3)",
-    "soundza_chain": [
-      {
-        "device": "trim",
-        "settings": {
-          "threshold_db": -55
-        }
-      },
-      {
-        "device": "channels",
-        "settings": {
-          "mode": "mono"
-        }
-      },
-      {
-        "device": "eq",
-        "settings": {
-          "low_cut_hz": 60,
-          "high_cut_hz": 9000
-        }
-      },
-      {
-        "device": "transient",
-        "settings": {
-          "attack_db": 5,
-          "sustain_db": -8
-        }
-      },
-      {
-        "device": "compressor",
-        "settings": {
-          "threshold_db": -26,
-          "ratio": 4,
-          "attack_ms": 1,
-          "release_ms": 80,
-          "makeup_db": 6
-        }
-      },
-      {
-        "device": "normalize",
-        "settings": {
-          "mode": "peak",
-          "target_db": -3
-        }
-      },
-      {
-        "device": "limiter",
-        "settings": {
-          "ceiling_db": -1
-        }
-      }
-    ],
-    "ffmpeg": {
-      "gain_db": 1.5,
-      "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
-    },
-    "duration_s": 0.252,
-    "bytes": 2321
+    "generated": true,
+    "title": "Wall impact, short three-strike metallic crunch",
+    "license": "GPL-2.0-only",
+    "note": "Generated with bun tools/gen-combat-cues.ts.",
+    "duration_s": 0.16,
+    "bytes": 3095
   },
   "ship.explode.1.ogg": {
     "soundza_id": "cmv5oyf2v00j006l5vx63us2y",
@@ -373,58 +316,12 @@
     "bytes": 2802
   },
   "ball.enemy_pickup.ogg": {
-    "soundza_id": "cmwx96r7l006a08jpdsu96zmr",
-    "title": "Retro Death 2",
-    "pack": "75+ Retro Game Sound Effects",
-    "url": "https://soundza.com/sound/retro-death-2",
-    "license": "Soundza Standard License",
-    "attribution": "\"Retro Death 2\" on Soundza (https://soundza.com/sound/retro-death-2)",
-    "soundza_chain": [
-      {
-        "device": "trim",
-        "settings": {
-          "threshold_db": -55
-        }
-      },
-      {
-        "device": "channels",
-        "settings": {
-          "mode": "mono"
-        }
-      },
-      {
-        "device": "eq",
-        "settings": {
-          "low_cut_hz": 100,
-          "high_cut_hz": 8000
-        }
-      },
-      {
-        "device": "saturation",
-        "settings": {
-          "amount": 0.1
-        }
-      },
-      {
-        "device": "normalize",
-        "settings": {
-          "mode": "peak",
-          "target_db": -3
-        }
-      },
-      {
-        "device": "limiter",
-        "settings": {
-          "ceiling_db": -1
-        }
-      }
-    ],
-    "ffmpeg": {
-      "gain_db": -0.58,
-      "codec": "libopus mono 48 kHz 56 kbps (Ogg)"
-    },
-    "duration_s": 0.375,
-    "bytes": 3046
+    "generated": true,
+    "title": "Enemy ball pickup, rising mirror of ball lost",
+    "license": "GPL-2.0-only",
+    "note": "Generated with bun tools/gen-combat-cues.ts.",
+    "duration_s": 0.62,
+    "bytes": 6477
   },
   "hud.low_fuel.ogg": {
     "soundza_id": "cmv5nr9z5028u06l4ycp4os3w",
@@ -675,11 +572,11 @@
   },
   "explode.small.1.ogg": {
     "generated": true,
-    "title": "Small explosion, three short sparks",
+    "title": "Small explosion, rounded pop and sparks",
     "license": "GPL-2.0-only",
     "note": "Generated with bun tools/gen-combat-cues.ts. The engine adds 120–220 milliseconds of sparse debris.",
-    "duration_s": 0.13,
-    "bytes": 2416
+    "duration_s": 0.15,
+    "bytes": 2613
   },
   "explode.cannon.2.ogg": {
     "generated": true,
@@ -691,11 +588,11 @@
   },
   "explode.small.2.ogg": {
     "generated": true,
-    "title": "Small explosion, three short sparks",
+    "title": "Small explosion, bright pop and sparks",
     "license": "GPL-2.0-only",
     "note": "Generated with bun tools/gen-combat-cues.ts. The engine adds 120–220 milliseconds of sparse debris.",
-    "duration_s": 0.14,
-    "bytes": 2734
+    "duration_s": 0.15,
+    "bytes": 3253
   },
   "weapon.missile.ogg": {
     "generated": true,
@@ -713,11 +610,11 @@
   },
   "weapon.cannon.ogg": {
     "generated": true,
-    "title": "Cannon fire, rising energy bolt",
+    "title": "Cannon fire, low falling energy bolt",
     "license": "GPL-2.0-only",
     "note": "Generated with bun tools/gen-combat-cues.ts.",
-    "duration_s": 0.15,
-    "bytes": 1842
+    "duration_s": 0.182,
+    "bytes": 2178
   },
   "weapon.nuke.ogg": {
     "generated": true,

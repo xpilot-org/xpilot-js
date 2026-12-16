@@ -28,15 +28,15 @@
       }
     },
     "vector-arcade/ball.enemy_pickup.ogg": {
-      "rms": -15.74,
-      "peak": -3.32,
-      "bytes": 3046,
-      "sha256": "9d98e70b3473368bdb62fbdb8e12cb9d1f406e3efe8b41e2bce8f79219962d03",
+      "rms": -15.99,
+      "peak": -7.49,
+      "bytes": 6477,
+      "sha256": "8ea5277f926e37592890875b47819b713253c6255947e05ea40122c8441b7a44",
       "mp3": {
-        "rms": -15.71,
-        "peak": -3.52,
-        "bytes": 4999,
-        "sha256": "95626df0acb8791edceafaa6312592869716db9e1ab37306c87661305d760b0f"
+        "rms": -16.61,
+        "peak": -7.95,
+        "bytes": 8372,
+        "sha256": "2cec275e3b420efe008ab25694078bc513172da43a74b1ad20a6c40c5ef1da6d"
       }
     },
     "vector-arcade/ball.lost.ogg": {
@@ -148,27 +148,27 @@
       }
     },
     "vector-arcade/explode.small.1.ogg": {
-      "rms": -18.32,
-      "peak": -1.2,
-      "bytes": 2416,
-      "sha256": "cca2f83e351fe1a1d48f2d4c05f62f1988702d42b2ec9022382f4e78a1cd6f64",
+      "rms": -16,
+      "peak": -1.5,
+      "bytes": 2613,
+      "sha256": "0f1345d1b8f61788f9eafc46b819813883ac60964f6e996f452940b6d237b9e4",
       "mp3": {
-        "rms": -18.34,
-        "peak": -1.22,
-        "bytes": 2612,
-        "sha256": "d871ff35b73d6964e906e0b42f59b0594ed43660326f21acba30683feecf3879"
+        "rms": -16.45,
+        "peak": -1.89,
+        "bytes": 2900,
+        "sha256": "f08f8c1098dce227fc1ed6b1d2935b0d5b94638def419d0511eaeabdf5efb769"
       }
     },
     "vector-arcade/explode.small.2.ogg": {
-      "rms": -17.1,
-      "peak": -1.21,
-      "bytes": 2734,
-      "sha256": "aa62177dc870cb8a2d074b1438ef8723aaa9002a4f626bbb2bb8d47a8fbfc6fb",
+      "rms": -16.79,
+      "peak": -2.51,
+      "bytes": 3253,
+      "sha256": "7471c878286d4d24b5ee4334adb765e32e2b4e6eb3445890bdfbe8409c474890",
       "mp3": {
-        "rms": -17.1,
-        "peak": -1.23,
-        "bytes": 2612,
-        "sha256": "ff3a1dad90c330c06269c0f9bd10ffcc32a1830151f4c0fd266fb021b6f3bff3"
+        "rms": -16.44,
+        "peak": -2.15,
+        "bytes": 2900,
+        "sha256": "6326d415f6bd51217daad821ce91a41787c75bebc7124f5785c756540da01705"
       }
     },
     "vector-arcade/hud.alert.ogg": {
@@ -400,27 +400,27 @@
       }
     },
     "vector-arcade/ship.wall_hit.3.ogg": {
-      "rms": -19.48,
-      "peak": -1.04,
-      "bytes": 2592,
-      "sha256": "eff206f81974048583ecda39b01223786ce297daa77004a6ef2a5c4d30f99307",
+      "rms": -16.52,
+      "peak": -2.59,
+      "bytes": 3095,
+      "sha256": "4f6625d01fd03441eb116b660ec067024a40e09a5955e698563c76c6a21f9ec0",
       "mp3": {
-        "rms": -19.34,
-        "peak": -1.32,
-        "bytes": 4052,
-        "sha256": "0d734dc8a9bb04c953a3f764185cac7ba1999f36efc13e273b696e89a8082a4e"
+        "rms": -16.96,
+        "peak": -2.95,
+        "bytes": 2636,
+        "sha256": "a50e71cff2d6c47581cc051b64adc98a41d87a09c7a611aaa85cc5ee0bd5782f"
       }
     },
     "vector-arcade/weapon.cannon.ogg": {
       "rms": -16,
-      "peak": -3.61,
-      "bytes": 1842,
-      "sha256": "7e2b9417a84f40d80336ae4bde82cfce734220fea52bc443407d9efcd3a5e087",
+      "peak": -4.17,
+      "bytes": 2178,
+      "sha256": "ab101124b4d7d226fac913f7fed78a7f58d8dd804ebef1d2bf514a9c13d39b9f",
       "mp3": {
-        "rms": -15.38,
-        "peak": -2.94,
-        "bytes": 2636,
-        "sha256": "9cfacd770615efab5bcd0cf00d0bd34f2d9a5e03764bce746b8de8897b139c1d"
+        "rms": -15.03,
+        "peak": -2.9,
+        "bytes": 2924,
+        "sha256": "0b30578c64ba9c9d512fb9e540f9600a0004b91c93c0511923dc985ff561bdde"
       }
     },
     "vector-arcade/weapon.fire.1.ogg": {

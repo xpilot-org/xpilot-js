@@ -105,6 +105,16 @@ for (const [cue, stats] of Object.entries(m.drumAudit)) {
   check(!drumLike && peakDb > -50 && peakDb <= -1,
     `${cue}: bass body ${f(lowShare * 100)}%, onset flatness ${f(flatness)}, peak ${f(peakDb)} dBFS`);
 }
+for (const extension of ["ogg", "mp3"]) {
+  const stats = cue => m.drumAudit[`${cue}.${extension}`];
+  const cannon = stats("weapon.cannon"), shots = [stats("weapon.fire.1"), stats("weapon.fire.2")];
+  const falls = ({ pitchHz: [a, b, c] }) => a > b && b > c;
+  check(falls(cannon) && shots.every(shot => falls(shot) && cannon.pitchHz[0] < shot.pitchHz[0] && cannon.durationMs > shot.durationMs),
+    `${extension}: all shots fall in pitch, and the cannon starts lower and lasts longer`);
+  const lost = stats("ball.lost"), pickup = stats("ball.enemy_pickup");
+  check(falls(lost) && pickup.pitchHz.every((hz, i) => Math.abs(hz - lost.pitchHz[2 - i]) <= 25),
+    `${extension}: ball pickup mirrors the lost notes (${pickup.pitchHz.map(f).join(" / ")} Hz)`);
+}
 check(m.pickup.tailEnd < 0.6 && Math.abs(m.pickup.energyDb - m.pickup.aloneEnergyDb) < 1, "pickup plays only the chime (energy equals the chime alone)");
 check(m.tractor.levelDb > -45 && m.tractor.steadyStdDb < 2, "tractor: continuous loop: std " + f(m.tractor.steadyStdDb) + " dB");
 check(m.tractor.after < -50, "tractor: stops when the beam ends");

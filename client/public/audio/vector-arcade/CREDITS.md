@@ -16,12 +16,10 @@ Levels are matched to about −16 dBFS RMS over the file (peak at most −1.5 dB
 
 | File | Soundza title | Soundza ID | Source pack | Length | RMS / peak dBFS |
 |---|---|---|---|---|---|
-| ship.wall_hit.3.ogg | Metal Falling 3 | `cmv5o3mqs02mx06l4snfeezy8` | Breaks, Hits & Bangs | 0.25 s | -20.8 / -1.5 |
 | ship.explode.1.ogg | Space Explosion 6 | `cmv5oyf2v00j006l5vx63us2y` | Retro Arcade SFX | 3.00 s | -16.0 / -5.7 |
 | ship.explode.2.ogg | Explosion 15 | `cmv5o33sx02ju06l4zbgu0m1z` | Synthesized Retro Game SFX | 3.00 s | -16.0 / -4.0 |
 | hud.lock.ogg | Beep 14 | `cmv5oaxx5000w06l5yo2nf2i5` | Beeps & Background Sounds | 0.14 s | -17.0 / -1.4 |
 | ball.team_pickup.ogg | Power Up 5 | `cmv0gr2dk00oe06i948vd5xhx` | Retro Game Sounds | 0.33 s | -16.0 / -4.0 |
-| ball.enemy_pickup.ogg | Retro Death 2 | `cmwx96r7l006a08jpdsu96zmr` | 75+ Retro Game Sound Effects | 0.38 s | -16.0 / -3.3 |
 | hud.low_fuel.ogg | Alarm 1 | `cmv5nr9z5028u06l4ycp4os3w` | 8-bit FX for Games | 0.20 s | -16.0 / -5.4 |
 | ship.high_speed.ogg | Fast Swipe Whoosh | `cmujfekraohu3qi2km2avxy6s` | — | 0.51 s | -21.7 / -1.6 |
 | ship.shield.ogg | Phaser Up 6 | `cmuynws8x000806nvaymp7el8` | Sci-Fi Game FX Pack | 0.26 s | -16.0 / -6.7 |
@@ -36,12 +34,10 @@ The licensed samples went through Soundza's effects chain (`POST https://api.sou
 | Group | Soundza chain (in order) | ffmpeg step |
 |---|---|---|
 | ship.explode.* | trim → mono → eq (low cut 35 Hz, +2 dB low shelf at 120 Hz, high cut 12 kHz) → saturation 0.15 → normalize peak −3 → limiter | 60 ms fade-out, level match | 0.5.22: a generated (GPL) decaying low rumble tail (35–220 Hz plus some 200–900 Hz debris noise) is layered under the original sample, extending it to 1.8 s; see tools/gen-explosion-tails.py; 0.5.23: rebuilt by tools/gen-explosion-big.py to ~3 s: original punch low-passed at 1.1 kHz, the original slowed to 0.68x, a generated sub-bass boom (85→38 Hz) and a long rumble tail with debris crackle |
-| ship.wall_hit.3 | trim → mono → eq (low cut 60 Hz, high cut 9 kHz) → transient → compressor → normalize peak −3 → limiter | 30 ms fade, level match |
 | ship.shield | trim → mono → eq (low cut 200 Hz, +2 dB high shelf at 5 kHz) → normalize → limiter | cut to 0.25 s, 60 ms fade, level match |
 | item.pickup | generated (0.5.23): two-note rising chime, soft bell partials | 20 ms fade-out |
 | hud.lock, hud.low_fuel | trim → mono → eq (low cut 250 Hz) → normalize → limiter | short fade, level match |
 | ball.team_pickup | trim → mono → eq (low cut 250 Hz, +1.5 dB high shelf) → delay (90 ms, feedback 0.25, mix 0.15, tail 0.2 s) → normalize → limiter | 60 ms fade, level match |
-| ball.enemy_pickup | trim → mono → eq (low cut 100 Hz, high cut 8 kHz) → saturation 0.1 → normalize → limiter | 40 ms fade, level match |
 | ship.high_speed | trim → mono → eq (low cut 200 Hz, high cut 9 kHz) → normalize peak −6 → limiter | cut to 0.5 s, 160 ms fade-out, level match |
 | ship.thrust.loop | generated, not processed from a sample: pink-tilted noise → fixed lowpass (≈850 Hz) → faint steady 1.2–3.2 kHz air hiss → 60 Hz high-pass → normalize (rms −16 dBFS). 9.5 s loop, no slow cutoff or amplitude modulation (0.5.22 removed the breathing cutoff and ±10% flutter that sounded like waves); FFT-domain filtering is circular, so the loop is seamless | none |
 
@@ -66,3 +62,9 @@ and metallic contacts for `ship.wall_hit.1/2`. Rebuild with
 `bun tools/gen-combat-cues.ts`. `bun tools/gen-cannon-explosion.ts` regenerates
 the two cannon explosions with a shorter crack and stronger metallic strikes.
 Both explosion sizes have sparse, band-passed, size-scaled debris tails.
+
+0.5.31 combat refinements (GPL-2.0-only) give `weapon.cannon` a lower, longer
+falling sweep, `explode.small.1/2` a rounder pop, and `ship.wall_hit.3` a
+short metallic crunch. `ball.enemy_pickup` uses the notes of `ball.lost` in
+ascending order with the same harmonic recipe. Rebuild the cues with
+`bun tools/gen-combat-cues.ts`.
