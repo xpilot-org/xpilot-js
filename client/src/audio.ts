@@ -187,9 +187,15 @@ export const PKT_AUDIO_DEDUP_MS = 200;   // a server and a derived play of one t
 export const COMBAT_MIN_INTERVAL_MS: Record<string, number> = { "ship.explode": 500, "ship.wall_hit": 150, "ship.shield": 250, "weapon.fire": 60, "item.pickup": 80 };
 // px radius counting as "near self"; |dv| px/frame that only a bounce causes; position jump = respawn/warp; sparks in a burst
 const NEAR = 160, WALL_DV = 6, TELEPORT = 100;
+const SHIP_CONTACT_COOLDOWN_MS = 400;
+const SHIP_CONTACT_HALF_GAIN = 18;
 // pickup: an item.pickup queued by onPickup, consumed (capped + gated with the rest) by the next deriveCombatSignals
 // serverAudio: this server has sent PKT_AUDIO since the last reset, so SERVER_COVERED_TOKENS come from it only
-export type CombatSfxState = { seeded: boolean; derived: Record<string, number>; server: Record<string, number>; pickup?: boolean; pickupAt?: number; pickupPending?: boolean; serverAudio?: boolean };
+export type CombatSfxState = {
+  seeded: boolean; derived: Record<string, number>; server: Record<string, number>;
+  pickup?: boolean; pickupAt?: number; pickupPending?: boolean; serverAudio?: boolean;
+  shipContactAt?: number; pendingShipContact?: { token: string; at: number };
+};
 /** After an item pickup only the pickup cue plays for this long: the pickup frame (and the next few) can also trip the
  *  shot / wall-hit / explosion detectors, which was heard as a "shot/thump" on top of the blip. */
 export const PICKUP_QUIET_MS = 250;
@@ -206,6 +212,33 @@ export function combatGate(st: CombatSfxState, token: string | null, nowMs: numb
   if (from === "server") { st.server[key] = nowMs; return since(st.derived) >= PKT_AUDIO_DEDUP_MS; }
   if (!st.seeded || since(st.derived) < (COMBAT_MIN_INTERVAL_MS[token] ?? 0) || since(st.server) < PKT_AUDIO_DEDUP_MS) return false;
   st.derived[token] = nowMs; return true;
+}
+function shipContactGain(previous: Frame | null, current: Frame | null) {
+  const before = previous?.self, after = current?.self;
+  if (!before || !after || Math.hypot(after.x - before.x, after.y - before.y) > TELEPORT) return 0;
+  const speedChange = Math.hypot(after.vx - before.vx, after.vy - before.vy);
+  return speedChange > WALL_DV ? speedChange / (speedChange + SHIP_CONTACT_HALF_GAIN) : 0;
+}
+function gateShipContact(st: CombatSfxState, token: string, nowMs: number, from: "server" | "derived") {
+  if (nowMs - (st.shipContactAt ?? -Infinity) < SHIP_CONTACT_COOLDOWN_MS) return false;
+  if (!combatGate(st, from === "derived" ? "ship.wall_hit" : token, nowMs, from)) return false;
+  st.shipContactAt = nowMs;
+  return true;
+}
+/** Classic audio packets carry volume and no sender ID. Process full-volume wall contact against our own frames.
+ *  Undefined leaves the normal server audio path in charge; null consumes the packet silently or defers it. */
+export function serverShipContact(st: CombatSfxState, name: string, volume: number, token: string | null, previous: Frame | null, current: Frame | null, nowMs: number) {
+  if (volume < 100 || (name !== "player_bounced" && name !== "player_hit_wall")) return undefined;
+  st.serverAudio = true;
+  if (!token) return null;
+  const cue = token === "ship.wall_hit" ? "ship.bounce" : token;
+  const scale = current && nowMs - current.recvAt < PKT_AUDIO_DEDUP_MS
+    ? shipContactGain(previous, current)
+    : 0;
+  if (scale > 0) return gateShipContact(st, cue, nowMs, "server") ? { token: cue, scale } : null;
+  // A packet can precede the frame containing the impact. Check it once at the next frame.
+  st.pendingShipContact = { token: cue, at: nowMs };
+  return null;
 }
 /** Near-self points; fastshot/debris pts are byte offsets in 256 px areas of the view (origin = self - view/2).
  *  Fastshot types carry a DEBRIS_TYPES team offset (as in render.ts); pass `teamOff` to strip it. */
@@ -227,18 +260,19 @@ export function deriveCombatSignals(prev: Frame | null, curr: Frame, selfId: num
   if (state.pickupAt !== undefined) st.pickupAt = state.pickupAt;
   if (state.pickupPending) st.pickupPending = true;
   if (state.serverAudio) st.serverAudio = true;
+  if (state.shipContactAt !== undefined) st.shipContactAt = state.shipContactAt;
   if (!prev || !state.seeded) return { state: st, tokens };
   if (state.pickup || state.pickupPending) { st.pickupAt = nowMs; delete st.pickupPending; }
   const p = prev.self, s = curr.self, a = combatCounts(prev, selfId), b = combatCounts(curr, selfId);
   const exploded = (!!p && !s) || (!!a && !!b && b.wreck > a.wreck);
-  const bounced = !!p && !!s && Math.hypot(s.x - p.x, s.y - p.y) <= TELEPORT && Math.hypot(s.vx - p.vx, s.vy - p.vy) > WALL_DV;
+  const impactGain = shipContactGain(prev, curr);
   const want: Record<string, boolean> = {
     // death edge, or a new wreck near us
     "ship.explode": exploded,   // death or a new wreck near us. NOT a spark-count burst: our own thrust exhaust is sparks, and it crossed the threshold ~0.1 s after every thrust press
     // damage counter rose, or a velocity snap without a position jump (respawn / wormhole jumps excluded)
     // ...but not on a frame that also explodes: a death / nearby blast jolts our velocity, and the wall-hit thud on top of
     // ship.explode made explosions sound short and high-pitched (logged on the local 4.5.5 server: both fired on the same frame)
-    "ship.wall_hit": !exploded && (curr.damaged > prev.damaged || bounced),
+    "ship.wall_hit": !exploded && (curr.damaged > prev.damaged || impactGain > 0),
     "ship.shield": !!a && !!b && b.shield && !a.shield,
     "weapon.fire": !!a && !!b && b.shots > a.shots,   // more shots near us: our muzzle (distant enemy fire is out of range)
     "item.pickup": !!state.pickup };   // queued by onPickup; consumed this frame whether or not it wins a slot
@@ -247,8 +281,18 @@ export function deriveCombatSignals(prev: Frame | null, curr: Frame, selfId: num
     return { state: st, tokens };
   }
   const quiet = st.pickupAt !== undefined && nowMs - st.pickupAt < PICKUP_QUIET_MS;
-  for (const t of COMBAT_TOKENS) if (want[t] && !quiet && !(st.serverAudio && SERVER_COVERED_TOKENS.includes(t)) && tokens.length < MAX_COMBAT_TOKENS_PER_FRAME && combatGate(st, t, nowMs, "derived")) {
-    tokens.push({ token: t === "ship.wall_hit" && bounced ? "ship.bounce" : t });
+  for (const token of COMBAT_TOKENS) {
+    if (!want[token] || quiet || tokens.length >= MAX_COMBAT_TOKENS_PER_FRAME) continue;
+    if (token === "ship.wall_hit" && impactGain > 0) {
+      const pending = state.pendingShipContact;
+      if (pending && nowMs - pending.at < PKT_AUDIO_DEDUP_MS) {
+        if (gateShipContact(st, pending.token, nowMs, "server")) tokens.push({ token: pending.token, scale: impactGain });
+      } else if (!st.serverAudio && gateShipContact(st, "ship.bounce", nowMs, "derived")) {
+        tokens.push({ token: "ship.bounce", scale: impactGain });
+      }
+    } else if (!(st.serverAudio && SERVER_COVERED_TOKENS.includes(token)) && combatGate(st, token, nowMs, "derived")) {
+      tokens.push({ token });
+    }
   }
   return { state: st, tokens };
 }

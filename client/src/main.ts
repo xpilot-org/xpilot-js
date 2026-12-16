@@ -13,7 +13,7 @@ import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
 import { GameMap, solidSides } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { AudioEngine, AUDIO_IDLE, combatGate, createCombatSfxState, deriveCombatSignals, audioControls, isMuteShortcut, type AudioPrefs, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, serverSoundToken, SERVER_SOUND_NAMES, sparkWallHits, serverEventPan, clampMix, type AudioMix, readAudioPrefs, beamLevel, BounceTracker, AUDIO_ASSET_VERSION, resolveAudioPack, lazyOnce, selectAudioPack, type AudioPackManifest } from "./audio";
+import { AudioEngine, AUDIO_IDLE, combatGate, createCombatSfxState, deriveCombatSignals, audioControls, isMuteShortcut, type AudioPrefs, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, serverShipContact, serverSoundToken, SERVER_SOUND_NAMES, sparkWallHits, serverEventPan, clampMix, type AudioMix, readAudioPrefs, beamLevel, BounceTracker, AUDIO_ASSET_VERSION, resolveAudioPack, lazyOnce, selectAudioPack, type AudioPackManifest } from "./audio";
 import { backAction, joinButtons, type JoinMode } from "./overlay";
 import {
   TUNE_SPECS, SwapPulse, TuneVisibility, pickBank, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
@@ -333,8 +333,15 @@ async function join() {
   };
   c.onAudio = (type, vol) => {   // server sound events: the pack's server map picks the token; volume carries distance (and explosion size)
     const name = SERVER_SOUND_NAMES[type] ?? "id" + type; audioEvents[name] = (audioEvents[name] ?? 0) + 1;
-    const t = serverSoundToken(type, audio.pack); if (t === "round.win" || t === "round.draw") roundEndAt = performance.now();
-    if (combatGate(combatSfx, t, performance.now(), "server")) audio.play(t, legacyAudioScale(vol), serverEventPan(name, vol, frame, prev, audioCannons, audioMapW, audioMapH)); };
+    const t = serverSoundToken(type, audio.pack), now = performance.now();
+    if (t === "round.win" || t === "round.draw") roundEndAt = now;
+    const contact = serverShipContact(combatSfx, name, vol, t, prev, frame, now);
+    if (contact !== undefined) {
+      if (contact) audio.play(contact.token, contact.scale);
+      return;
+    }
+    if (combatGate(combatSfx, t, now, "server")) audio.play(t, legacyAudioScale(vol), serverEventPan(name, vol, frame, prev, audioCannons, audioMapW, audioMapH));
+  };
   c.setAudio(audio.prefs.enabled);
   c.onMessage = m => { hud.messages.push({ text: m, t: performance.now() }); if (hud.messages.length > 50) hud.messages.shift(); };
   (window as any).__xpC = c;   // e2e
