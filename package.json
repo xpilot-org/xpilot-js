@@ -1,7 +1,7 @@
 {
   "name": "xpilot-js",
   "repository": "github:xpilot-org/xpilot-js",
-  "version": "0.5.26",
+  "version": "0.5.27",
   "private": true,
   "type": "module",
   "description": "Native browser XPilot client (TypeScript + Canvas2D) and WebSocket-to-UDP gateway speaking the real Classic 4.5.5 protocol",
@@ -10,7 +10,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "esbuild client/src/main.ts --bundle --minify --format=esm --target=es2022 --sourcemap --outfile=client/public/app.js",
+    "build": "esbuild client/src/main.ts --bundle --minify --format=esm --target=es2022 --sourcemap --outfile=client/public/app.js && esbuild client/src/soundboard.ts --bundle --minify --format=esm --target=es2022 --sourcemap --outfile=client/public/soundboard.js --log-level=warning",
     "typecheck": "tsc --noEmit -p client",
     "gateway": "node gateway/server.mjs",
     "test:unit": "node --test test/",

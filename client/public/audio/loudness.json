@@ -1,0 +1,202 @@
+{
+  "target_rms_dbfs": -16.0,
+  "tolerance_db": 1.0,
+  "peak_max_dbfs": -1.0,
+  "assets": {
+    "vector-arcade/ball.connect.ogg": {
+      "rms": -15.99,
+      "peak": -7.09,
+      "bytes": 3006
+    },
+    "vector-arcade/ball.drop.ogg": {
+      "rms": -16.0,
+      "peak": -6.92,
+      "bytes": 2446
+    },
+    "vector-arcade/ball.enemy_pickup.ogg": {
+      "rms": -15.74,
+      "peak": -3.32,
+      "bytes": 3046
+    },
+    "vector-arcade/ball.lost.ogg": {
+      "rms": -16.0,
+      "peak": -7.61,
+      "bytes": 6342
+    },
+    "vector-arcade/ball.team_pickup.ogg": {
+      "rms": -15.99,
+      "peak": -6.02,
+      "bytes": 2828
+    },
+    "vector-arcade/device.ecm.ogg": {
+      "rms": -17.22,
+      "peak": -1.03,
+      "bytes": 6010
+    },
+    "vector-arcade/device.fail.ogg": {
+      "rms": -15.95,
+      "peak": -6.73,
+      "bytes": 4341
+    },
+    "vector-arcade/device.off.ogg": {
+      "rms": -15.99,
+      "peak": -8.98,
+      "bytes": 2255
+    },
+    "vector-arcade/device.on.ogg": {
+      "rms": -15.98,
+      "peak": -8.95,
+      "bytes": 2282
+    },
+    "vector-arcade/device.warp.ogg": {
+      "rms": -16.01,
+      "peak": -5.74,
+      "bytes": 6461
+    },
+    "vector-arcade/explode.cannon.1.ogg": {
+      "rms": -18.74,
+      "peak": -1.06,
+      "bytes": 11941
+    },
+    "vector-arcade/explode.cannon.2.ogg": {
+      "rms": -18.98,
+      "peak": -0.83,
+      "bytes": 11822
+    },
+    "vector-arcade/explode.small.1.ogg": {
+      "rms": -17.97,
+      "peak": -1.19,
+      "bytes": 3019
+    },
+    "vector-arcade/explode.small.2.ogg": {
+      "rms": -16.48,
+      "peak": -1.04,
+      "bytes": 3132
+    },
+    "vector-arcade/hud.alert.ogg": {
+      "rms": -16.0,
+      "peak": -5.57,
+      "bytes": 4957
+    },
+    "vector-arcade/hud.lock.ogg": {
+      "rms": -15.92,
+      "peak": -1.44,
+      "bytes": 2079
+    },
+    "vector-arcade/hud.low_fuel.ogg": {
+      "rms": -15.44,
+      "peak": -5.41,
+      "bytes": 2380
+    },
+    "vector-arcade/item.bounce.ogg": {
+      "rms": -16.04,
+      "peak": -3.93,
+      "bytes": 1332
+    },
+    "vector-arcade/item.pickup.ogg": {
+      "rms": -15.33,
+      "peak": -5.96,
+      "bytes": 4935
+    },
+    "vector-arcade/mine.drop.ogg": {
+      "rms": -16.01,
+      "peak": -5.57,
+      "bytes": 2765
+    },
+    "vector-arcade/round.draw.ogg": {
+      "rms": -16.0,
+      "peak": -6.88,
+      "bytes": 8379
+    },
+    "vector-arcade/round.win.ogg": {
+      "rms": -16.0,
+      "peak": -7.7,
+      "bytes": 10865
+    },
+    "vector-arcade/ship.explode.1.ogg": {
+      "rms": -16.25,
+      "peak": -1.01,
+      "bytes": 29556
+    },
+    "vector-arcade/ship.explode.2.ogg": {
+      "rms": -16.99,
+      "peak": -0.96,
+      "bytes": 30430
+    },
+    "vector-arcade/ship.high_speed.ogg": {
+      "rms": -17.2,
+      "peak": -1.18,
+      "bytes": 3759
+    },
+    "vector-arcade/ship.hit.ogg": {
+      "rms": -17.56,
+      "peak": -1.15,
+      "bytes": 2071
+    },
+    "vector-arcade/ship.respawn.ogg": {
+      "rms": -15.99,
+      "peak": -5.09,
+      "bytes": 6316
+    },
+    "vector-arcade/ship.shield.ogg": {
+      "rms": -15.98,
+      "peak": -6.68,
+      "bytes": 2754
+    },
+    "vector-arcade/ship.thrust.loop.ogg": {
+      "rms": -16.56,
+      "peak": -3.02,
+      "bytes": 68694
+    },
+    "vector-arcade/ship.tractor.loop.ogg": {
+      "rms": -15.96,
+      "peak": -9.79,
+      "bytes": 30948
+    },
+    "vector-arcade/ship.wall_hit.1.ogg": {
+      "rms": -20.79,
+      "peak": -1.11,
+      "bytes": 2983
+    },
+    "vector-arcade/ship.wall_hit.2.ogg": {
+      "rms": -15.73,
+      "peak": -1.4,
+      "bytes": 2499
+    },
+    "vector-arcade/ship.wall_hit.3.ogg": {
+      "rms": -19.48,
+      "peak": -1.04,
+      "bytes": 2592
+    },
+    "vector-arcade/weapon.cannon.ogg": {
+      "rms": -15.29,
+      "peak": -2.74,
+      "bytes": 2186
+    },
+    "vector-arcade/weapon.fire.1.ogg": {
+      "rms": -15.34,
+      "peak": -2.51,
+      "bytes": 2471
+    },
+    "vector-arcade/weapon.fire.2.ogg": {
+      "rms": -15.45,
+      "peak": -2.91,
+      "bytes": 2276
+    },
+    "vector-arcade/weapon.laser.ogg": {
+      "rms": -16.01,
+      "peak": -6.25,
+      "bytes": 2167
+    },
+    "vector-arcade/weapon.missile.ogg": {
+      "rms": -16.38,
+      "peak": -1.22,
+      "bytes": 4120
+    },
+    "vector-arcade/weapon.nuke.ogg": {
+      "rms": -16.02,
+      "peak": -9.22,
+      "bytes": 6787
+    }
+  }
+}

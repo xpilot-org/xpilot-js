@@ -20,7 +20,7 @@ export type AudioPackManifest = { id: string; name: string; extends?: string;
   server?: Record<string, string | null> };
 export const DEFAULT_PACK = "vector-arcade";
 /** Release tag appended to audio asset URLs (?v=) so a new release never plays a cached older sample. Keep equal to package.json. */
-export const AUDIO_ASSET_VERSION = "0.5.26";
+export const AUDIO_ASSET_VERSION = "0.5.27";
 
 /** Flatten the `extends` chain (cycle-safe); a child's entries override its bases'. Unknown id → the default pack. */
 export function resolveAudioPack(id: string, packs: Record<string, AudioPackManifest>): AudioPackManifest | null {
@@ -492,8 +492,11 @@ export class AudioEngine {
     if (!this.rumbleBuf) { this.rumbleBuf = c.createBuffer(1, Math.floor(c.sampleRate * 3), c.sampleRate); roarNoise(this.rumbleBuf.getChannelData(0), c.sampleRate); }
     const t = c.currentTime, src = c.createBufferSource(), lp = c.createBiquadFilter(), g = c.createGain(), duck = c.createGain();
     src.buffer = this.rumbleBuf; src.loop = true; lp.type = "lowpass"; lp.frequency.value = sz.lowHz; lp.Q.value = 0.7;
-    // swells in over ~0.15 s under the head, then decays to -60 dB at tailSec
-    g.gain.setValueAtTime(1e-4, t); g.gain.linearRampToValueAtTime(sz.gain, t + 0.15); g.gain.setTargetAtTime(0, t + 0.15, Math.max(0.05, (sz.tailSec - 0.15) / 6.9));
+    // swells in over ~0.15 s under the head, then a slow exponential decay (about -28 dB at tailSec, still audible), and a 0.4 s fade to
+    // silence after tailSec (0.5.27: the offline render showed the old -60 dB curve went quiet after ~3.3 s of a 5 s ship tail)
+    const tau = Math.max(0.05, (sz.tailSec - 0.15) / 3.2), endAt = t + sz.tailSec;
+    g.gain.setValueAtTime(1e-4, t); g.gain.linearRampToValueAtTime(sz.gain, t + 0.15); g.gain.setTargetAtTime(0, t + 0.15, tau);
+    const atEnd = sz.gain * Math.exp(-(sz.tailSec - 0.15) / tau); g.gain.setValueAtTime(atEnd, endAt); g.gain.linearRampToValueAtTime(0, endAt + 0.4);
     lp.frequency.setValueAtTime(sz.lowHz * 1.6, t); lp.frequency.setTargetAtTime(sz.lowHz * 0.6, t + 0.1, sz.tailSec / 3);   // darkens as it fades
     src.connect(lp); lp.connect(g); g.connect(duck);
     if (pan && (c as any).createStereoPanner) { const p = c.createStereoPanner(); p.pan.value = pan; duck.connect(p); p.connect(bus); } else duck.connect(bus);
@@ -503,7 +506,7 @@ export class AudioEngine {
     live.forEach(v => { try { v.duck.gain.setTargetAtTime(0.4, t, 0.1); } catch {} });
     const me = { src, duck }; live.push(me);
     src.addEventListener?.("ended", () => { const k = live.indexOf(me); if (k >= 0) live.splice(k, 1); });
-    src.start(t); src.stop(t + sz.tailSec + 0.3);
+    src.start(t); src.stop(t + sz.tailSec + 0.45);
   }
   private limitExplosions(src: AudioScheduledSourceNode, duck: GainNode) {
     const c = this.ctx; if (!c) return;

@@ -1,6 +1,8 @@
 node_modules/
 client/public/app.js
 client/public/app.js.map
+client/public/soundboard.js
+client/public/soundboard.js.map
 test/.*.mjs
 verify/
 notes/
@@ -11,3 +13,4 @@ notes/
 *.pem
 *.key
 .DS_Store
+test/.render-harness.js
