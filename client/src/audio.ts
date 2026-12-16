@@ -20,7 +20,7 @@ export type AudioPackManifest = { id: string; name: string; extends?: string;
   server?: Record<string, string | null> };
 export const DEFAULT_PACK = "vector-arcade";
 /** Release tag appended to audio asset URLs (?v=) so a new release never plays a cached older sample. Keep equal to package.json. */
-export const AUDIO_ASSET_VERSION = "0.5.25";
+export const AUDIO_ASSET_VERSION = "0.5.26";
 
 /** Flatten the `extends` chain (cycle-safe); a child's entries override its bases'. Unknown id → the default pack. */
 export function resolveAudioPack(id: string, packs: Record<string, AudioPackManifest>): AudioPackManifest | null {
@@ -89,18 +89,23 @@ export function audioControls(audio: AudioEngine, packs: Record<string, AudioPac
 export const isMuteShortcut = (e: { code: string; repeat?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }, typing: boolean, enabled = true) =>
   enabled && e.code === "F9" && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !typing;
 
-export type AudioState = { ballState: "none" | "team" | "enemy"; lowFuel: boolean; highSpeed: boolean; locked: boolean };
+// alive / everAlive: respawn edge (not the first spawn after joining); fuelPulseAt: last low-fuel pulse (ms)
+export type AudioState = { ballState: "none" | "team" | "enemy"; lowFuel: boolean; highSpeed: boolean; locked: boolean; alive?: boolean; everAlive?: boolean; fuelPulseAt?: number };
 export const AUDIO_IDLE: AudioState = { ballState: "none", lowFuel: false, highSpeed: false, locked: false };
+/** While fuel stays below 20% the low-fuel cue repeats this often (a quiet pulse, not a one-off). */
+export const LOW_FUEL_PULSE_MS = 3000;
 /** Game state → audio state + one-shot tokens on rising edges (steady states never re-fire). */
-export function deriveAudioSignals(frame: Pick<Frame, "self" | "balls">, players: Map<number, Pick<Player, "team">>, prev: AudioState, selfId = -1) {
+export function deriveAudioSignals(frame: Pick<Frame, "self" | "balls">, players: Map<number, Pick<Player, "team">>, prev: AudioState, selfId = -1, nowMs = 0) {
   const s = frame.self, myTeam = players.get(selfId)?.team;
   let ballState: AudioState["ballState"] = "none";
   for (const b of frame.balls) { const t = players.get(b.id)?.team; if (t == null) continue; if (t === myTeam) { ballState = "team"; break; } ballState = "enemy"; }
   const state: AudioState = { ballState, lowFuel: !!s && s.fuelMax > 0 && s.fuelSum / s.fuelMax < 0.2,
-    highSpeed: !!s && Math.hypot(s.vx, s.vy) >= 18, locked: !!s && s.lockId >= 0 };
+    highSpeed: !!s && Math.hypot(s.vx, s.vy) >= 18, locked: !!s && s.lockId >= 0, alive: !!s, everAlive: !!prev.everAlive || !!s, fuelPulseAt: prev.fuelPulseAt };
   const tokens: string[] = [];
+  if (s && !prev.alive && prev.everAlive) tokens.push("ship.respawn");   // back after a death (the first spawn after joining stays quiet)
   if (ballState !== prev.ballState && ballState !== "none") tokens.push(ballState === "team" ? "ball.team_pickup" : "ball.enemy_pickup");
-  if (state.lowFuel && !prev.lowFuel) tokens.push("hud.low_fuel");
+  if (prev.ballState === "team" && ballState !== "team") tokens.push("ball.lost");   // our team no longer holds the ball
+  if (state.lowFuel && (!prev.lowFuel || nowMs - (prev.fuelPulseAt ?? -1e9) >= LOW_FUEL_PULSE_MS)) { tokens.push("hud.low_fuel"); state.fuelPulseAt = nowMs; }
   // ship.high_speed is deliberately not played: accelerating on thrust crosses the speed threshold ~0.75 s after every press, and its whoosh
   // was heard as an "explosion" after thrust. The state flag is still tracked.
   if (state.locked && !prev.locked) tokens.push("hud.lock");
@@ -148,6 +153,25 @@ export const EXPLOSION_TAIL: Record<ExplosionKind, { minSec: number; maxSec: num
 export function explosionSize(kind: ExplosionKind, level = 1) {
   const k = EXPLOSION_TAIL[kind] ?? EXPLOSION_TAIL.small, v = Math.min(1, Math.max(0, isFinite(level) ? level : 1));
   return { tailSec: k.minSec + (k.maxSec - k.minSec) * v, lowHz: k.lowHz * (1.15 - 0.3 * v), gain: k.gain * (0.5 + 0.5 * v) };
+}
+/** Stereo position for a server sound event. PKT_AUDIO carries only a volume: classic sound_play_sensors gives
+ *  100 * (1 - max(|dx|, |dy|) / range) (min 10), range = 15 blocks (more with sensors). So the volume gives the distance, and the
+ *  on-screen object of the right kind at about that distance is the source. Returns -1 (left) .. 1 (right); 0 when unsure. */
+export const SOUND_RANGE = 15 * 35;
+export function serverEventPan(name: string, vol: number, f: Pick<Frame, "self" | "ships" | "mines" | "missiles"> | null,
+  prev: Pick<Frame, "ships"> | null, cannons: { x: number; y: number }[] = [], mapW = 0, mapH = 0): number {
+  const s = f?.self; if (!s || vol >= 95) return 0;   // at our ship (or we can't tell)
+  const d = (100 - vol) / 100 * SOUND_RANGE, w = (dx: number) => (mapW > 0 ? dx - mapW * Math.round(dx / mapW) : dx), wy = (dy: number) => (mapH > 0 ? dy - mapH * Math.round(dy / mapH) : dy);
+  const ships = f!.ships.filter(o => Math.hypot(o.x - s.x, o.y - s.y) > 8);
+  let cand: { x: number; y: number }[];
+  if (name === "player_explosion") { const now = new Set(f!.ships.map(o => o.id)); cand = (prev?.ships ?? []).filter(o => !now.has(o.id)); if (!cand.length) cand = ships; }
+  else if (name.startsWith("cannon_") || name === "player_hit_cannonfire") cand = cannons;
+  else if (/mine|object_explosion|asteroid/.test(name)) cand = [...f!.mines, ...f!.missiles];
+  else cand = name === "player_hit_cannon" ? [...ships, ...cannons] : ships;
+  let best: { x: number; y: number } | null = null, err = 1e9;
+  for (const o of cand) { const e = Math.abs(Math.max(Math.abs(w(o.x - s.x)), Math.abs(wy(o.y - s.y))) - d); if (e < err) { err = e; best = o; } }
+  if (!best || err > 90) return 0;
+  return Math.max(-1, Math.min(1, w(best.x - s.x) / ((s.viewW || 1024) / 2))) * 0.85;
 }
 /** Frame-diff tokens a server that sends PKT_AUDIO already covers: once it has, these heuristics are retired for the connection. */
 export const SERVER_COVERED_TOKENS = ["weapon.fire", "ship.explode", "ship.wall_hit"];
@@ -458,7 +482,12 @@ export class AudioEngine {
   resetCrackle() { this.crackleLvl = 0; this.stopCrackle(); }
   private stopCrackle() { const v = this.crackle; this.crackle = null; this.crackleIdleAt = 0; if (!v) return; try { v.src.stop(); } catch {} try { v.src.disconnect(); v.g.disconnect(); } catch {} }
   rumbleCount() { return this.rumbles.length; }
-  private rumble(sz: { tailSec: number; lowHz: number; gain: number }) {
+  /** A gain whose connect() goes through a StereoPannerNode first; returns the same GainNode, so callers stay unchanged. */
+  private static panned(c: AudioContext, g: GainNode, pan: number) {
+    const p = c.createStereoPanner(); p.pan.value = Math.max(-1, Math.min(1, pan)); g.connect(p);
+    const conn = p.connect.bind(p) as (d: AudioNode) => AudioNode; (g as any).connect = (d: AudioNode) => conn(d); (g as any).panner = p; return g;
+  }
+  private rumble(sz: { tailSec: number; lowHz: number; gain: number }, pan = 0) {
     const c = this.ctx; if (!c) return; const bus = this.cats.effects ?? this.buses.world; if (!bus) return;
     if (!this.rumbleBuf) { this.rumbleBuf = c.createBuffer(1, Math.floor(c.sampleRate * 3), c.sampleRate); roarNoise(this.rumbleBuf.getChannelData(0), c.sampleRate); }
     const t = c.currentTime, src = c.createBufferSource(), lp = c.createBiquadFilter(), g = c.createGain(), duck = c.createGain();
@@ -466,7 +495,9 @@ export class AudioEngine {
     // swells in over ~0.15 s under the head, then decays to -60 dB at tailSec
     g.gain.setValueAtTime(1e-4, t); g.gain.linearRampToValueAtTime(sz.gain, t + 0.15); g.gain.setTargetAtTime(0, t + 0.15, Math.max(0.05, (sz.tailSec - 0.15) / 6.9));
     lp.frequency.setValueAtTime(sz.lowHz * 1.6, t); lp.frequency.setTargetAtTime(sz.lowHz * 0.6, t + 0.1, sz.tailSec / 3);   // darkens as it fades
-    src.connect(lp); lp.connect(g); g.connect(duck); duck.connect(bus); this.track(src);
+    src.connect(lp); lp.connect(g); g.connect(duck);
+    if (pan && (c as any).createStereoPanner) { const p = c.createStereoPanner(); p.pan.value = pan; duck.connect(p); p.connect(bus); } else duck.connect(bus);
+    this.track(src);
     const live = this.rumbles;
     while (live.length >= AudioEngine.MAX_RUMBLES) { const old = live.shift()!; try { old.duck.gain.setTargetAtTime(0, t, 0.08); old.src.stop(t + 0.5); } catch {} }
     live.forEach(v => { try { v.duck.gain.setTargetAtTime(0.4, t, 0.1); } catch {} });
@@ -537,14 +568,14 @@ export class AudioEngine {
     setTimeout(end, (AudioEngine.BEAM_FADE_S + 0.05) * 1000);
   }
   /** Quiet, pitch-jittered tink for a bouncing item/mine/ball; `scale` falls with distance from our ship. */
-  playBounce(scale: number) { this.play("item.bounce", Math.max(0, Math.min(1, scale))); }
+  playBounce(scale: number, pan = 0) { this.play("item.bounce", Math.max(0, Math.min(1, scale)), pan); }
   setSnapshot(name: string) {
     const s = this.pack?.snapshots?.[name]; this.snapshot = name; if (!s || !this.ctx) return;
     const t = this.ctx.currentTime;
     this.buses.world.gain.setTargetAtTime(s.worldGain, t, 0.15); this.buses.hud.gain.setTargetAtTime(s.hudGain, t, 0.15);
     this.stemBus!.gain.setTargetAtTime(s.stemGain ?? 1, t, 0.15);
   }
-  play(name: string, scale = 1) {
+  play(name: string, scale = 1, pan = 0) {
     const tok = this.pack?.tokens[name], c = this.ctx; if (!tok || !c || !this.prefs.enabled || this.prefs.muted) return;
     if ((name === "ship.thrust" || name === "ship.tractor") && tok.srcs.length) return;   // long loops: only setThrust() / setBeam() drive them, never a one-shot   // the sample is a long engine loop: only setThrust() drives it, never a one-shot
     const now = performance.now(); if (now - (this.last.get(name) ?? -1e9) < (tok.cooldownMs ?? 0)) return;
@@ -553,10 +584,12 @@ export class AudioEngine {
     if (k >= 0) this.steal(k);
     this.last.set(name, now);
     const i = this.rr.get(name) ?? 0; this.rr.set(name, i + 1);
-    const g = c.createGain(); g.gain.value = scale * (tok.gain ?? 1) * (1 + (Math.random() * 2 - 1) * (tok.gainJitter ?? 0));
+    const g0 = c.createGain(); g0.gain.value = scale * (tok.gain ?? 1) * (1 + (Math.random() * 2 - 1) * (tok.gainJitter ?? 0));
+    // stereo: voice gain → panner → bus (the panner rides along as the gain's output; StereoPanner is missing in old Safari)
+    const g = pan && (c as any).createStereoPanner ? AudioEngine.panned(c, g0, pan) : g0;
     if (tok.explosion) { const duck = c.createGain(); duck.gain.value = 1; g.connect(duck); duck.connect(this.cats.effects ?? this.buses[tok.bus]); this.duckFor(tok.explosion); (g as GainNode & { duck?: GainNode }).duck = duck; } else g.connect(this.buses[tok.bus]);
     const rate = 1 + (Math.random() * 2 - 1) * (tok.pitchJitter ?? 0), buf = tok.srcs.length ? this.buffers.get(this.resolveAssetUrl(tok.srcs[i % tok.srcs.length])) : null;
-    if (tok.explosion) this.rumble(explosionSize(tok.explosion, scale));
+    if (tok.explosion) this.rumble(explosionSize(tok.explosion, scale), pan / 2);
     if (buf) { const s = c.createBufferSource(); s.buffer = buf; s.playbackRate.value = rate; s.connect(g); this.track(s); this.register(s, g, name, prio, now); if (tok.explosion) this.limitExplosions(s, (g as GainNode & { duck?: GainNode }).duck ?? g); s.start(); return; }
     if (!tok.synth) return;   // procedural fallback until (or unless) the files load
     const o = c.createOscillator(), t = c.currentTime, d = tok.synth.dur; o.type = tok.synth.wave; o.frequency.value = tok.synth.freq * rate;

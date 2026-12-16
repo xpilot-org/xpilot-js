@@ -27,7 +27,7 @@ import {
   pickBank, TuneVisibility, TUNE_AUTO_HIDE_MS, TUNE_SPECS,
 } from "../client/src/tuning";
 import { backAction, joinButtons } from "../client/src/overlay";
-import { audioControls, roarNoise, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, serverSoundToken, SERVER_SOUND_NAMES, DEFAULT_SERVER_MAP, SERVER_COVERED_TOKENS, DEDUP_KEY, explosionSize, chooseVoice, tokenPriority, sparkWallHits, crackleLevel, crackleGrains, clampMix, DUCK_LEVEL, CRACKLE_FULL, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
+import { audioControls, roarNoise, isMuteShortcut, lazyOnce, assetName, opusSupported, deriveAudioSignals, audioBaseUrl, legacyAudioScale, legacyAudioToken, serverSoundToken, SERVER_SOUND_NAMES, DEFAULT_SERVER_MAP, SERVER_COVERED_TOKENS, DEDUP_KEY, explosionSize, chooseVoice, tokenPriority, sparkWallHits, crackleLevel, crackleGrains, clampMix, DUCK_LEVEL, CRACKLE_FULL, serverEventPan, LOW_FUEL_PULSE_MS, readAudioPrefs, resolveAudioPack, saveAudioPrefs, selectAudioPack, AUDIO_IDLE, AudioEngine, type AudioPackManifest,
   COMBAT_TOKENS, MAX_COMBAT_TOKENS_PER_FRAME, PKT_AUDIO_DEDUP_MS, combatGate, createCombatSfxState, deriveCombatSignals, beamLevel, BounceTracker, AUDIO_ASSET_VERSION } from "../client/src/audio";
 import "./infinity";
 
@@ -1305,10 +1305,10 @@ test("audio engine: setPack re-applies snapshot, stops old stems, caches buffers
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/join/audio/"); e.unlock(); e.setSnapshot("combat");
     const flush = () => new Promise(r => setTimeout(r, 0));
     e.setPack(pk("a", 0.3)); await flush(); const oldStem = srcs[0];
-    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg?v=0.5.25");
+    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg?v=0.5.26");
     e.setPack(pk("b", 0.6)); assert.equal((e as any).buses.world.gain.value, 0.6, "new pack's snapshot applies immediately");
     assert.ok(oldStem.stopped && oldStem.off, "previous pack's stems stop"); await flush();
-    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f + "?v=0.5.25"));
+    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f + "?v=0.5.26"));
     e.play("weapon.fire", 0.5); assert.equal(gains.at(-1).gain.value, 0.5);
   } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
 });
@@ -1336,7 +1336,7 @@ test("audio signals: ball/fuel/speed/lock edges fire once; legacy sound tokens",
   let st = AUDIO_IDLE; const run = (s: any, balls: any[] = []) => { const o = deriveAudioSignals({ self: s, balls }, players, st, 1); st = o.state; return o; };
   assert.deepEqual(run(self).tokens, []); assert.equal(run(self).snapshot, "normal");
   assert.deepEqual(run(self, [{ id: 7 }]).tokens, ["ball.team_pickup"]); assert.deepEqual(run(self, [{ id: 7 }]).tokens, []);
-  assert.deepEqual(run(self, [{ id: 9 }]).tokens, ["ball.enemy_pickup"]); run(self);
+  assert.deepEqual(run(self, [{ id: 9 }]).tokens, ["ball.enemy_pickup", "ball.lost"]); run(self);
   const o = run({ ...self, fuelSum: 100, vx: 15, vy: 12, lockId: 4 });
   assert.deepEqual(o.tokens, ["hud.low_fuel", "hud.lock"], "high speed no longer plays a whoosh"); assert.equal(o.snapshot, "low_fuel");
   assert.deepEqual(run({ ...self, fuelSum: 100, vx: 15, vy: 12, lockId: 4 }).tokens, []);
@@ -1448,7 +1448,7 @@ test("audio pack: Soundza samples are the default (every src has an .ogg + .mp3 
     assert.equal(opusSupported(), true, "headless keeps ogg");
     g.Audio = class { canPlayType(t: string) { return /opus/.test(t) ? "" : "maybe"; } }; assert.equal(opusSupported(), false, "Safari: no Ogg Opus → mp3");
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); assert.equal(e.opus, false);
-    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3?v=0.5.25");
+    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3?v=0.5.26");
     g.Audio = class { canPlayType() { return "probably"; } }; assert.equal(new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/").opus, true);
   } finally { g.Audio = saved; }
 });
@@ -1469,7 +1469,7 @@ test("audio engine: thrust uses the pack loop (looping buffer, one voice, upgrad
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); e.opus = false;
     e.setPack({ id: "p", name: "p", tokens: { "ship.thrust": { srcs: ["t.loop.ogg"], bus: "world", gain: 0.3, synth: { wave: "sawtooth", freq: 70, dur: 0.12 } } } });
     e.unlock(); e.setThrust(true);
-    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3?v=0.5.25"]);
+    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3?v=0.5.26"]);
     const synthVoiceBufSrc = bufSrc.length; await new Promise(r => setTimeout(r, 5));
     const loop = bufSrc.slice(synthVoiceBufSrc).find(s => s.loop); assert.ok(loop, "upgraded to the looping sample buffer"); assert.deepEqual(loop.buffer, { decoded: new ArrayBuffer(8) });
     assert.equal(e.thrustActive(), true); const n = bufSrc.length; e.setThrust(true); assert.equal(bufSrc.length, n, "still one voice");
@@ -1736,7 +1736,7 @@ test("0.5.23 assets: tractor loop, bounce tink, new pickup chime and big explosi
   assert.ok(pack.tokens["ship.tractor"] && pack.tokens["item.bounce"]);
   assert.equal(AUDIO_ASSET_VERSION, JSON.parse(fs.readFileSync("package.json", "utf8")).version);
   const e = new AudioEngine({ enabled: false, muted: false, volume: 1 }, "https://x.org/join/audio/");
-  assert.match(e.resolveAssetUrl("ship.explode.1.ogg", { id: "vector-arcade" } as any), /ship\.explode\.1\.ogg\?v=0\.5\.25$/);
+  assert.match(e.resolveAssetUrl("ship.explode.1.ogg", { id: "vector-arcade" } as any), /ship\.explode\.1\.ogg\?v=0\.5\.26$/);
 });
 
 test("0.5.23 review fixes: bounce on-screen test is relative to our ship (world coords); fast bounces still match; pickup pending quiets server cues; quieted cues are remembered", () => {
@@ -1896,4 +1896,42 @@ test("0.5.25 review fixes: crackle stops on leave; a shallower duck never cuts a
     c.currentTime = 5; (e as any).duckFor("cannon"); assert.equal(dfx.gain.value, 0.72, "recovered: cannon ducks");
     e.setPrefs({ ...e.prefs, enabled: false }); assert.equal((e as any).duckUntil, 0); assert.equal((e as any).duckDepth, 1);
   } finally { g.AudioContext = saved; }
+});
+
+test("0.5.26 palette: every classic server sound is mapped (only the client-played loops are silent) to a token with ogg+mp3 assets", () => {
+  const va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest, dir = "client/public/audio/vector-arcade/";
+  const silent = SERVER_SOUND_NAMES.filter(n => va.server![n] === null).sort();
+  assert.deepEqual(silent, ["pressor_beam", "refuel", "start", "thrust", "tractor_beam"]);
+  for (const n of SERVER_SOUND_NAMES) { assert.ok(n in va.server!, "unmapped " + n); const t = va.server![n]; if (t) assert.ok(va.tokens[t], n + " → " + t); }
+  for (const [k, t] of Object.entries(va.tokens)) for (const src of t.srcs) for (const f of [src, src.replace(/\.ogg$/, ".mp3")]) assert.ok(fs.existsSync(dir + f), k + ": " + f);
+  assert.equal(serverSoundToken(SERVER_SOUND_NAMES.indexOf("cannon_fire"), va), "weapon.cannon"); assert.equal(serverSoundToken(SERVER_SOUND_NAMES.indexOf("team_win"), va), "round.win");
+  assert.ok(new Set(Object.values(va.server!).filter(Boolean)).size >= 20, "a real palette, not one blip for everything");
+  assert.ok(fs.existsSync("tools/gen-palette.py"));
+});
+test("0.5.26 game-state cues: respawn (not the first spawn), ball lost, low-fuel pulse every 3 s", () => {
+  const players = new Map([[7, { team: 1 }], [8, { team: 1 }], [9, { team: 2 }]]);
+  const me = (o: any = {}) => ({ x: 0, y: 0, vx: 0, vy: 0, fuelSum: 900, fuelMax: 1000, lockId: -1, ...o });
+  let st = AUDIO_IDLE; const run = (self: any, balls: any[] = [], now = 0) => { const r = deriveAudioSignals({ self, balls } as any, players, st, 7, now); st = r.state; return r.tokens; };
+  assert.deepEqual(run(me()), [], "first spawn after joining: quiet"); run(null);
+  assert.deepEqual(run(me()), ["ship.respawn"]);
+  assert.deepEqual(run(me(), [{ id: 8 }]), ["ball.team_pickup"]); assert.deepEqual(run(me(), []), ["ball.lost"]);
+  assert.deepEqual(run(me(), [{ id: 9 }]), ["ball.enemy_pickup"]); assert.deepEqual(run(me(), []), [], "enemy losing it is not our loss");
+  assert.deepEqual(run(me({ fuelSum: 100 }), [], 1000), ["hud.low_fuel"]); assert.deepEqual(run(me({ fuelSum: 100 }), [], 2000), []);
+  assert.deepEqual(run(me({ fuelSum: 100 }), [], 1000 + LOW_FUEL_PULSE_MS), ["hud.low_fuel"], "pulse");
+  const main = fs.readFileSync("client/src/main.ts", "utf8"); assert.match(main, /"round\.start"/);
+});
+test("0.5.26 panning: server volume → distance → the matching on-screen object; centre when at our ship or unsure", () => {
+  const self = { x: 1000, y: 1000, viewW: 1000, viewH: 800 } as any;
+  const f = { self, ships: [{ id: 1, x: 1000, y: 1000 }, { id: 2, x: 1300, y: 1000 }, { id: 3, x: 900, y: 1050 }], mines: [{ x: 790, y: 1000 }], missiles: [] } as any;
+  assert.equal(serverEventPan("fire_shot", 100, f, null), 0, "our own shot");
+  const p = serverEventPan("fire_shot", Math.round(100 * (1 - 300 / 525)), f, null); assert.ok(p > 0.4, "ship 2 is 300 px to the right: " + p);
+  assert.ok(serverEventPan("fire_shot", 81, f, null) < 0, "about 100 px: ship 3 on the left");
+  assert.ok(serverEventPan("mine_explosion", 60, f, null) < -0.3, "the mine 210 px to the left");
+  const prev = { ships: [...f.ships, { id: 4, x: 1400, y: 1000 }] } as any;
+  assert.ok(serverEventPan("player_explosion", Math.round(100 * (1 - 400 / 525)), f, prev) > 0.6, "the ship that just vanished");
+  assert.ok(serverEventPan("cannon_fire", 81, f, null, [{ x: 1100, y: 1000 }]) > 0, "cannons for cannon events");
+  assert.equal(serverEventPan("fire_shot", 20, f, null), 0, "nothing near 420 px: centre");
+  assert.equal(serverEventPan("fire_shot", 50, null, null), 0);
+  const top = { self: { x: 1000, y: 20, viewW: 1000 }, ships: [{ id: 5, x: 1300, y: 3480 }], mines: [], missiles: [] } as any;   // 40 px across the seam of a 3500 px map
+  assert.ok(serverEventPan("fire_shot", Math.round(100 * (1 - 300 / 525)), top, null, [], 3500, 3500) > 0.4, "vertical wrap (review fix)");
 });
