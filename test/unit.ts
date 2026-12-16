@@ -1190,6 +1190,50 @@ test("thrust does not trigger explosion or whoosh cues: spark burst ignored, hig
   assert.deepEqual(seen, []);
 });
 
+
+test("thrust loop 0.5.22: longer (9.5 s) steady roar, generator has no slow cutoff/amplitude modulation", () => {
+  const dir = "client/public/audio/vector-arcade/";
+  for (const ext of ["ogg", "mp3"]) assert.ok(fs.statSync(dir + "ship.thrust.loop." + ext).size > 60_000, ext + " longer loop");
+  const gen = fs.readFileSync("tools/gen-thrust-loop.py", "utf8");
+  assert.doesNotMatch(gen, /^w=0\.5|^am=1\+/m, "no breathing cutoff crossfade and no amplitude flutter");
+  assert.match(gen, /T=9\.5/);
+});
+
+test("explosion samples are longer (about 1.8 s): file sizes grew well past the old 0.6-0.7 s samples", () => {
+  const dir = "client/public/audio/vector-arcade/";
+  assert.ok(fs.statSync(dir + "ship.explode.1.ogg").size > 9_000);
+  assert.ok(fs.statSync(dir + "ship.explode.2.ogg").size > 8_000);
+  assert.ok(fs.existsSync("tools/gen-explosion-tails.py"));
+});
+
+test("audio engine: explosions are capped at 3 concurrent voices and older ones are ducked", () => {
+  const g = globalThis as any, saved = g.AudioContext, srcs: any[] = [];
+  const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime(v: number) { this.value = v; }, exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {} });
+  const node = (extra: any = {}) => ({ connect() {}, disconnect() {}, ...extra });
+  g.AudioContext = class { currentTime = 0; state = "running"; sampleRate = 48000; destination = node();
+    createGain() { return node({ gain: param() }); } createOscillator() { return node({ type: "sine", frequency: param(), start() {}, stop() { (this as any).stopped = true; } }); }
+    createBiquadFilter() { return node({ type: "lowpass", frequency: param(), Q: param() }); }
+    createBufferSource() { const s = node({ playbackRate: param(), loop: false, buffer: null, start() {}, stop(t?: number) { (this as any).stopped = true; } }); srcs.push(s); return s; }
+    createBuffer(_c: number, len: number) { return { getChannelData: () => new Float32Array(len) }; }
+    decodeAudioData(a: any) { return Promise.resolve({ decoded: a }); } close() { return Promise.resolve(); } resume() { return Promise.resolve(); } };
+  try {
+    const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/");
+    e.setPack({ id: "a", name: "a", tokens: { "ship.explode": { srcs: [], bus: "world", gain: 0.6, synth: { wave: "sawtooth", freq: 55, dur: 0.6 } } } });
+    e.unlock();
+    const live = () => (e as any).explosions as any[];
+    for (let i = 0; i < 3; i++) e.play("ship.explode");
+    assert.equal(live().length, 3);
+    const first = live()[0];
+    e.play("ship.explode");
+    assert.equal(live().length, 3, "fourth explosion drops the oldest");
+    assert.ok(!live().includes(first), "oldest removed");
+    assert.ok(first.src.stopped, "oldest stopped");
+    const levels = live().map(v => v.gain.gain.value / v.level);
+    assert.ok(levels[levels.length - 1] === 1, "newest plays at full level");
+    assert.ok(levels.slice(0, -1).every(f => f < 1), "older explosions are ducked: " + levels.join(","));
+  } finally { g.AudioContext = saved; }
+});
+
 import "./smooth";
 
 test("Renderer: Canvas2DRenderer satisfies the backend-agnostic Renderer contract", () => {

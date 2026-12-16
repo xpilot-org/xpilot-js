@@ -21,8 +21,8 @@ Levels are matched to about −16 dBFS RMS over the file (peak at most −1.5 dB
 | ship.wall_hit.1.ogg | Thud Impact | `cmtm6y6e4l6wg4pijef5xboug` | BLACKOUT - Impacts, Downlifters and Drops | 0.33 s | -21.9 / -1.8 |
 | ship.wall_hit.2.ogg | Short Metallic Impact Hit | `cmtm74ceq6thuf0l90g11327j` | BLACKOUT - Impacts, Downlifters and Drops | 0.36 s | -17.2 / -1.4 |
 | ship.wall_hit.3.ogg | Metal Falling 3 | `cmv5o3mqs02mx06l4snfeezy8` | Breaks, Hits & Bangs | 0.25 s | -20.8 / -1.5 |
-| ship.explode.1.ogg | Space Explosion 6 | `cmv5oyf2v00j006l5vx63us2y` | Retro Arcade SFX | 0.73 s | -16.0 / -5.3 |
-| ship.explode.2.ogg | Explosion 15 | `cmv5o33sx02ju06l4zbgu0m1z` | Synthesized Retro Game SFX | 0.60 s | -16.0 / -3.9 |
+| ship.explode.1.ogg | Space Explosion 6 | `cmv5oyf2v00j006l5vx63us2y` | Retro Arcade SFX | 1.80 s | -16.0 / -5.7 |
+| ship.explode.2.ogg | Explosion 15 | `cmv5o33sx02ju06l4zbgu0m1z` | Synthesized Retro Game SFX | 1.80 s | -16.0 / -4.0 |
 | hud.lock.ogg | Beep 14 | `cmv5oaxx5000w06l5yo2nf2i5` | Beeps & Background Sounds | 0.14 s | -17.0 / -1.4 |
 | ball.team_pickup.ogg | Power Up 5 | `cmv0gr2dk00oe06i948vd5xhx` | Retro Game Sounds | 0.33 s | -16.0 / -4.0 |
 | ball.enemy_pickup.ogg | Retro Death 2 | `cmwx96r7l006a08jpdsu96zmr` | 75+ Retro Game Sound Effects | 0.38 s | -16.0 / -3.3 |
@@ -30,7 +30,7 @@ Levels are matched to about −16 dBFS RMS over the file (peak at most −1.5 dB
 | ship.high_speed.ogg | Fast Swipe Whoosh | `cmujfekraohu3qi2km2avxy6s` | — | 0.51 s | -21.7 / -1.6 |
 | ship.shield.ogg | Phaser Up 6 | `cmuynws8x000806nvaymp7el8` | Sci-Fi Game FX Pack | 0.26 s | -16.0 / -6.7 |
 | item.pickup.ogg | Coin 5 | `cmv5o33sx02jn06l47j3hb0jh` | Synthesized Retro Game SFX | 0.17 s | -16.0 / -6.8 |
-| ship.thrust.loop.ogg | Generated rocket-engine roar (not Soundza; see tools/gen-thrust-loop.py) | — | — | 4.75 s | -16.0 / -3.0 |
+| ship.thrust.loop.ogg | Generated rocket-engine roar (not Soundza; see tools/gen-thrust-loop.py) | — | — | 9.50 s | -16.0 / -2.4 |
 
 
 ## Processing
@@ -40,7 +40,7 @@ Every sound went through Soundza's effects chain (`POST https://api.soundza.com/
 | Group | Soundza chain (in order) | ffmpeg step |
 |---|---|---|
 | weapon.fire.* | trim −55 dB → mono → eq (low cut 150 Hz, +2 dB high shelf at 6 kHz) → transient (attack +4, sustain −3) → normalize peak −3 → limiter −1 dBTP | 20 ms fade-out, level match |
-| ship.explode.* | trim → mono → eq (low cut 35 Hz, +2 dB low shelf at 120 Hz, high cut 12 kHz) → saturation 0.15 → normalize peak −3 → limiter | 60 ms fade-out, level match |
+| ship.explode.* | trim → mono → eq (low cut 35 Hz, +2 dB low shelf at 120 Hz, high cut 12 kHz) → saturation 0.15 → normalize peak −3 → limiter | 60 ms fade-out, level match | 0.5.22: a generated (GPL) decaying low rumble tail (35–220 Hz plus some 200–900 Hz debris noise) is layered under the original sample, extending it to 1.8 s; see tools/gen-explosion-tails.py |
 | ship.wall_hit.* | trim → mono → eq (low cut 60 Hz, high cut 9 kHz) → transient (attack +5, sustain −6/−8) → compressor (−26 dB, 4:1, 1 ms attack, +6 dB makeup) → normalize peak −3 → limiter | wall_hit.2 cut to 0.35 s with 120 ms fade; others 30 ms fade; level match |
 | ship.shield | trim → mono → eq (low cut 200 Hz, +2 dB high shelf at 5 kHz) → normalize → limiter | cut to 0.25 s, 60 ms fade, level match |
 | item.pickup | trim → mono → eq (low cut 300 Hz, +1.5 dB high shelf at 6 kHz) → normalize → limiter | cut to 0.16 s, 50 ms fade, level match |
@@ -48,6 +48,6 @@ Every sound went through Soundza's effects chain (`POST https://api.soundza.com/
 | ball.team_pickup | trim → mono → eq (low cut 250 Hz, +1.5 dB high shelf) → delay (90 ms, feedback 0.25, mix 0.15, tail 0.2 s) → normalize → limiter | 60 ms fade, level match |
 | ball.enemy_pickup | trim → mono → eq (low cut 100 Hz, high cut 8 kHz) → saturation 0.1 → normalize → limiter | 40 ms fade, level match |
 | ship.high_speed | trim → mono → eq (low cut 200 Hz, high cut 9 kHz) → normalize peak −6 → limiter | cut to 0.5 s, 160 ms fade-out, level match |
-| ship.thrust.loop | generated, not processed from a sample: pink-tilted noise → two lowpasses (≈520 / 1250 Hz) crossfaded by a slow periodic LFO → faint 1.2–3.2 kHz air hiss → ±10% flutter → 60 Hz high-pass → normalize (rms −16 dBFS, peak −3). Built from whole-cycle LFOs so the loop is periodic by construction | none (no fades, so the loop stays seamless) |
+| ship.thrust.loop | generated, not processed from a sample: pink-tilted noise → fixed lowpass (≈850 Hz) → faint steady 1.2–3.2 kHz air hiss → 60 Hz high-pass → normalize (rms −16 dBFS). 9.5 s loop, no slow cutoff or amplitude modulation (0.5.22 removed the breathing cutoff and ±10% flutter that sounded like waves); FFT-domain filtering is circular, so the loop is seamless | none |
 
 `weapon.fire.3` (Retro Shooter Fire 4) was dropped from the shipped pack: it is darker than the other two fire variants. Retuned per-token gains live in `pack.json`.
