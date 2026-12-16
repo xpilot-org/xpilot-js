@@ -11,9 +11,9 @@ import { gamepadBits, gamepadStep, activePad, heldByOther, padConnectedHint, pad
 import { BINDINGS, STARTER, applyBindings, chatKey, helpGesture, helpHTML, helpOpenAfter, keyFocus, keycaps, shouldIgnoreGameKey, tuneKey, tuneKeycaps } from "./input";
 import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
-import { GameMap } from "./net/map";
+import { GameMap, solidSides } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { AudioEngine, AUDIO_IDLE, combatGate, createCombatSfxState, deriveCombatSignals, audioControls, isMuteShortcut, type AudioPrefs, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, serverSoundToken, SERVER_SOUND_NAMES, readAudioPrefs, beamLevel, BounceTracker, AUDIO_ASSET_VERSION, resolveAudioPack, lazyOnce, selectAudioPack, type AudioPackManifest } from "./audio";
+import { AudioEngine, AUDIO_IDLE, combatGate, createCombatSfxState, deriveCombatSignals, audioControls, isMuteShortcut, type AudioPrefs, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, serverSoundToken, SERVER_SOUND_NAMES, sparkWallHits, clampMix, type AudioMix, readAudioPrefs, beamLevel, BounceTracker, AUDIO_ASSET_VERSION, resolveAudioPack, lazyOnce, selectAudioPack, type AudioPackManifest } from "./audio";
 import { backAction, joinButtons, type JoinMode } from "./overlay";
 import {
   TUNE_SPECS, SwapPulse, TuneVisibility, pickBank, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
@@ -318,12 +318,13 @@ async function join() {
   c.rebind = () => t.rebind();
   c.setTuning(bankOf(tuning)); quietTune(1800);
   c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); tuneVis.poke(); canvas.focus({ preventScroll: true }); } };
-  c.onMap = m => { R.setMap(m); dbg.map = m.setup.name; audioCtl.setup = m.setup; audio.setPack(resolveAudioPack(selectAudioPack(m.setup, audioPacks, audio.prefs.pack), audioPacks)); combatSfx = createCombatSfxState(); bounceTracker.reset(); audio.setBeam({ active: false, own: false, level: 0 }); };
+  c.onMap = m => { audioMap = m instanceof GameMap ? m : null; R.setMap(m); dbg.map = m.setup.name; audioCtl.setup = m.setup; audio.setPack(resolveAudioPack(selectAudioPack(m.setup, audioPacks, audio.prefs.pack), audioPacks)); combatSfx = createCombatSfxState(); bounceTracker.reset(); audio.setBeam({ active: false, own: false, level: 0 }); audio.resetCrackle(); };
   c.onFrame = f => {
     prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f);
     const sig = deriveAudioSignals(f, c.players, audioState, c.selfId); audioState = sig.state; sig.tokens.forEach(t => audio.play(t));
     const cs = deriveCombatSignals(prev, f, c.selfId, combatSfx, performance.now()); combatSfx = cs.state; cs.tokens.forEach(t => audio.play(t.token, t.scale));
     if (!prev) bounceTracker.reset();
+    audio.setCrackle(audioMap ? sparkWallHits(f, solidAt, hud.thrusting) : 0);   // aggregated spark sizzle (not our own exhaust)
     audio.setBeam(beamLevel(f));   // tractor/pressor beams: PKT_CONNECTOR lines with the tractor flag
     for (const b of bounceTracker.update(f, performance.now())) audio.playBounce(b.scale);
     if (sig.snapshot !== audio.snapshot) audio.setSnapshot(sig.snapshot);
@@ -359,7 +360,10 @@ const bounceTracker = new BounceTracker();
 const audioPacks: Record<string, AudioPackManifest> = {};
 let audioState = AUDIO_IDLE, combatSfx = createCombatSfxState();
 /** Server sound events seen this session, by classic name (debug / scripted tests: window.__xpAudioEvents). */
-let audioWasEnabled = false;
+let audioWasEnabled = false, audioMap: GameMap | null = null;
+const solidAt = (x: number, y: number) => !!audioMap && solidSides(audioMap.type(Math.floor(x / GameMap.BLOCK), Math.floor(y / GameMap.BLOCK))) !== 0;
+/** Which bus the one Volume slider edits: master, or a category (Effects / UI / Engine-ambient); keeps the Audio pane its old size. */
+let volCat: "master" | keyof AudioMix = "master";
 const audioEvents: Record<string, number> = {}; (globalThis as any).__xpAudioEvents = audioEvents;
 function renderAudio(p: AudioPrefs) {
   client?.setAudio(p.enabled);   // server sound events only while effects are on
@@ -367,7 +371,8 @@ function renderAudio(p: AudioPrefs) {
   const b = $("mute"), pct = Math.round(p.volume * 100), sel = $("apack") as HTMLSelectElement;
   b.classList.toggle("hidden", !p.enabled); $("audioopts").classList.toggle("hidden", !p.enabled); ($("aenable") as HTMLInputElement).checked = p.enabled;
   b.textContent = p.muted ? "🔇" : "🔊"; b.classList.toggle("on", p.muted); b.setAttribute("aria-pressed", String(p.muted)); b.title = `${p.muted ? "Unmute" : "Mute"} sound (F9)`;
-  ($("avol") as HTMLInputElement).value = String(pct); $("avolv").textContent = `${pct}%`; $("aenlabel").textContent = `Sound effects: ${p.enabled ? "on" : "off"}`;
+  const vpct = volCat === "master" ? pct : Math.round(clampMix(p.mix)[volCat] * 100);
+  ($("avol") as HTMLInputElement).value = String(vpct); $("avolv").textContent = `${vpct}%`; ($("avolcat") as HTMLSelectElement).value = volCat; $("aenlabel").textContent = `Sound effects: ${p.enabled ? "on" : "off"}`;
   sel.replaceChildren(new Option("Auto (by map)", ""), ...Object.values(audioPacks).map(k => new Option(k.name, k.id))); sel.value = p.pack && audioPacks[p.pack] ? p.pack : "";
   $("apackrow").classList.toggle("hidden", Object.keys(audioPacks).length < 2);   // one real pack: nothing to choose
   const hint = $("amutehint"); hint.classList.toggle("on", p.muted); ($("atest") as HTMLButtonElement).disabled = p.muted;
@@ -379,7 +384,9 @@ const loadDefaultPack = lazyOnce(() => fetch(new URL(`${DEFAULT_PACK}/pack.json?
 $("aenable").onchange = e => { const on = (e.target as HTMLInputElement).checked; audioCtl.update({ enabled: on }); if (on) loadDefaultPack().catch(() => {}); };
 $("mute").onclick = () => audioCtl.toggleMute();
 $("atest").onclick = () => { audio.preview(); };
-$("avol").oninput = e => audioCtl.update({ volume: Number((e.target as HTMLInputElement).value) / 100 });
+$("avol").oninput = e => { const v = Number((e.target as HTMLInputElement).value) / 100;
+  audioCtl.update(volCat === "master" ? { volume: v } : { mix: { ...clampMix(audio.prefs.mix), [volCat]: v } }); };
+$("avolcat").onchange = e => { const v = (e.target as HTMLSelectElement).value; volCat = v === "effects" || v === "ui" || v === "engine" ? v : "master"; renderAudio(audio.prefs); };
 $("apack").onchange = e => audioCtl.update({ pack: (e.target as HTMLSelectElement).value });
 renderAudio(audio.prefs);
 if (audio.prefs.enabled) loadDefaultPack().catch(() => {});
@@ -388,7 +395,7 @@ function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();
   const c = client, t = transport; client = null; transport = null;   // detach first: their close callbacks must not re-enter
   c?.close(); t?.close(); frame = prev = null; clock.reset(); dbg.phase = "idle"; dbg.transport = ""; dbg.transportUrl = "";
-  R.reset(); audio.stopStems(); audio.setThrust(false); audioState = AUDIO_IDLE; combatSfx = createCombatSfxState(); bounceTracker.reset(); audio.setBeam({ active: false, own: false, level: 0 }); audioCtl.setup = null; held.clear(); heldBits.clear(); resetPad(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
+  R.reset(); audio.stopStems(); audio.setThrust(false); audioState = AUDIO_IDLE; combatSfx = createCombatSfxState(); bounceTracker.reset(); audio.setBeam({ active: false, own: false, level: 0 }); audio.resetCrackle(); audioCtl.setup = null; held.clear(); heldBits.clear(); resetPad(); stopSwapPulse(); hud.talk = null; joinedAt = 0;
 }
 /** Minimal overlay: null = hidden; "connecting" = message + Cancel; "error" = message + Retry + Back to servers. */
 function overlay(mode: JoinMode, msg = "") {

@@ -4,7 +4,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3.5' fill='%23000'/%3E%3Cpath d='M8 1.6 13.6 14.4 8 10.9 2.4 14.4Z' fill='none' stroke='%23fff' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>XPilot JS 0.5.24</title>
+<title>XPilot JS 0.5.25</title>
 <meta name="theme-color" content="#02040a">
 <link rel="stylesheet" href="app.css">
 </head>
@@ -13,7 +13,7 @@
 <header id="bar">
   <a class="back" href="https://play.xpilot.org/" title="Back to play.xpilot.org">← play</a>
   <a class="back" href="https://www.xpilot.org/" title="xpilot.org">xpilot.org</a>
-  <span class="brand">XPILOT<span>js 0.5.24</span></span>
+  <span class="brand">XPILOT<span>js 0.5.25</span></span>
   <span id="srv"></span>
   <span id="stats" aria-label="Connection stats"></span>
   <span class="sp"></span>
@@ -45,7 +45,7 @@
 <section id="helpbox" class="modal hidden" aria-label="Controls and keybindings"><div class="card keyscard"><div class="khead"><h2>Controls <span>keybindings</span></h2><button id="keysclose" title="Close (Esc or ?)">Close <kbd>Esc</kbd></button></div><div id="keys"></div>
 <div id="audioctl"><h3>Audio</h3>
 <label class="sw" for="aenable"><input type="checkbox" id="aenable" role="switch"><span class="track" aria-hidden="true"></span><span id="aenlabel">Sound effects: off</span></label>
-<div id="audioopts" class="hidden"><label class="vol">Volume <input type="range" id="avol" min="0" max="100" step="1" aria-label="Volume"><output id="avolv">70%</output></label>
+<div id="audioopts" class="hidden"><label class="vol"><select id="avolcat" aria-label="Volume channel" title="Master volume, or one category's volume"><option value="master">Volume</option><option value="effects">Effects</option><option value="ui">UI</option><option value="engine">Engine/ambient</option></select> <input type="range" id="avol" min="0" max="100" step="1" aria-label="Volume"><output id="avolv">70%</output></label>
 <button type="button" id="atest" title="Play a sample at the current volume">▶ Test</button>
 <label id="apackrow" class="hidden">Pack <select id="apack"><option value="">Auto (by map)</option></select></label>
 <span id="amutehint" class="ahint">Mute: <kbd>F9</kbd> or the 🔊 button in the top bar</span></div></div></div></section>
