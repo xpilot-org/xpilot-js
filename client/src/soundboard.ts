@@ -1,6 +1,6 @@
 // Soundboard (/join/soundboard.html): audition every token, every classic server event (through the pack's server map, at a chosen
 // server volume and inferred pan), and short in-context scenarios, all through the real AudioEngine mixer. Not linked from the game.
-// The Pack picker switches between the packs to compare them (Classic falls back to Vector Arcade where it has no sound).
+// The Pack picker switches between the packs to compare them (Classic and ElevenLabs fall back to Vector Arcade where they have no sound).
 import { AudioEngine, AUDIO_ASSET_VERSION, AUDIO_PACKS, SERVER_SOUND_NAMES, audioBaseUrl, resolveAudioPack, serverSoundToken, legacyAudioScale,
   explosionSize, type AudioPackManifest } from "./audio";
 

@@ -1,0 +1,81 @@
+{
+  "id": "elevenlabs",
+  "name": "ElevenLabs",
+  "extends": "vector-arcade",
+  "tokens": {
+    "weapon.fire": {
+      "srcs": [
+        "shot-1.ogg",
+        "shot-2-high.ogg",
+        "shot-3-low.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.3486,
+      "pitchJitter": 0,
+      "cooldownMs": 40,
+      "synth": {
+        "wave": "square",
+        "freq": 880,
+        "dur": 0.06
+      }
+    },
+    "ship.wall_hit": {
+      "srcs": [
+        "elevenlabs-wall-bounce-1.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.5029,
+      "pitchJitter": 0,
+      "cooldownMs": 120,
+      "synth": {
+        "wave": "triangle",
+        "freq": 520,
+        "dur": 0.05
+      }
+    },
+    "ship.bounce": {
+      "srcs": [
+        "elevenlabs-wall-bounce-1.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.3951,
+      "pitchJitter": 0,
+      "cooldownMs": 120,
+      "priority": 3,
+      "synth": {
+        "wave": "triangle",
+        "freq": 240,
+        "dur": 0.16
+      }
+    },
+    "ship.explode": {
+      "srcs": [
+        "explosion-big-6s.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.4898,
+      "pitchJitter": 0,
+      "synth": {
+        "wave": "sawtooth",
+        "freq": 55,
+        "dur": 0.6
+      },
+      "explosion": "ship"
+    },
+    "explode.cannon": {
+      "srcs": [
+        "explosion-small-2.5s.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.4851,
+      "pitchJitter": 0,
+      "cooldownMs": 80,
+      "explosion": "cannon",
+      "synth": {
+        "wave": "triangle",
+        "freq": 1150,
+        "dur": 0.09
+      }
+    }
+  }
+}

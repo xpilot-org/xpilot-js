@@ -109,15 +109,20 @@ async function inspect(path: string, check: boolean, updates: Update[], problems
   const correction = (levels: Levels) => Math.min(target - levels.rms, encodePeak - levels.peak);
   let gain = correction(initial);
   let levels = initial;
+  // Codec peaks jump with gain (a peak-limited Opus file went -1.44 → -0.94 dBFS for +0.1 dB), so once one gain is known to be too
+  // quiet and one too loud, bisect between them instead of stepping past the window again.
+  let quiet = -Infinity, loud = Infinity;
   if (!check) {
-    for (let attempt = 0; attempt < 6; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
       const after = encode(audio, gain, path);
       levels = measure(decode(after, path));
       if (meetsTarget(levels)) {
         updates.push({ path, before, after });
         return { measurement: report(after, levels), delta: initial.rms - levels.rms };
       }
-      gain += correction(levels);
+      const step = correction(levels);
+      if (step > 0) quiet = Math.max(quiet, gain); else loud = Math.min(loud, gain);
+      gain = Number.isFinite(quiet) && Number.isFinite(loud) ? (quiet + loud) / 2 : gain + step;
     }
   }
   problems.push(`${path}: active RMS ${levels.rms.toFixed(2)} dBFS, peak ${levels.peak.toFixed(2)} dBFS`);

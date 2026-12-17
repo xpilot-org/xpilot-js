@@ -555,6 +555,78 @@
         "sha256": "ab37fb9a8b1f694e361c917097a006379f16b74697b681e218500c54229d84da"
       }
     },
+    "elevenlabs/elevenlabs-wall-bounce-1.ogg": {
+      "rms": -18.31,
+      "peak": -1.4,
+      "bytes": 6563,
+      "sha256": "5e00671e56ff980e08442b0119778b4d75ac98094c9bdae0d5edb29912e74759",
+      "mp3": {
+        "rms": -18.36,
+        "peak": -1.37,
+        "bytes": 13268,
+        "sha256": "c689135893988eeadd43485b8787f7a12f1233953d6f6e90be5fbe11ac2bf15a"
+      }
+    },
+    "elevenlabs/explosion-big-6s.ogg": {
+      "rms": -20.43,
+      "peak": -1.49,
+      "bytes": 38640,
+      "sha256": "dd648343799a8431097dba67be603feae74b25c160d67508ad776ba94efd3e17",
+      "mp3": {
+        "rms": -20.17,
+        "peak": -1.02,
+        "bytes": 72596,
+        "sha256": "67ecd7c5b070b590ec58c6e919110a2d9ae32a28db745ec74b8ce8495d0c8c7d"
+      }
+    },
+    "elevenlabs/explosion-small-2.5s.ogg": {
+      "rms": -18.11,
+      "peak": -1.18,
+      "bytes": 16228,
+      "sha256": "b49f579995eb622659e86d64e980afda2b8583519529f84a21671544140593b4",
+      "mp3": {
+        "rms": -17.98,
+        "peak": -1.43,
+        "bytes": 31124,
+        "sha256": "61e1a5160f2e001598b72b091a66a2cb3ea921ea323c658c491dca12bb760be9"
+      }
+    },
+    "elevenlabs/shot-1.ogg": {
+      "rms": -16.47,
+      "peak": -1.01,
+      "bytes": 3145,
+      "sha256": "f09a9bfe16cfb6362be3ce3dd9b3f306d3345424cc8f2ba2dd7fdf39ec0b3347",
+      "mp3": {
+        "rms": -16.97,
+        "peak": -1.71,
+        "bytes": 4916,
+        "sha256": "18565a71cf9e3a94af50770bd434994fffc866073d7b9fc7a43053275e719eb2"
+      }
+    },
+    "elevenlabs/shot-2-high.ogg": {
+      "rms": -15.98,
+      "peak": -1.77,
+      "bytes": 2868,
+      "sha256": "69ef60740c17d5138d4a4047dc38bc866bb2b4f94e34a1b8181dd0cec4147a37",
+      "mp3": {
+        "rms": -16.45,
+        "peak": -1.79,
+        "bytes": 4340,
+        "sha256": "5bcaaec9515e06753b6e9763db7be1504a769691372716ef283c57d051e09e8a"
+      }
+    },
+    "elevenlabs/shot-3-low.ogg": {
+      "rms": -17.27,
+      "peak": -1.28,
+      "bytes": 3781,
+      "sha256": "1724a8b4330a0489cfae5aae508c82a0d15d1328783a0b6cb7a88d97699d39a1",
+      "mp3": {
+        "rms": -17.89,
+        "peak": -1.48,
+        "bytes": 5780,
+        "sha256": "5bbb04f281b7586efa94529d3bc139201808d094b4f3f28bce98ddcaa5dbfb06"
+      }
+    },
     "vector-arcade/ball.connect.ogg": {
       "rms": -16.48,
       "peak": -7.09,

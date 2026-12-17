@@ -46,7 +46,7 @@ try {
   await sleep(1500);
   page.freshAudio = audioRequests(); page.freshOff = await evaluate(`!document.getElementById("aenable").checked`);
   await evaluate(`document.getElementById("helpbox").classList.remove("hidden"); document.getElementById("aenable").click()`);
-  page.selectShown = await settle(`document.getElementById("apack").options.length >= 3 && !document.getElementById("apackrow").classList.contains("hidden")`);
+  page.selectShown = await settle(`document.getElementById("apack").options.length >= 4 && !document.getElementById("apackrow").classList.contains("hidden")`);
   page.options = await evaluate(`[...document.getElementById("apack").options].map(o => o.textContent)`);
   page.manifests = audioRequests().filter(p => p.endsWith("pack.json"));
   const size = `(() => { const r = document.querySelector("#helpbox .keyscard").getBoundingClientRect(), a = document.getElementById("audioctl").getBoundingClientRect(); return [r.width, r.height, a.width, a.height].map(Math.round).join("x"); })()`;
@@ -70,6 +70,11 @@ try {
   await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Shift", code: "ShiftLeft" }); await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft" });
   await sleep(1500);
   page.restoredLoads = requests.slice(reloaded).filter(p => /\/audio\/classic\/[^/]+\.(ogg|mp3)$/.test(p)).length;
+  const beforeEl = requests.length;
+  await evaluate(`(() => { const s = document.getElementById("apack"); s.value = "elevenlabs"; s.dispatchEvent(new Event("change")); })()`);
+  await sleep(1500);
+  page.elLoads = requests.slice(beforeEl).filter(p => /\/audio\/elevenlabs\/[^/]+\.(ogg|mp3)$/.test(p));
+  page.elSaved = await evaluate(`JSON.parse(localStorage.getItem("xpilot.prefs") || "{}").audioPack`);
   await send("Page.navigate", { url: origin + "/" });
   await waitFor(`typeof globalThis.scenarios === "function"`, "the offline render harness");
   m = await evaluate("scenarios()");
@@ -114,6 +119,18 @@ try {
     await send("Input.dispatchMouseEvent", { ...at, type: "mouseReleased", button: "left", clickCount: 1 });
     await settle("globalThis.auditions.length > 0");
     board.fire = await evaluate("globalThis.auditions[0]");
+  }
+  if (board.picker.includes("elevenlabs")) {   // three clicks on weapon.fire: the three ElevenLabs shots in turn
+    await evaluate(`(() => { const s = document.getElementById("pack"); s.value = "elevenlabs"; s.dispatchEvent(new Event("change")); })()`);
+    board.elSwitched = await settle(`(document.getElementById("ver").textContent || "").includes("ElevenLabs") && [...document.querySelectorAll("#tokens button")].find(b => b.textContent === "weapon.fire")?.title.includes("shot-3-low.ogg")`);
+    const fire = `[...document.querySelectorAll("#tokens button")].find(b => b.textContent === "weapon.fire")`;
+    board.elFire = [];
+    for (let i = 0; i < 3; i++) {
+      const at = await evaluate(`(() => { const b = ${fire}; b.scrollIntoView({ block: "center" }); const r = b.getBoundingClientRect(); globalThis.auditions = []; return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      await send("Input.dispatchMouseEvent", { ...at, type: "mousePressed", button: "left", clickCount: 1 });
+      await send("Input.dispatchMouseEvent", { ...at, type: "mouseReleased", button: "left", clickCount: 1 });
+      await settle("globalThis.auditions.length > 0"); board.elFire.push(await evaluate("globalThis.auditions[0]")); await sleep(300);
+    }
   }
 } finally {
   ws.close(); ch.kill(); srv.close();
@@ -169,12 +186,17 @@ check(m.tractor.after < -50, "tractor: stops when the beam ends");
 check(spring.source === "sample" && spring.duration >= 0.08 && spring.duration <= 0.2,
   `soundboard first spring click: ${spring.source}${spring.duration ? `, ${f(spring.duration * 1000)} ms` : ""}`);
 check(page.freshOff && page.freshAudio.length === 0, `fresh profile: sound off, ${page.freshAudio.length} audio/ requests ${page.freshAudio.join(" ")}`);
-check(page.manifests.includes("/join/audio/vector-arcade/pack.json") && page.manifests.includes("/join/audio/classic/pack.json"), "enabling sound loads both pack manifests: " + page.manifests.join(" "));
-check(page.selectShown && page.options.join("|") === "Auto (by map)|Vector Arcade|Classic", "Pack select appears with " + page.options.join(" / "));
+check(["vector-arcade", "classic", "elevenlabs"].every(id => page.manifests.includes(`/join/audio/${id}/pack.json`)), "enabling sound loads the three pack manifests: " + page.manifests.join(" "));
+check(page.selectShown && page.options.join("|") === "Auto (by map)|Vector Arcade|Classic|ElevenLabs", "Pack select appears with " + page.options.join(" / "));
 check(page.sizes.every(s => s.shown === s.hidden), "Audio pane size unchanged by the Pack row (card w x h, pane w x h): " + page.sizes.map(s => `${s.width}px ${s.shown}${s.shown === s.hidden ? "" : " vs " + s.hidden}`).join(", "));
 check(page.classicLoads > 0 && page.saved === "classic", `choosing Classic outside a map applies at once (${page.classicLoads} classic samples requested) and saves audioPack=${page.saved}`);
 check(page.restored && page.restoredLoads > 0, `Classic restored after reload (select ${page.restored ? "shows" : "lost"} it, ${page.restoredLoads} classic samples after the first key)`);
 check(board.switched && board.fire?.source === "sample" && board.fire.duration < 0.15, `soundboard switches to Classic (picker ${(board.picker ?? []).join("/")}): weapon.fire plays ${board.fire?.source ?? "nothing"}${board.fire?.duration ? `, ${f(board.fire.duration * 1000)} ms` : ""}`);
+check(page.elLoads?.length > 0 && page.elSaved === "elevenlabs", `choosing ElevenLabs applies at once (${page.elLoads?.length} ElevenLabs samples requested: ${(page.elLoads ?? []).map(p => p.split("/").pop()).join(" ")}) and saves audioPack=${page.elSaved}`);
+const shotLens = [0.36, 0.32, 0.40], near = (d, want) => d > want - 0.05 && d <= want + 0.01;   // source lengths; the leading-silence trim may shorten them
+const elFire = board.elFire ?? [];
+check(board.elSwitched && elFire.length === 3 && elFire.every(a => a?.source === "sample") && new Set(elFire.map(a => a.duration.toFixed(3))).size === 3 && elFire.every(a => shotLens.some(w => near(a.duration, w))),
+  `soundboard switches to ElevenLabs: three weapon.fire clicks play three different shot files (${elFire.map(a => a?.duration ? f(a.duration * 1000) + " ms" : a?.source ?? "nothing").join(", ")})`);
 const cl = m.classic ?? {};
 check(!cl.error && cl.decoded?.opus?.failed.length === 0 && cl.decoded?.mp3?.failed.length === 0 && cl.decoded.opus.own === 46 && cl.decoded.mp3.own === 46,
   `Classic: every resolved sample decodes, 46 Classic files in each codec (${cl.error ?? `opus ${cl.decoded?.opus?.own} own + ${cl.decoded?.opus?.total - cl.decoded?.opus?.own} inherited / mp3 ${cl.decoded?.mp3?.own} + ${cl.decoded?.mp3?.total - cl.decoded?.mp3?.own}, failed ${[...(cl.decoded?.opus?.failed ?? []), ...(cl.decoded?.mp3?.failed ?? [])].join(" ")}`})`);
@@ -185,5 +207,14 @@ for (const codec of ["opus", "mp3"]) {
   // beep_robotic.au has its own amplitude pattern (2.2 dB std in 50 ms windows on its own), so this checks for gaps, not flatness
   check(b && b.levelDb > -45 && b.steadyStdDb < 3 && b.dipDb < 10 && b.after < -50 && b.sample, `Classic ${codec} tractor beam: beep_robotic.au loop without gaps, level ${f(b?.levelDb)} dB, std ${f(b?.steadyStdDb)} dB, peak-to-dip ${f(b?.dipDb)} dB, after the beam ${f(b?.after)} dB`);
   check(t && t.levelDb > -40 && t.steadyStdDb < 1.5 && t.after < -50 && t.sample, `Classic ${codec} thrust: thrust.au loop, level ${f(t?.levelDb)} dB, std ${f(t?.steadyStdDb)} dB, after release ${f(t?.after)} dB`);
+}
+const el = m.elevenlabs ?? {};
+check(!el.error && ["opus", "mp3"].every(c => el.decoded?.[c]?.failed.length === 0 && el.decoded[c].own === 6 && el.decoded[c].channels.join() === "1"),
+  `ElevenLabs: every resolved sample decodes, its 6 files mono in each codec (${el.error ?? ["opus", "mp3"].map(c => `${c} ${el.decoded?.[c]?.own} own + ${el.decoded?.[c]?.total - el.decoded?.[c]?.own} inherited, channels ${el.decoded?.[c]?.channels}, failed ${(el.decoded?.[c]?.failed ?? []).join(" ") || "none"}`).join(" / ")})`);
+check(!el.error && el.silent?.length === 0 && el.events > 70, `ElevenLabs: every server event Vector Arcade plays starts a decoded sample (${el.events} events, silent: ${(el.silent ?? []).join(" ")})`);
+for (const codec of ["opus", "mp3"]) {
+  const d = el[`shots.${codec}`]?.durations ?? [];
+  check(d.length === 4 && !el[`shots.${codec}`].oscillators && d.slice(0, 3).every((x, i) => near(x, shotLens[i])) && d[3] === d[0],
+    `ElevenLabs ${codec}: four shots play shot-1, shot-2-high, shot-3-low, shot-1 in turn (${d.map(x => f(x * 1000) + " ms").join(", ")})`);
 }
 process.exit(fails ? 1 : 0);
