@@ -176,11 +176,14 @@ check(page.classicLoads > 0 && page.saved === "classic", `choosing Classic outsi
 check(page.restored && page.restoredLoads > 0, `Classic restored after reload (select ${page.restored ? "shows" : "lost"} it, ${page.restoredLoads} classic samples after the first key)`);
 check(board.switched && board.fire?.source === "sample" && board.fire.duration < 0.15, `soundboard switches to Classic (picker ${(board.picker ?? []).join("/")}): weapon.fire plays ${board.fire?.source ?? "nothing"}${board.fire?.duration ? `, ${f(board.fire.duration * 1000)} ms` : ""}`);
 const cl = m.classic ?? {};
-check(!cl.error && cl.decoded?.opus?.failed.length === 0 && cl.decoded?.mp3?.failed.length === 0 && cl.decoded.opus.total > 40,
-  `Classic: every resolved sample decodes (${cl.error ?? `opus ${cl.decoded?.opus?.total} / mp3 ${cl.decoded?.mp3?.total}, failed ${[...(cl.decoded?.opus?.failed ?? []), ...(cl.decoded?.mp3?.failed ?? [])].join(" ")}`})`);
+check(!cl.error && cl.decoded?.opus?.failed.length === 0 && cl.decoded?.mp3?.failed.length === 0 && cl.decoded.opus.own === 46 && cl.decoded.mp3.own === 46,
+  `Classic: every resolved sample decodes, 46 Classic files in each codec (${cl.error ?? `opus ${cl.decoded?.opus?.own} own + ${cl.decoded?.opus?.total - cl.decoded?.opus?.own} inherited / mp3 ${cl.decoded?.mp3?.own} + ${cl.decoded?.mp3?.total - cl.decoded?.mp3?.own}, failed ${[...(cl.decoded?.opus?.failed ?? []), ...(cl.decoded?.mp3?.failed ?? [])].join(" ")}`})`);
 check(!cl.error && cl.silent?.length === 0 && cl.events > 70, `Classic: every server event Vector Arcade plays starts a decoded sample (${cl.events} events, silent: ${(cl.silent ?? []).join(" ")})`);
 for (const codec of ["opus", "mp3"]) {
   const t = cl[`thrust.${codec}`];
+  const b = cl[`tractor.${codec}`];
+  // beep_robotic.au has its own amplitude pattern (2.2 dB std in 50 ms windows on its own), so this checks for gaps, not flatness
+  check(b && b.levelDb > -45 && b.steadyStdDb < 3 && b.dipDb < 10 && b.after < -50 && b.sample, `Classic ${codec} tractor beam: beep_robotic.au loop without gaps, level ${f(b?.levelDb)} dB, std ${f(b?.steadyStdDb)} dB, peak-to-dip ${f(b?.dipDb)} dB, after the beam ${f(b?.after)} dB`);
   check(t && t.levelDb > -40 && t.steadyStdDb < 1.5 && t.after < -50 && t.sample, `Classic ${codec} thrust: thrust.au loop, level ${f(t?.levelDb)} dB, std ${f(t?.steadyStdDb)} dB, after release ${f(t?.after)} dB`);
 }
 process.exit(fails ? 1 : 0);

@@ -361,7 +361,8 @@
     },
     "device.off:tank": {
       "srcs": [
-        "beep_space_code.ogg"
+        "beep_space_code.ogg",
+        "cork.ogg"
       ],
       "bus": "world",
       "gain": 0.6806,
@@ -390,7 +391,8 @@
     },
     "device.warp:wormhole": {
       "srcs": [
-        "beep_laughing_warning.ogg"
+        "beep_laughing_warning.ogg",
+        "evil_laugh.ogg"
       ],
       "bus": "world",
       "gain": 0.6115,
@@ -458,6 +460,226 @@
         "freq": 70,
         "dur": 0.12
       }
+    },
+    "ship.bounce": {
+      "srcs": [
+        "better_boing.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.4003,
+      "pitchJitter": 0,
+      "cooldownMs": 120,
+      "priority": 3,
+      "synth": {
+        "wave": "triangle",
+        "freq": 240,
+        "dur": 0.16
+      }
+    },
+    "round.win": {
+      "srcs": [
+        "whistle.ogg"
+      ],
+      "bus": "hud",
+      "gain": 0.86,
+      "pitchJitter": 0,
+      "cooldownMs": 1000,
+      "synth": {
+        "wave": "sine",
+        "freq": 784,
+        "dur": 0.4
+      },
+      "priority": 5
+    },
+    "round.draw": {
+      "srcs": [
+        "gong.ogg"
+      ],
+      "bus": "hud",
+      "gain": 0.69,
+      "pitchJitter": 0,
+      "cooldownMs": 1000,
+      "synth": {
+        "wave": "sine",
+        "freq": 587,
+        "dur": 0.3
+      },
+      "priority": 5
+    },
+    "explode.cannon": {
+      "srcs": [
+        "cork.ogg",
+        "boom.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.5184,
+      "pitchJitter": 0,
+      "cooldownMs": 80,
+      "explosion": "cannon",
+      "synth": {
+        "wave": "triangle",
+        "freq": 1150,
+        "dur": 0.09
+      }
+    },
+    "explode.cannon:target": {
+      "srcs": [
+        "boom.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.5184,
+      "pitchJitter": 0,
+      "cooldownMs": 80,
+      "explosion": "cannon",
+      "synth": {
+        "wave": "triangle",
+        "freq": 1150,
+        "dur": 0.09
+      }
+    },
+    "ball.connect": {
+      "srcs": [
+        "bloop2.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.686,
+      "pitchJitter": 0,
+      "cooldownMs": 150,
+      "synth": {
+        "wave": "sine",
+        "freq": 660,
+        "dur": 0.15
+      },
+      "priority": 4
+    },
+    "ball.drop": {
+      "srcs": [
+        "beep_drop_of_water.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.629,
+      "pitchJitter": 0,
+      "cooldownMs": 150,
+      "synth": {
+        "wave": "sine",
+        "freq": 440,
+        "dur": 0.15
+      },
+      "priority": 3
+    },
+    "ship.hit:roasted": {
+      "srcs": [
+        "ayaah.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.343,
+      "pitchJitter": 0,
+      "cooldownMs": 80,
+      "synth": {
+        "wave": "triangle",
+        "freq": 1140,
+        "dur": 0.045
+      },
+      "priority": 3
+    },
+    "ship.hit:laser": {
+      "srcs": [
+        "bats.ogg",
+        "hitme.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.3404,
+      "pitchJitter": 0,
+      "cooldownMs": 80,
+      "synth": {
+        "wave": "triangle",
+        "freq": 1140,
+        "dur": 0.045
+      },
+      "priority": 3
+    },
+    "device.off:ethrust": {
+      "srcs": [
+        "tire_skids.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.6806,
+      "pitchJitter": 0,
+      "cooldownMs": 100,
+      "synth": {
+        "wave": "sine",
+        "freq": 500,
+        "dur": 0.12
+      }
+    },
+    "item.pickup:autopilot": {
+      "srcs": [
+        "beep_fm.ogg"
+      ],
+      "bus": "hud",
+      "gain": 0.4,
+      "cooldownMs": 80,
+      "synth": {
+        "wave": "triangle",
+        "freq": 990,
+        "dur": 0.1
+      },
+      "pitchJitter": 0
+    },
+    "item.pickup:laser": {
+      "srcs": [
+        "magic.ogg"
+      ],
+      "bus": "hud",
+      "gain": 0.4,
+      "cooldownMs": 80,
+      "synth": {
+        "wave": "triangle",
+        "freq": 990,
+        "dur": 0.1
+      },
+      "pitchJitter": 0
+    },
+    "item.pickup:tractor": {
+      "srcs": [
+        "beep_kind_warning.ogg"
+      ],
+      "bus": "hud",
+      "gain": 0.4,
+      "cooldownMs": 80,
+      "synth": {
+        "wave": "triangle",
+        "freq": 990,
+        "dur": 0.1
+      },
+      "pitchJitter": 0
+    },
+    "item.pickup:transporter": {
+      "srcs": [
+        "missed.ogg"
+      ],
+      "bus": "hud",
+      "gain": 0.4,
+      "cooldownMs": 80,
+      "synth": {
+        "wave": "triangle",
+        "freq": 990,
+        "dur": 0.1
+      },
+      "pitchJitter": 0
+    },
+    "ship.tractor": {
+      "srcs": [
+        "beep_robotic.loop.ogg"
+      ],
+      "bus": "world",
+      "gain": 0.631,
+      "synth": {
+        "wave": "triangle",
+        "freq": 92,
+        "dur": 0.2
+      },
+      "pitchJitter": 0
     }
   },
   "server": {
@@ -497,6 +719,24 @@
     "ecm": "device.ecm",
     "worm_hole": "device.warp:wormhole",
     "change_home": "hud.alert",
-    "declare_war": "hud.alert:war"
+    "declare_war": "hud.alert:war",
+    "tractor_beam": null,
+    "pressor_beam": null,
+    "player_bounced": "ship.bounce",
+    "team_win": "round.win",
+    "player_win": "round.win",
+    "team_draw": "round.draw",
+    "player_draw": "round.draw",
+    "cannon_explosion": "explode.cannon",
+    "destroy_target": "explode.cannon:target",
+    "connect_ball": "ball.connect",
+    "drop_ball": "ball.drop",
+    "player_roasted": "ship.hit:roasted",
+    "player_eat_laser": "ship.hit:laser",
+    "emergency_thrust_off": "device.off:ethrust",
+    "autopilot_pickup": "item.pickup:autopilot",
+    "laser_pickup": "item.pickup:laser",
+    "tractor_beam_pickup": "item.pickup:tractor",
+    "transporter_pickup": "item.pickup:transporter"
   }
 }

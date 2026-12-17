@@ -1421,12 +1421,16 @@ test("0.5.32 extends: inherited samples load from the base pack's folder; base:v
   assert.equal(pend.pendingShipContact?.token, "ship.bounce", "our own wall contact keeps the bounce cue for a wall_hit variant");
 });
 
-test("0.5.32 Classic pack: 29 original sounds as Opus + MP3, extends Vector Arcade, nothing silent that Vector Arcade plays, keys Classic lacks fall back", () => {
+test("0.5.32 Classic pack: 46 original sounds (29 from the 1993 archive, 17 from fun-lover.com) as Opus + MP3, extends Vector Arcade, nothing silent that Vector Arcade plays, keys Classic lacks fall back", () => {
   const dir = "client/public/audio/classic/", va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
   const classic = JSON.parse(fs.readFileSync(dir + "pack.json", "utf8")) as AudioPackManifest;
   assert.equal(classic.id, "classic"); assert.equal(classic.name, "Classic"); assert.equal(classic.extends, "vector-arcade");
-  const sources = JSON.parse(fs.readFileSync(dir + "sources.json", "utf8")) as Record<string, { source: string; source_sha256: string; events: string[] }>;
-  assert.equal(new Set(Object.values(sources).map(s => s.source)).size, 29, "every file of the 1993 archive");
+  const sources = JSON.parse(fs.readFileSync(dir + "sources.json", "utf8")) as Record<string, { source: string; source_sha256: string; events: string[]; archive?: string; source_url?: string; origin?: string }>;
+  const entries = Object.values(sources);
+  assert.equal(new Set(entries.map(s => s.source)).size, 46, "46 classic files");
+  assert.equal(entries.filter(s => s.archive?.endsWith("/sounds.tar.z")).length, 29, "every file of the 1993 archive");
+  const third = entries.filter(s => s.source_url?.startsWith("https://www.fun-lover.com/music/au/"));
+  assert.equal(third.length, 17, "17 files from fun-lover.com"); for (const s of third) { assert.match(s.origin!, /third-party copy/); assert.match(s.source_sha256, /^[0-9a-f]{64}$/); }
   const used = new Set(Object.values(classic.tokens).flatMap(t => t.srcs));
   assert.deepEqual([...used].sort(), Object.keys(sources).sort(), "every converted file is used by a token, and every used file has provenance");
   for (const src of used) for (const ext of ["ogg", "mp3"]) assert.ok(fs.statSync(dir + src.replace(/\.ogg$/, "." + ext)).size > 300, src + " " + ext);
@@ -1441,9 +1445,19 @@ test("0.5.32 Classic pack: 29 original sounds as Opus + MP3, extends Vector Arca
     assert.equal(ct, vt, n + " keeps the Vector Arcade token");
     if (ct) assert.deepEqual(rc.tokens[ct].srcs, rv.tokens[vt!].srcs.map(s => "../vector-arcade/" + s), n + " keeps the Vector Arcade samples");
   }
+  // the 13 events with no classic file keep Vector Arcade, except nuke_explosion: it shares the death token Classic overrides
+  for (const n of ["autopilot_off", "autopilot_on", "emergency_thrust_on", "emergency_thrust_pickup", "fire_heat_shot", "fire_laser", "fire_torpedo",
+    "nuke_launch", "player_ran_over_player", "player_shot_themself", "transporter_fail", "transporter_success"]) {
+    const id = SERVER_SOUND_NAMES.indexOf(n), vt = serverSoundToken(id, rv)!, ct = serverSoundToken(id, rc)!;
+    assert.deepEqual(rc.tokens[ct].srcs, rv.tokens[vt].srcs.map(s => "../vector-arcade/" + s), n + " keeps the Vector Arcade samples");
+  }
+  assert.deepEqual(rc.tokens[serverSoundToken(SERVER_SOUND_NAMES.indexOf("nuke_explosion"), rc)!].srcs, ["explosion.ogg"]);
   assert.deepEqual(rc.tokens["ship.thrust"].srcs, ["thrust.loop.ogg"], "classic thrust.au drives the continuous engine voice");
+  assert.deepEqual(rc.tokens["ship.tractor"].srcs, ["beep_robotic.loop.ogg"], "classic beep_robotic.au drives the tractor/pressor beam loop");
+  assert.deepEqual(rc.tokens["ship.bounce"].srcs, ["better_boing.ogg"], "player_bounced and our own wall contacts: better_boing.au");
   for (const n of ["thrust", "tractor_beam", "pressor_beam", "refuel"]) assert.equal(serverSoundToken(SERVER_SOUND_NAMES.indexOf(n), rc), null, n + " stays client-driven / silent");
-  assert.ok(fs.readFileSync(dir + "CREDITS.md", "utf8").includes("GPL"), "credits and provenance note");
+  const credits = fs.readFileSync(dir + "CREDITS.md", "utf8");
+  assert.ok(credits.includes("GPL") && credits.includes("fun-lover.com") && /third-party copy/.test(credits), "credits and provenance note");
 });
 
 test("0.5.32 version and soundboard: one version everywhere; the soundboard can switch packs", () => {

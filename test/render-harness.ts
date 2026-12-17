@@ -269,7 +269,7 @@ async function classicScenarios() {
       const url = e.resolveAssetUrl(src, classic);
       try { const r = await fetch(url); if (!r.ok) throw new Error(String(r.status)); await ctx.decodeAudioData(await r.arrayBuffer()); } catch { failed.push(new URL(url).pathname); }
     }
-    decoded[codec] = { total: srcs.length, failed };
+    decoded[codec] = { total: srcs.length, own: srcs.filter(src => !src.startsWith("../")).length, failed };
   }
   out.decoded = decoded;
   const events = SERVER_SOUND_NAMES.map((name, id) => ({ name, va: serverSoundToken(id, plain), token: serverSoundToken(id, classic) })).filter(x => x.va);
@@ -285,6 +285,11 @@ async function classicScenarios() {
     let sample = false;
     const thrust = await render(3.6, [[0.1, e => e.setThrust(true)], [1.5, e => { sample = (e as any).thrustVoice?.sample === true; }], [2.6, e => e.setThrust(false)]], codec, undefined, "classic");
     out[`thrust.${codec}`] = { steadyStdDb: thrust.std(0.6, 2.5), levelDb: thrust.at(1.5), after: thrust.at(3.3), peakDb: thrust.peakDb, sample };
+    let beam = false;
+    const tractor = await render(5, [[0.1, e => e.setBeam({ active: true, own: true, level: 1 })], [2, e => { beam = (e as any).beam?.sample === true; }],
+      [4.1, e => e.setBeam({ active: false, own: false, level: 0 }), 600]], codec, undefined, "classic");
+    const steady = Array.from({ length: 68 }, (_, i) => tractor.at(0.6 + i * 0.05));
+    out[`tractor.${codec}`] = { steadyStdDb: tractor.std(0.6, 4.0), levelDb: tractor.at(2), dipDb: Math.max(...steady) - Math.min(...steady), after: tractor.at(4.9), sample: beam };
   }
   return out;
 }
