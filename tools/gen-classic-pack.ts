@@ -6,12 +6,13 @@
 // to the pack target and encoded. thrust.au and beep_robotic.au become seamless loops for the engine and tractor-beam voices.
 // sources.json is always rewritten for every file; name files to encode only those (re-encoding a file that
 // bun tools/normalize-audio.ts already adjusted would make it compensate the token gains twice). Then run normalize-audio.
+// decode, trim, level and encode are shared with tools/gen-elevenlabs-pack.ts.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const archive = { url: "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z", sha256: "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a" };
 const funLover = "https://www.fun-lover.com/music/au/";
-const sampleRate = 48_000, target = -16, peakMax = -1.22;   // the targets of tools/normalize-audio.ts
+export const sampleRate = 48_000; const target = -16, peakMax = -1.22;   // the targets of tools/normalize-audio.ts
 const directory = new URL("../client/public/audio/classic/", import.meta.url);
 const formats = [["ogg", "libopus", "64k"], ["mp3", "libmp3lame", "96k"]] as const;
 
@@ -40,7 +41,7 @@ const FUN_LOVER: Record<string, string[]> = {
  *  (thrust 0.14 s x 14 ≈ 1.9 s, beep_robotic 0.32 s x 13 ≈ 4.0 s). */
 const LOOPS: Record<string, number> = { "thrust.au": 14, "beep_robotic.au": 13 }, LOOP_FADE_S = 0.01;
 
-function decode(path: string) {
+export function decode(path: string) {
   const result = Bun.spawnSync(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", path, "-ac", "1", "-ar", String(sampleRate), "-f", "f32le", "pipe:1"]);
   if (result.exitCode !== 0) throw new Error(`decode ${path}: ${result.stderr.toString().trim() || `FFmpeg exited ${result.exitCode}`}`);
   const pcm = new Float32Array(result.stdout.buffer.slice(result.stdout.byteOffset, result.stdout.byteOffset + result.stdout.byteLength));
@@ -49,7 +50,7 @@ function decode(path: string) {
 }
 
 /** Drop leading samples below -50 dBFS (keeping 1 ms) and fade the last 5 ms, so a cue starts at once and ends without a click. */
-function trim(x: Float32Array) {
+export function trim(x: Float32Array) {
   const floor = 10 ** (-50 / 20), first = x.findIndex(v => Math.abs(v) > floor);
   if (first < 0) throw new Error("source is silent");
   const out = x.slice(Math.max(0, first - sampleRate / 1000)), fade = Math.min(out.length, sampleRate * 0.005);
@@ -70,7 +71,7 @@ function loop(x: Float32Array, repeats: number) {
 }
 
 /** Active RMS (50 ms windows within 30 dB of the loudest, as tools/normalize-audio.ts measures) to the target, peak at most -1.22 dBFS. */
-function level(x: Float32Array) {
+export function level(x: Float32Array) {
   const w = sampleRate / 20, windows: { sum: number; count: number }[] = [];
   let peak = 0, loudest = 0;
   for (let i = 0; i < x.length; i += w) {
@@ -84,26 +85,33 @@ function level(x: Float32Array) {
   return x.map(v => v * gain);
 }
 
-const [archiveDir, funLoverDir, ...only] = Bun.argv.slice(2);
-if (!archiveDir || !funLoverDir) throw new Error("usage: bun tools/gen-classic-pack.ts <extracted sounds.tar.z dir> <fun-lover .au dir> [file names to encode...]");
-const all = [...Object.keys(SOURCES), ...Object.keys(FUN_LOVER)];
-for (const file of only) if (!all.includes(file)) throw new Error(`Unknown source ${file}; expected one of ${all.join(", ")}`);
-const provenance: Record<string, unknown> = {};
-for (const [file, events, fromArchive] of [...Object.entries(SOURCES).map(([f, e]) => [f, e, true] as const), ...Object.entries(FUN_LOVER).map(([f, e]) => [f, e, false] as const)]) {
-  const path = join(fromArchive ? archiveDir : funLoverDir, file), bytes = readFileSync(path), base = file.replace(/\.au$/, "").toLowerCase();
-  const repeats = LOOPS[file], name = repeats ? base + ".loop" : base, pcm = level(repeats ? loop(decode(path), repeats) : trim(decode(path)));
-  if (!only.length || only.includes(file)) for (const [extension, codec, bitrate] of formats) {
-    const output = new URL(`${name}.${extension}`, directory).pathname;
-    const encode = Bun.spawn(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "f32le", "-ar", String(sampleRate), "-ac", "1",
+/** Mono 48 kHz float PCM → <name>.ogg (Opus 64 kbps) and <name>.mp3 (96 kbps) in `dir`. */
+export async function encode(pcm: Float32Array, dir: URL, name: string) {
+  for (const [extension, codec, bitrate] of formats) {
+    const output = new URL(`${name}.${extension}`, dir).pathname;
+    const ffmpeg = Bun.spawn(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "f32le", "-ar", String(sampleRate), "-ac", "1",
       "-i", "pipe:0", "-c:a", codec, "-b:a", bitrate, "-fflags", "+bitexact", output], { stdin: new Uint8Array(pcm.buffer), stderr: "inherit" });
-    if (await encode.exited !== 0) throw new Error(`Failed to encode ${output}`);
+    if (await ffmpeg.exited !== 0) throw new Error(`Failed to encode ${output}`);
   }
-  const origin = fromArchive ? { archive: archive.url, archive_sha256: archive.sha256, license: "none stated in the archive (see CREDITS.md)" }
-    : { source_url: funLover + file, origin: "third-party copy at fun-lover.com, not an official XPilot distribution", license: "none stated (see CREDITS.md)" };
-  provenance[`${name}.ogg`] = {
-    source: file, source_sha256: Bun.CryptoHasher.hash("sha256", bytes, "hex"), ...origin, events, duration_s: Number((pcm.length / sampleRate).toFixed(3)),
-    note: repeats ? `tiled ${repeats} times with ${LOOP_FADE_S * 1000} ms crossfades into a seamless loop` : "leading silence trimmed, 5 ms fade-out",
-  };
 }
-await Bun.write(new URL("sources.json", directory), JSON.stringify(provenance, null, 2) + "\n");
-console.log(`Encoded ${only.length || all.length} of ${all.length} sounds to ${directory.pathname}; provenance for all ${all.length} in sources.json`);
+
+if (import.meta.main) {
+  const [archiveDir, funLoverDir, ...only] = Bun.argv.slice(2);
+  if (!archiveDir || !funLoverDir) throw new Error("usage: bun tools/gen-classic-pack.ts <extracted sounds.tar.z dir> <fun-lover .au dir> [file names to encode...]");
+  const all = [...Object.keys(SOURCES), ...Object.keys(FUN_LOVER)];
+  for (const file of only) if (!all.includes(file)) throw new Error(`Unknown source ${file}; expected one of ${all.join(", ")}`);
+  const provenance: Record<string, unknown> = {};
+  for (const [file, events, fromArchive] of [...Object.entries(SOURCES).map(([f, e]) => [f, e, true] as const), ...Object.entries(FUN_LOVER).map(([f, e]) => [f, e, false] as const)]) {
+    const path = join(fromArchive ? archiveDir : funLoverDir, file), bytes = readFileSync(path), base = file.replace(/\.au$/, "").toLowerCase();
+    const repeats = LOOPS[file], name = repeats ? base + ".loop" : base, pcm = level(repeats ? loop(decode(path), repeats) : trim(decode(path)));
+    if (!only.length || only.includes(file)) await encode(pcm, directory, name);
+    const origin = fromArchive ? { archive: archive.url, archive_sha256: archive.sha256, license: "none stated in the archive (see CREDITS.md)" }
+      : { source_url: funLover + file, origin: "third-party copy at fun-lover.com, not an official XPilot distribution", license: "none stated (see CREDITS.md)" };
+    provenance[`${name}.ogg`] = {
+      source: file, source_sha256: Bun.CryptoHasher.hash("sha256", bytes, "hex"), ...origin, events, duration_s: Number((pcm.length / sampleRate).toFixed(3)),
+      note: repeats ? `tiled ${repeats} times with ${LOOP_FADE_S * 1000} ms crossfades into a seamless loop` : "leading silence trimmed, 5 ms fade-out",
+    };
+  }
+  await Bun.write(new URL("sources.json", directory), JSON.stringify(provenance, null, 2) + "\n");
+  console.log(`Encoded ${only.length || all.length} of ${all.length} sounds to ${directory.pathname}; provenance for all ${all.length} in sources.json`);
+}

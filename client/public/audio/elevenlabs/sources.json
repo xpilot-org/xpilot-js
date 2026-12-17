@@ -1,0 +1,99 @@
+{
+  "shot-1.ogg": {
+    "source": "shot-1.wav",
+    "source_sha256": "6638557d9b7163562cf2cca5099adb6421fb2a51a63ab0c8a0e658eeda870be3",
+    "source_url": "https://play.xpilot.org/sound-lab/elevenlabs/shot-1.wav",
+    "author": "Bjørn (beorn), made with ElevenLabs (elevenlabs.io)",
+    "license": "ElevenLabs plan and license terms still to be confirmed (see CREDITS.md)",
+    "tokens": [
+      "weapon.fire"
+    ],
+    "events": [
+      "fire_shot"
+    ],
+    "duration_s": 0.345,
+    "note": "48 kHz stereo downmixed to mono, leading silence trimmed, 5 ms fade-out"
+  },
+  "shot-2-high.ogg": {
+    "source": "shot-2-high.wav",
+    "source_sha256": "8726c06e2f0ff13f6a813b963456b83792755b2813d75d97d5ec6cf5fa9838d3",
+    "source_url": "https://play.xpilot.org/sound-lab/elevenlabs/shot-2-high.wav",
+    "author": "Bjørn (beorn), made with ElevenLabs (elevenlabs.io)",
+    "license": "ElevenLabs plan and license terms still to be confirmed (see CREDITS.md)",
+    "tokens": [
+      "weapon.fire"
+    ],
+    "events": [
+      "fire_shot"
+    ],
+    "duration_s": 0.311,
+    "note": "48 kHz stereo downmixed to mono, leading silence trimmed, 5 ms fade-out"
+  },
+  "shot-3-low.ogg": {
+    "source": "shot-3-low.wav",
+    "source_sha256": "51378a2fe8cea9c1c8fddc42e99e4452822fc5fe8f0bcd8f0d86ab9e129e6d38",
+    "source_url": "https://play.xpilot.org/sound-lab/elevenlabs/shot-3-low.wav",
+    "author": "Bjørn (beorn), made with ElevenLabs (elevenlabs.io)",
+    "license": "ElevenLabs plan and license terms still to be confirmed (see CREDITS.md)",
+    "tokens": [
+      "weapon.fire"
+    ],
+    "events": [
+      "fire_shot"
+    ],
+    "duration_s": 0.395,
+    "note": "48 kHz stereo downmixed to mono, leading silence trimmed, 5 ms fade-out"
+  },
+  "explosion-big-6s.ogg": {
+    "source": "explosion-big-6s.wav",
+    "source_sha256": "fe69838304200463c7d808cae1431daba9f0c2b3136dcceede871f6d1a121bd9",
+    "source_url": "https://play.xpilot.org/sound-lab/elevenlabs/explosion-big-6s.wav",
+    "author": "Bjørn (beorn), made with ElevenLabs (elevenlabs.io)",
+    "license": "ElevenLabs plan and license terms still to be confirmed (see CREDITS.md)",
+    "tokens": [
+      "ship.explode"
+    ],
+    "events": [
+      "player_explosion",
+      "nuke_explosion"
+    ],
+    "duration_s": 5.953,
+    "note": "48 kHz stereo downmixed to mono, leading silence trimmed, 5 ms fade-out"
+  },
+  "explosion-small-2.5s.ogg": {
+    "source": "explosion-small-2.5s.wav",
+    "source_sha256": "dd66abecdd88d2bc5621af0786f63e521670a3e6a3534621e2cb1df98511232a",
+    "source_url": "https://play.xpilot.org/sound-lab/elevenlabs/explosion-small-2.5s.wav",
+    "author": "Bjørn (beorn), made with ElevenLabs (elevenlabs.io)",
+    "license": "ElevenLabs plan and license terms still to be confirmed (see CREDITS.md)",
+    "tokens": [
+      "explode.cannon"
+    ],
+    "events": [
+      "cannon_explosion",
+      "destroy_target"
+    ],
+    "duration_s": 2.5,
+    "note": "48 kHz stereo downmixed to mono, leading silence trimmed, 5 ms fade-out"
+  },
+  "elevenlabs-wall-bounce-1.ogg": {
+    "source": "elevenlabs-wall-bounce-1.wav",
+    "source_sha256": "c9377362f2927f7a8223e2d963b086f7b04157a327c4e2f8db3906668181df35",
+    "source_url": "https://play.xpilot.org/sound-lab/elevenlabs/elevenlabs-wall-bounce-1.wav",
+    "author": "Bjørn (beorn), made with ElevenLabs (elevenlabs.io)",
+    "license": "ElevenLabs plan and license terms still to be confirmed (see CREDITS.md)",
+    "tokens": [
+      "ship.wall_hit",
+      "ship.bounce"
+    ],
+    "events": [
+      "player_hit_wall",
+      "player_bounced",
+      "player_hit_player",
+      "player_hit_cannon",
+      "player_ran_over_player"
+    ],
+    "duration_s": 1.02,
+    "note": "48 kHz stereo downmixed to mono, leading silence trimmed, 5 ms fade-out"
+  }
+}

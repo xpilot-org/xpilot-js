@@ -383,7 +383,8 @@ function renderAudio(p: AudioPrefs) {
   b.textContent = p.muted ? "🔇" : "🔊"; b.classList.toggle("on", p.muted); b.setAttribute("aria-pressed", String(p.muted)); b.title = `${p.muted ? "Unmute" : "Mute"} sound (F9)`;
   const vpct = volCat === "master" ? pct : Math.round(clampMix(p.mix)[volCat] * 100);
   ($("avol") as HTMLInputElement).value = String(vpct); $("avolv").textContent = `${vpct}%`; ($("avolcat") as HTMLSelectElement).value = volCat; $("aenlabel").textContent = `Sound effects: ${p.enabled ? "on" : "off"}`;
-  sel.replaceChildren(new Option("Auto (by map)", ""), ...Object.values(audioPacks).map(k => new Option(k.name, k.id))); sel.value = p.pack && audioPacks[p.pack] ? p.pack : "";
+  sel.replaceChildren(new Option("Auto (by map)", ""), ...AUDIO_PACKS.filter(id => audioPacks[id]).map(id => new Option(audioPacks[id].name, id)));   // AUDIO_PACKS order, not load order
+  sel.value = p.pack && audioPacks[p.pack] ? p.pack : "";
   $("apackrow").classList.toggle("hidden", !p.enabled || Object.keys(audioPacks).length < 2);   // beside the switch (keeps the pane's size); one real pack: nothing to choose
   const hint = $("amutehint"); hint.classList.toggle("on", p.muted); ($("atest") as HTMLButtonElement).disabled = p.muted;
   hint.innerHTML = p.muted ? "Muted: press <kbd>F9</kbd> or the 🔇 button to unmute" : "Mute: <kbd>F9</kbd> or the 🔊 button in the top bar";

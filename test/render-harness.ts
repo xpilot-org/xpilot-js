@@ -12,7 +12,7 @@ async function manifest(id: string) {
 }
 async function render(sec: number, steps: Step[], codec: Codec = "opus", variant?: { token: string; index: number }, packId = "vector-arcade") {
   const ctx = new OfflineAudioContext(2, Math.round(sec * SR), SR);
-  let voices = 0, oscillators = 0, firstVoice = Infinity;
+  let voices = 0, oscillators = 0, firstVoice = Infinity; const durations: number[] = [];
   const trackStart = <T extends AudioScheduledSourceNode>(source: T): T => {
     const start = source.start;
     source.start = (...args) => {
@@ -20,6 +20,7 @@ async function render(sec: number, steps: Step[], codec: Codec = "opus", variant
       firstVoice = Math.min(firstVoice, ctx.currentTime);
       voices++;
       if (source instanceof OscillatorNode) oscillators++;
+      else if (source instanceof AudioBufferSourceNode && source.buffer) durations.push(source.buffer.duration);
     };
     return source;
   };
@@ -54,7 +55,7 @@ async function render(sec: number, steps: Step[], codec: Codec = "opus", variant
   const span = (a: number, b: number) => db.slice(Math.round(a * 20), Math.round(b * 20));
   const std = (xs: number[]) => { const m = xs.reduce((a, b) => a + b, 0) / xs.length; return Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / xs.length); };
   const energy = 10 * Math.log10(db.reduce((a, d) => a + 10 ** (d / 10), 0) + 1e-12);
-  return { end, peakDb: 20 * Math.log10(peak + 1e-12), energy, voices, oscillators, firstVoice, samples: L,
+  return { end, peakDb: 20 * Math.log10(peak + 1e-12), energy, voices, oscillators, firstVoice, durations, samples: L,
     std: (a: number, b: number) => std(span(a, b)), at: (t: number) => db[Math.round(t * 20)] ?? -120 };
 }
 
@@ -253,34 +254,39 @@ const frame = (o: any = {}) => ({ self: { x: 500, y: 500, vx: 0, vy: 0, viewW: 1
   audit["spark crackle"] = { ...drumProfile(spark.samples, Math.round(spark.firstVoice * SR)), peakDb: spark.peakDb, energyDb: spark.energy };
   out.drumAudit = audit;
   try { out.classic = await classicScenarios(); } catch (error) { out.classic = { error: String(error) }; }
+  try { out.elevenlabs = await elevenlabsScenarios(); } catch (error) { out.elevenlabs = { error: String(error) }; }
   return out;
 };
 
-/** Classic pack (0.5.32): every resolved sample decodes in both codecs, every server event Vector Arcade plays starts a decoded
- *  sample, and thrust.au drives the continuous engine voice. */
-async function classicScenarios() {
-  const out: Record<string, unknown> = {}, packs = { "vector-arcade": await manifest("vector-arcade"), classic: await manifest("classic") };
-  const classic = resolveAudioPack("classic", packs)!, plain = resolveAudioPack("vector-arcade", packs)!, decoded: Record<string, unknown> = {};
+/** A pack that extends Vector Arcade: every resolved sample decodes in both codecs (and its channel counts), and every server event
+ *  Vector Arcade plays starts a decoded sample (no synth fallback). */
+async function coverage(id: string) {
+  const packs = { "vector-arcade": await manifest("vector-arcade"), [id]: await manifest(id) };
+  const pack = resolveAudioPack(id, packs)!, plain = resolveAudioPack("vector-arcade", packs)!, decoded: Record<string, unknown> = {};
   for (const codec of ["opus", "mp3"] as const) {
     const ctx = new OfflineAudioContext(1, SR, SR), e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, location.origin + "/audio/");
     e.assetVersion = ""; e.opus = codec === "opus";
-    const srcs = [...new Set(Object.values(classic.tokens).flatMap(t => t.srcs))], failed: string[] = [];
+    const srcs = [...new Set(Object.values(pack.tokens).flatMap(t => t.srcs))], failed: string[] = [], channels = new Set<number>();
     for (const src of srcs) {
-      const url = e.resolveAssetUrl(src, classic);
-      try { const r = await fetch(url); if (!r.ok) throw new Error(String(r.status)); await ctx.decodeAudioData(await r.arrayBuffer()); } catch { failed.push(new URL(url).pathname); }
+      const url = e.resolveAssetUrl(src, pack);
+      try { const r = await fetch(url); if (!r.ok) throw new Error(String(r.status)); const b = await ctx.decodeAudioData(await r.arrayBuffer()); if (!src.startsWith("../")) channels.add(b.numberOfChannels); } catch { failed.push(new URL(url).pathname); }
     }
-    decoded[codec] = { total: srcs.length, own: srcs.filter(src => !src.startsWith("../")).length, failed };
+    decoded[codec] = { total: srcs.length, own: srcs.filter(src => !src.startsWith("../")).length, failed, channels: [...channels] };
   }
-  out.decoded = decoded;
-  const events = SERVER_SOUND_NAMES.map((name, id) => ({ name, va: serverSoundToken(id, plain), token: serverSoundToken(id, classic) })).filter(x => x.va);
+  const events = SERVER_SOUND_NAMES.map((name, i) => ({ name, va: serverSoundToken(i, plain), token: serverSoundToken(i, pack) })).filter(x => x.va);
   const tokens = [...new Set(events.map(x => x.token).filter((t): t is string => !!t))], silent = events.filter(x => !x.token).map(x => x.name);
   const sweep = await render(tokens.length * 0.3 + 7, tokens.map((token, i): Step => [0.1 + i * 0.3, e => {
     const tok = e.pack?.tokens[token], buffers = (e as any).buffers as Map<string, AudioBuffer | null>;
     if (!tok?.srcs.length || !tok.srcs.every(src => buffers.get(e.resolveAssetUrl(src)))) silent.push(token);
     e.play(token);
-  }]), "opus", undefined, "classic");
+  }]), "opus", undefined, id);
   if (sweep.oscillators) silent.push(`${sweep.oscillators} synth fallbacks`);
-  Object.assign(out, { events: events.length, tokens: tokens.length, silent, peakDb: sweep.peakDb });
+  return { decoded, events: events.length, tokens: tokens.length, silent, peakDb: sweep.peakDb };
+}
+
+/** Classic pack (0.5.32): coverage, and thrust.au / beep_robotic.au drive the continuous engine and beam voices. */
+async function classicScenarios() {
+  const out: Record<string, unknown> = await coverage("classic");
   for (const codec of ["opus", "mp3"] as const) {
     let sample = false;
     const thrust = await render(3.6, [[0.1, e => e.setThrust(true)], [1.5, e => { sample = (e as any).thrustVoice?.sample === true; }], [2.6, e => e.setThrust(false)]], codec, undefined, "classic");
@@ -290,6 +296,16 @@ async function classicScenarios() {
       [4.1, e => e.setBeam({ active: false, own: false, level: 0 }), 600]], codec, undefined, "classic");
     const steady = Array.from({ length: 68 }, (_, i) => tractor.at(0.6 + i * 0.05));
     out[`tractor.${codec}`] = { steadyStdDb: tractor.std(0.6, 4.0), levelDb: tractor.at(2), dipDb: Math.max(...steady) - Math.min(...steady), after: tractor.at(4.9), sample: beam };
+  }
+  return out;
+}
+
+/** ElevenLabs pack (0.5.33): coverage, and four shots in a row play the three shot files in turn, then the first again (60 real ms apart: cooldownMs runs on the wall clock). */
+async function elevenlabsScenarios() {
+  const out: Record<string, unknown> = await coverage("elevenlabs");
+  for (const codec of ["opus", "mp3"] as const) {
+    const shots = await render(2.4, [0.1, 0.6, 1.1, 1.6].map((t): Step => [t, e => e.play("weapon.fire"), 60]), codec, undefined, "elevenlabs");
+    out[`shots.${codec}`] = { durations: shots.durations, oscillators: shots.oscillators, peakDb: shots.peakDb };
   }
   return out;
 }

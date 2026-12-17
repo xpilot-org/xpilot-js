@@ -1305,10 +1305,10 @@ test("audio engine: setPack re-applies snapshot, stops old stems, caches buffers
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/join/audio/"); e.unlock(); e.setSnapshot("combat");
     const flush = () => new Promise(r => setTimeout(r, 0));
     e.setPack(pk("a", 0.3)); await flush(); const oldStem = srcs[0];
-    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg?v=0.5.32");
+    assert.equal(e.resolveAssetUrl("f.ogg"), "https://x.org/join/audio/a/f.ogg?v=0.5.33");
     e.setPack(pk("b", 0.6)); assert.equal((e as any).buses.world.gain.value, 0.6, "new pack's snapshot applies immediately");
     assert.ok(oldStem.stopped && oldStem.off, "previous pack's stems stop"); await flush();
-    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f + "?v=0.5.32"));
+    assert.deepEqual(fetched.sort(), ["a/bed.ogg", "a/f.ogg", "b/bed.ogg", "b/f.ogg"].map(f => "https://x.org/join/audio/" + f + "?v=0.5.33"));
     e.play("weapon.fire", 0.5); assert.equal(gains.at(-1).gain.value, 0.5);
   } finally { g.AudioContext = saved.AC; g.fetch = saved.fetch; }
 });
@@ -1460,9 +1460,62 @@ test("0.5.32 Classic pack: 46 original sounds (29 from the 1993 archive, 17 from
   assert.ok(credits.includes("GPL") && credits.includes("fun-lover.com") && /third-party copy/.test(credits), "credits and provenance note");
 });
 
-test("0.5.32 version and soundboard: one version everywhere; the soundboard can switch packs", () => {
+test("0.5.33 ElevenLabs pack: Bjørn's 6 ElevenLabs files as mono Opus + MP3, extends Vector Arcade, three shots in turn, nothing silent that Vector Arcade plays", () => {
+  const dir = "client/public/audio/elevenlabs/", va = JSON.parse(fs.readFileSync("client/public/audio/vector-arcade/pack.json", "utf8")) as AudioPackManifest;
+  const el = JSON.parse(fs.readFileSync(dir + "pack.json", "utf8")) as AudioPackManifest;
+  assert.equal(el.id, "elevenlabs"); assert.equal(el.name, "ElevenLabs"); assert.equal(el.extends, "vector-arcade");
+  assert.deepEqual(AUDIO_PACKS, ["vector-arcade", "classic", "elevenlabs"], "offered in Controls → Audio → Pack and on the soundboard");
+  // the downloaded files (SHA256SUMS of the sound lab); the *-original.wav reference files are not shipped
+  const SHA: Record<string, string> = {
+    "elevenlabs-wall-bounce-1.wav": "c9377362f2927f7a8223e2d963b086f7b04157a327c4e2f8db3906668181df35",
+    "explosion-big-6s.wav": "fe69838304200463c7d808cae1431daba9f0c2b3136dcceede871f6d1a121bd9",
+    "explosion-small-2.5s.wav": "dd66abecdd88d2bc5621af0786f63e521670a3e6a3534621e2cb1df98511232a",
+    "shot-1.wav": "6638557d9b7163562cf2cca5099adb6421fb2a51a63ab0c8a0e658eeda870be3",
+    "shot-2-high.wav": "8726c06e2f0ff13f6a813b963456b83792755b2813d75d97d5ec6cf5fa9838d3",
+    "shot-3-low.wav": "51378a2fe8cea9c1c8fddc42e99e4452822fc5fe8f0bcd8f0d86ab9e129e6d38" };
+  const sources = JSON.parse(fs.readFileSync(dir + "sources.json", "utf8")) as Record<string, { source: string; source_sha256: string; source_url: string; events: string[] }>;
+  assert.deepEqual(Object.values(sources).map(s => [s.source, s.source_sha256]).sort(), Object.entries(SHA).sort());
+  for (const s of Object.values(sources)) assert.equal(s.source_url, "https://play.xpilot.org/sound-lab/elevenlabs/" + s.source);
+  assert.ok(!fs.readdirSync(dir).some(f => /original/.test(f)), "reference originals are not shipped");
+  const used = new Set(Object.values(el.tokens).flatMap(t => t.srcs));
+  assert.deepEqual([...used].sort(), Object.keys(sources).sort(), "every converted file is used by a token, and every used file has provenance");
+  for (const src of used) for (const ext of ["ogg", "mp3"]) assert.ok(fs.statSync(dir + src.replace(/\.ogg$/, "." + ext)).size > 300, src + " " + ext);
+  // the issue's mapping, on Vector Arcade's keys; shots play in turn (round-robin, in this order); ship.bounce is our own wall contact
+  assert.deepEqual(Object.fromEntries(Object.entries(el.tokens).map(([k, t]) => [k, t.srcs])), {
+    "weapon.fire": ["shot-1.ogg", "shot-2-high.ogg", "shot-3-low.ogg"], "ship.explode": ["explosion-big-6s.ogg"],
+    "explode.cannon": ["explosion-small-2.5s.ogg"], "ship.wall_hit": ["elevenlabs-wall-bounce-1.ogg"], "ship.bounce": ["elevenlabs-wall-bounce-1.ogg"] });
+  const strip = ({ srcs, gain, pitchJitter, gainJitter, ...rest }: AudioPackManifest["tokens"][string]) => rest;
+  for (const [k, t] of Object.entries(el.tokens)) {
+    assert.ok(va.tokens[k], k + " is a Vector Arcade key");
+    assert.deepEqual(strip(t), strip(va.tokens[k]), k + ": bus, cooldown, priority, synth and explosion tail of the Vector Arcade token");
+    assert.ok(t.gain! > 0); assert.equal(t.pitchJitter, 0, k + " plays as authored (the shot variants carry the pitch)");
+  }
+  const packs = { [va.id]: va, elevenlabs: el }, re = resolveAudioPack("elevenlabs", packs)!, rv = resolveAudioPack(va.id, packs)!;
+  const OWN: Record<string, string> = { fire_shot: "weapon.fire", player_explosion: "ship.explode", nuke_explosion: "ship.explode", cannon_explosion: "explode.cannon",
+    destroy_target: "explode.cannon", player_hit_wall: "ship.wall_hit", player_hit_player: "ship.wall_hit", player_hit_cannon: "ship.wall_hit",
+    player_ran_over_player: "ship.wall_hit", player_bounced: "ship.bounce" };
+  let played = 0;
+  SERVER_SOUND_NAMES.forEach((n, id) => {
+    const vt = serverSoundToken(id, rv), et = serverSoundToken(id, re);
+    assert.equal(et, vt, n + ": same token as Vector Arcade");
+    if (!vt) return; played++;
+    assert.ok(re.tokens[et!].srcs.length, `${n}: Vector Arcade plays ${vt}, ElevenLabs must play something`);
+    assert.deepEqual(re.tokens[et!].srcs, OWN[n] ? el.tokens[OWN[n]].srcs : rv.tokens[vt].srcs.map(s => "../vector-arcade/" + s), n + (OWN[n] ? " plays the ElevenLabs file" : " keeps the Vector Arcade samples"));
+  });
+  assert.ok(played > 70);
+  const e = new AudioEngine({ enabled: false, muted: false, volume: 1 }, "https://x.org/join/audio/");
+  assert.equal(e.resolveAssetUrl(re.tokens["weapon.fire"].srcs[2], re), `https://x.org/join/audio/elevenlabs/shot-3-low.ogg?v=${AUDIO_ASSET_VERSION}`);
+  assert.equal(e.resolveAssetUrl(re.tokens["weapon.laser"].srcs[0], re), `https://x.org/join/audio/vector-arcade/weapon.laser.ogg?v=${AUDIO_ASSET_VERSION}`, "inherited token");
+  const picked: (string | undefined)[] = []; e.setPack = p => { picked.push(p?.tokens["weapon.fire"].srcs[0]); };
+  audioControls(e, packs, () => {}, () => {}).update({ pack: "elevenlabs" }); assert.deepEqual(picked, ["shot-1.ogg"], "choosing ElevenLabs applies its samples");
+  const credits = fs.readFileSync(dir + "CREDITS.md", "utf8"), readme = fs.readFileSync("README.md", "utf8");
+  for (const text of [credits, readme]) assert.ok(text.includes("Bjørn") && text.includes("ElevenLabs") && text.includes("elevenlabs.io") && /to be confirmed/.test(text), "credit and license note");
+  assert.ok(readme.includes("client/public/audio/elevenlabs/"));
+});
+
+test("0.5.33 version and soundboard: one version everywhere; the soundboard can switch packs", () => {
   const version = JSON.parse(fs.readFileSync("package.json", "utf8")).version, html = fs.readFileSync("client/public/index.html", "utf8");
-  assert.equal(version, "0.5.32"); assert.equal(AUDIO_ASSET_VERSION, version);
+  assert.equal(version, "0.5.33"); assert.equal(AUDIO_ASSET_VERSION, version);
   assert.equal(JSON.parse(fs.readFileSync("package-lock.json", "utf8")).version, version); assert.equal(JSON.parse(fs.readFileSync("package-lock.json", "utf8")).packages[""].version, version);
   assert.match(html, new RegExp(`<title>XPilot JS ${version.replace(/\./g, "\\.")}</title>`)); assert.match(html, new RegExp(`js ${version.replace(/\./g, "\\.")}</span>`));
   assert.match(fs.readFileSync("client/public/soundboard.html", "utf8"), /<select id="pack"/);
@@ -1533,7 +1586,7 @@ test("audio pack: Soundza samples are the default (every src has an .ogg + .mp3 
     assert.equal(opusSupported(), true, "headless keeps ogg");
     g.Audio = class { canPlayType(t: string) { return /opus/.test(t) ? "" : "maybe"; } }; assert.equal(opusSupported(), false, "Safari: no Ogg Opus → mp3");
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); assert.equal(e.opus, false);
-    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3?v=0.5.32");
+    assert.equal(e.resolveAssetUrl("weapon.fire.1.ogg", va), "https://x.org/audio/vector-arcade/weapon.fire.1.mp3?v=0.5.33");
     g.Audio = class { canPlayType() { return "probably"; } }; assert.equal(new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/").opus, true);
   } finally { g.Audio = saved; }
 });
@@ -1554,7 +1607,7 @@ test("audio engine: thrust uses the pack loop (looping buffer, one voice, upgrad
     const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, "https://x.org/audio/"); e.opus = false;
     e.setPack({ id: "p", name: "p", tokens: { "ship.thrust": { srcs: ["t.loop.ogg"], bus: "world", gain: 0.3, synth: { wave: "sawtooth", freq: 70, dur: 0.12 } } } });
     e.unlock(); e.setThrust(true);
-    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3?v=0.5.32"]);
+    assert.equal(e.thrustActive(), true, "synth voice drones until the loop decodes"); assert.deepEqual(fetched, ["https://x.org/audio/p/t.loop.mp3?v=0.5.33"]);
     const synthVoiceBufSrc = bufSrc.length; await new Promise(r => setTimeout(r, 5));
     const loop = bufSrc.slice(synthVoiceBufSrc).find(s => s.loop); assert.ok(loop, "upgraded to the looping sample buffer"); assert.deepEqual(loop.buffer, { decoded: new ArrayBuffer(8) });
     assert.equal(e.thrustActive(), true); const n = bufSrc.length; e.setThrust(true); assert.equal(bufSrc.length, n, "still one voice");
@@ -1884,7 +1937,7 @@ test("0.5.23 assets: tractor loop, bounce tink, new pickup chime and big explosi
   assert.ok(pack.tokens["ship.tractor"] && pack.tokens["item.bounce"]);
   assert.equal(AUDIO_ASSET_VERSION, JSON.parse(fs.readFileSync("package.json", "utf8")).version);
   const e = new AudioEngine({ enabled: false, muted: false, volume: 1 }, "https://x.org/join/audio/");
-  assert.match(e.resolveAssetUrl("ship.explode.1.ogg", { id: "vector-arcade" } as any), /ship\.explode\.1\.ogg\?v=0\.5\.32$/);
+  assert.match(e.resolveAssetUrl("ship.explode.1.ogg", { id: "vector-arcade" } as any), /ship\.explode\.1\.ogg\?v=0\.5\.33$/);
 });
 
 test("0.5.23 review fixes: bounce on-screen test is relative to our ship (world coords); fast bounces still match; pickup pending quiets server cues; quieted cues are remembered", () => {

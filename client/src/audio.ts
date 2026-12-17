@@ -21,9 +21,9 @@ export type AudioPackManifest = { id: string; name: string; extends?: string;
   server?: Record<string, string | null> };
 export const DEFAULT_PACK = "vector-arcade";
 /** Packs the Audio settings offer (each audio/<id>/pack.json), fetched only once sound is enabled. */
-export const AUDIO_PACKS = [DEFAULT_PACK, "classic"];
+export const AUDIO_PACKS = [DEFAULT_PACK, "classic", "elevenlabs"];
 /** Release tag appended to audio asset URLs (?v=) so a new release never plays a cached older sample. Keep equal to package.json. */
-export const AUDIO_ASSET_VERSION = "0.5.32";
+export const AUDIO_ASSET_VERSION = "0.5.33";
 /** The engine meaning of a token: `item.pickup:tank` → `item.pickup`. */
 export const baseToken = (name: string) => name.split(":", 1)[0];
 
