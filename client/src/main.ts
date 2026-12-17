@@ -13,7 +13,7 @@ import { getPref, setPref, callsign, prefBindings } from "./prefs";
 import { KEY, SETUP } from "./net/proto";
 import { GameMap, solidSides } from "./net/map";
 import { PlayoutClock } from "./clock";
-import { AudioEngine, AUDIO_IDLE, combatGate, createCombatSfxState, deriveCombatSignals, audioControls, isMuteShortcut, type AudioPrefs, DEFAULT_PACK, audioBaseUrl, deriveAudioSignals, legacyAudioScale, serverShipContact, serverSoundToken, SERVER_SOUND_NAMES, sparkWallHits, serverEventPan, clampMix, type AudioMix, readAudioPrefs, beamLevel, BounceTracker, AUDIO_ASSET_VERSION, resolveAudioPack, lazyOnce, selectAudioPack, type AudioPackManifest } from "./audio";
+import { AudioEngine, AUDIO_IDLE, combatGate, createCombatSfxState, deriveCombatSignals, audioControls, isMuteShortcut, type AudioPrefs, AUDIO_PACKS, activeAudioPack, audioBaseUrl, deriveAudioSignals, legacyAudioScale, serverShipContact, serverSoundToken, SERVER_SOUND_NAMES, sparkWallHits, serverEventPan, clampMix, type AudioMix, readAudioPrefs, beamLevel, BounceTracker, AUDIO_ASSET_VERSION, lazyOnce, type AudioPackManifest } from "./audio";
 import { backAction, joinButtons, type JoinMode } from "./overlay";
 import {
   TUNE_SPECS, SwapPulse, TuneVisibility, pickBank, activeValue, applyTuneDelta, defaultTuning, formatTune, reconcileTuning,
@@ -319,7 +319,7 @@ async function join() {
   c.setTuning(bankOf(tuning)); quietTune(1800);
   c.onStatus = st => { setStatus(st); dbg.phase = c.phase; if (c.phase === "playing") { overlay(null); joinedAt = performance.now(); tuneVis.poke(); canvas.focus({ preventScroll: true }); } };
   c.onMap = m => { audioMap = m instanceof GameMap ? m : null; roundEndAt = -1e9;
-    audioCannons = audioMap ? audioMap.cannons.map(k => ({ x: (k.bx + 0.5) * GameMap.BLOCK, y: (k.by + 0.5) * GameMap.BLOCK })) : []; audioMapW = audioMap?.wrap ? audioMap.X * GameMap.BLOCK : 0; audioMapH = audioMap?.wrap ? audioMap.Y * GameMap.BLOCK : 0; R.setMap(m); dbg.map = m.setup.name; audioCtl.setup = m.setup; audio.setPack(resolveAudioPack(selectAudioPack(m.setup, audioPacks, audio.prefs.pack), audioPacks)); combatSfx = createCombatSfxState(); bounceTracker.reset(); audio.setBeam({ active: false, own: false, level: 0 }); audio.resetCrackle(); };
+    audioCannons = audioMap ? audioMap.cannons.map(k => ({ x: (k.bx + 0.5) * GameMap.BLOCK, y: (k.by + 0.5) * GameMap.BLOCK })) : []; audioMapW = audioMap?.wrap ? audioMap.X * GameMap.BLOCK : 0; audioMapH = audioMap?.wrap ? audioMap.Y * GameMap.BLOCK : 0; R.setMap(m); dbg.map = m.setup.name; audioCtl.setup = m.setup; audio.setPack(activeAudioPack(m.setup, audioPacks, audio.prefs.pack)); combatSfx = createCombatSfxState(); bounceTracker.reset(); audio.setBeam({ active: false, own: false, level: 0 }); audio.resetCrackle(); };
   c.onFrame = f => {
     prev = frame; frame = f; stats.serverFrames++; (window as any).__xpFrame = f; playout(f);
     const sig = deriveAudioSignals(f, c.players, audioState, c.selfId); audioState = sig.state;
@@ -384,14 +384,26 @@ function renderAudio(p: AudioPrefs) {
   const vpct = volCat === "master" ? pct : Math.round(clampMix(p.mix)[volCat] * 100);
   ($("avol") as HTMLInputElement).value = String(vpct); $("avolv").textContent = `${vpct}%`; ($("avolcat") as HTMLSelectElement).value = volCat; $("aenlabel").textContent = `Sound effects: ${p.enabled ? "on" : "off"}`;
   sel.replaceChildren(new Option("Auto (by map)", ""), ...Object.values(audioPacks).map(k => new Option(k.name, k.id))); sel.value = p.pack && audioPacks[p.pack] ? p.pack : "";
-  $("apackrow").classList.toggle("hidden", Object.keys(audioPacks).length < 2);   // one real pack: nothing to choose
+  $("apackrow").classList.toggle("hidden", !p.enabled || Object.keys(audioPacks).length < 2);   // beside the switch (keeps the pane's size); one real pack: nothing to choose
   const hint = $("amutehint"); hint.classList.toggle("on", p.muted); ($("atest") as HTMLButtonElement).disabled = p.muted;
   hint.innerHTML = p.muted ? "Muted: press <kbd>F9</kbd> or the 🔇 button to unmute" : "Mute: <kbd>F9</kbd> or the 🔊 button in the top bar";
 }
 const audioCtl = audioControls(audio, audioPacks, (k, v) => setPref(k as never, v as never), renderAudio);
-// The default pack manifest is fetched only once sound is enabled (fresh profiles make no audio/ requests).
-const loadDefaultPack = lazyOnce(() => fetch(new URL(`${DEFAULT_PACK}/pack.json?v=${AUDIO_ASSET_VERSION}`, audioBase)).then(r => r.json()).then((p: AudioPackManifest) => { audioPacks[p.id] = p; audio.setPack(resolveAudioPack(p.id, audioPacks)); renderAudio(audio.prefs); }));
-$("aenable").onchange = e => { const on = (e.target as HTMLInputElement).checked; audioCtl.update({ enabled: on }); if (on) loadDefaultPack().catch(() => {}); };
+// Pack manifests are fetched only once sound is enabled (fresh profiles make no audio/ requests). The saved pack applies as soon as
+// they load, in a map or not. A pack that fails to load is left out of the Pack select and retried the next time sound is enabled.
+const loadPacks = lazyOnce(async () => {
+  const failed: string[] = [];
+  await Promise.all(AUDIO_PACKS.map(async id => {
+    const url = new URL(`${id}/pack.json?v=${AUDIO_ASSET_VERSION}`, audioBase);
+    try { const r = await fetch(url); if (!r.ok) throw new Error(`HTTP ${r.status}`); const p = await r.json() as AudioPackManifest; audioPacks[p.id] = p; }
+    catch (e) { failed.push(`${url.pathname}: ${e instanceof Error ? e.message : e}`); }
+  }));
+  const pack = activeAudioPack(audioCtl.setup, audioPacks, audio.prefs.pack); if (pack) audio.setPack(pack);
+  renderAudio(audio.prefs);
+  if (failed.length) throw new Error(`audio packs not loaded: ${failed.join("; ")}`);
+});
+const loadAudioPacks = () => loadPacks().catch(e => console.warn(e instanceof Error ? e.message : e));
+$("aenable").onchange = e => { const on = (e.target as HTMLInputElement).checked; audioCtl.update({ enabled: on }); if (on) void loadAudioPacks(); };
 $("mute").onclick = () => audioCtl.toggleMute();
 $("atest").onclick = () => { audio.preview(); };
 $("avol").oninput = e => { const v = Number((e.target as HTMLInputElement).value) / 100;
@@ -399,7 +411,7 @@ $("avol").oninput = e => { const v = Number((e.target as HTMLInputElement).value
 $("avolcat").onchange = e => { const v = (e.target as HTMLSelectElement).value; volCat = v === "effects" || v === "ui" || v === "engine" ? v : "master"; renderAudio(audio.prefs); };
 $("apack").onchange = e => audioCtl.update({ pack: (e.target as HTMLSelectElement).value });
 renderAudio(audio.prefs);
-if (audio.prefs.enabled) loadDefaultPack().catch(() => {});
+if (audio.prefs.enabled) void loadAudioPacks();
 for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => audio.unlock(), { capture: true });
 function leave() {
   const ac = joinAbort; joinAbort = null; ac?.abort();

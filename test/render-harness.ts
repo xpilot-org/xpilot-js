@@ -1,12 +1,16 @@
 // Offline-render harness (bundled by test/audio-render.mjs, run in headless Chrome): renders scenarios through the real AudioEngine
 // into an OfflineAudioContext and returns level metrics. No speakers, no real time.
-import { AUDIO_IDLE, AudioEngine, BounceTracker, beamLevel, resolveAudioPack, createCombatSfxState,
+import { AUDIO_IDLE, AudioEngine, BounceTracker, beamLevel, resolveAudioPack, createCombatSfxState, SERVER_SOUND_NAMES, serverSoundToken,
   deriveAudioSignals, deriveCombatSignals, combatGate, serverShipContact, type AudioPackManifest } from "../client/src/audio";
 
 const SR = 48000;
 type Step = [number, (e: AudioEngine) => void, number?];   // [time s, action, real ms to wait before resuming (lets setTimeout holds run)]
 type Codec = "opus" | "mp3";
-async function render(sec: number, steps: Step[], codec: Codec = "opus", variant?: { token: string; index: number }) {
+async function manifest(id: string) {
+  const r = await fetch(`/audio/${id}/pack.json`); if (!r.ok) throw new Error(`/audio/${id}/pack.json: HTTP ${r.status}`);
+  return await r.json() as AudioPackManifest;
+}
+async function render(sec: number, steps: Step[], codec: Codec = "opus", variant?: { token: string; index: number }, packId = "vector-arcade") {
   const ctx = new OfflineAudioContext(2, Math.round(sec * SR), SR);
   let voices = 0, oscillators = 0, firstVoice = Infinity;
   const trackStart = <T extends AudioScheduledSourceNode>(source: T): T => {
@@ -23,7 +27,9 @@ async function render(sec: number, steps: Step[], codec: Codec = "opus", variant
   ctx.createBufferSource = () => trackStart(bufferSource());
   ctx.createOscillator = () => trackStart(oscillator());
   (globalThis as any).AudioContext = function () { return ctx; };
-  const pack = await (await fetch("/audio/vector-arcade/pack.json")).json() as AudioPackManifest;
+  const packs: Record<string, AudioPackManifest> = { "vector-arcade": await manifest("vector-arcade") };
+  if (packId !== "vector-arcade") packs[packId] = await manifest(packId);
+  const pack = packs[packId];
   if (variant) {
     const token = pack.tokens[variant.token], source = token?.srcs[variant.index];
     if (!source) throw new Error(`Missing cue ${variant.token} variant ${variant.index + 1}`);
@@ -31,7 +37,7 @@ async function render(sec: number, steps: Step[], codec: Codec = "opus", variant
   }
   const e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, location.origin + "/audio/");
   e.assetVersion = ""; e.opus = codec === "opus";
-  e.setPack(resolveAudioPack(pack.id, { [pack.id]: pack })); e.unlock();
+  e.setPack(resolveAudioPack(pack.id, packs)); e.unlock();
   await Promise.all([...(e as any).loading.values()]);
   let seed = 10;
   for (const [t, f, wait] of steps) void ctx.suspend(t).then(async () => {
@@ -246,5 +252,44 @@ const frame = (o: any = {}) => ({ self: { x: 500, y: 500, vx: 0, vy: 0, viewW: 1
   const spark = await render(1, [[0.05, e => e.setCrackle(80)], [0.55, e => e.resetCrackle()]]);
   audit["spark crackle"] = { ...drumProfile(spark.samples, Math.round(spark.firstVoice * SR)), peakDb: spark.peakDb, energyDb: spark.energy };
   out.drumAudit = audit;
+  try { out.classic = await classicScenarios(); } catch (error) { out.classic = { error: String(error) }; }
   return out;
 };
+
+/** Classic pack (0.5.32): every resolved sample decodes in both codecs, every server event Vector Arcade plays starts a decoded
+ *  sample, and thrust.au drives the continuous engine voice. */
+async function classicScenarios() {
+  const out: Record<string, unknown> = {}, packs = { "vector-arcade": await manifest("vector-arcade"), classic: await manifest("classic") };
+  const classic = resolveAudioPack("classic", packs)!, plain = resolveAudioPack("vector-arcade", packs)!, decoded: Record<string, unknown> = {};
+  for (const codec of ["opus", "mp3"] as const) {
+    const ctx = new OfflineAudioContext(1, SR, SR), e = new AudioEngine({ enabled: true, muted: false, volume: 1 }, location.origin + "/audio/");
+    e.assetVersion = ""; e.opus = codec === "opus";
+    const srcs = [...new Set(Object.values(classic.tokens).flatMap(t => t.srcs))], failed: string[] = [];
+    for (const src of srcs) {
+      const url = e.resolveAssetUrl(src, classic);
+      try { const r = await fetch(url); if (!r.ok) throw new Error(String(r.status)); await ctx.decodeAudioData(await r.arrayBuffer()); } catch { failed.push(new URL(url).pathname); }
+    }
+    decoded[codec] = { total: srcs.length, own: srcs.filter(src => !src.startsWith("../")).length, failed };
+  }
+  out.decoded = decoded;
+  const events = SERVER_SOUND_NAMES.map((name, id) => ({ name, va: serverSoundToken(id, plain), token: serverSoundToken(id, classic) })).filter(x => x.va);
+  const tokens = [...new Set(events.map(x => x.token).filter((t): t is string => !!t))], silent = events.filter(x => !x.token).map(x => x.name);
+  const sweep = await render(tokens.length * 0.3 + 7, tokens.map((token, i): Step => [0.1 + i * 0.3, e => {
+    const tok = e.pack?.tokens[token], buffers = (e as any).buffers as Map<string, AudioBuffer | null>;
+    if (!tok?.srcs.length || !tok.srcs.every(src => buffers.get(e.resolveAssetUrl(src)))) silent.push(token);
+    e.play(token);
+  }]), "opus", undefined, "classic");
+  if (sweep.oscillators) silent.push(`${sweep.oscillators} synth fallbacks`);
+  Object.assign(out, { events: events.length, tokens: tokens.length, silent, peakDb: sweep.peakDb });
+  for (const codec of ["opus", "mp3"] as const) {
+    let sample = false;
+    const thrust = await render(3.6, [[0.1, e => e.setThrust(true)], [1.5, e => { sample = (e as any).thrustVoice?.sample === true; }], [2.6, e => e.setThrust(false)]], codec, undefined, "classic");
+    out[`thrust.${codec}`] = { steadyStdDb: thrust.std(0.6, 2.5), levelDb: thrust.at(1.5), after: thrust.at(3.3), peakDb: thrust.peakDb, sample };
+    let beam = false;
+    const tractor = await render(5, [[0.1, e => e.setBeam({ active: true, own: true, level: 1 })], [2, e => { beam = (e as any).beam?.sample === true; }],
+      [4.1, e => e.setBeam({ active: false, own: false, level: 0 }), 600]], codec, undefined, "classic");
+    const steady = Array.from({ length: 68 }, (_, i) => tractor.at(0.6 + i * 0.05));
+    out[`tractor.${codec}`] = { steadyStdDb: tractor.std(0.6, 4.0), levelDb: tractor.at(2), dipDb: Math.max(...steady) - Math.min(...steady), after: tractor.at(4.9), sample: beam };
+  }
+  return out;
+}

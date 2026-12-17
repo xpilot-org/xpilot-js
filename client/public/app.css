@@ -47,6 +47,7 @@ body.playing #bar.open ~ #bartab { opacity:0; }
 #audioctl button { padding:3px 10px; font-size:12px; } #audioctl button:disabled { opacity:.45; cursor:default; border-color:var(--line); color:var(--dim); }
 #audioctl select { font:inherit; color:var(--text); background:rgba(4,10,20,.9); border:1px solid var(--line); border-radius:6px; padding:2px 6px; }
 #audioctl #avolcat { background:transparent; border-color:transparent; padding:1px 2px; color:inherit; cursor:pointer; } #audioctl #avolcat:hover, #audioctl #avolcat:focus-visible { border-color:var(--line); }
+#audioctl #apack { padding:0 4px; height:18px; }   /* as tall as the switch: the Pack row shares its line without growing the pane */
 #audioctl .ahint { color:var(--dim); font-size:12px; } #audioctl .ahint.on { color:#ffd479; } #audioctl .ahint kbd { margin:0 2px; }
 .sp { flex:1; }
 button { font:inherit; color:var(--text); background:rgba(34,211,238,.06); border:1px solid var(--line); border-radius:6px; padding:5px 11px; cursor:pointer; }

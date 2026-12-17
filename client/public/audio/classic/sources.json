@@ -1,0 +1,567 @@
+{
+  "explosion.ogg": {
+    "source": "Explosion.au",
+    "source_sha256": "314094a0c7714536dabaa240fdcae0573b94b845ea9e21fb463fd49367d44fa1",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "player_explosion",
+      "player_hit_wall",
+      "player_hit_cannon",
+      "player_hit_mine",
+      "explode_ball",
+      "destroy_ball"
+    ],
+    "duration_s": 2.297,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "f_troop.ogg": {
+    "source": "F_Troop.au",
+    "source_sha256": "c759076934d1ccc658d01922469018b7f915520f3d357efd3422a45e6880ffdb",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "start"
+    ],
+    "duration_s": 2.522,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "jfs.ogg": {
+    "source": "JFS.au",
+    "source_sha256": "bb2fd9959ae89a4d0c607d13b7c26762ae1b4660cf3e64cfff6cfb0ff5181cb5",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "energy_pack_pickup"
+    ],
+    "duration_s": 2.922,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "moron.ogg": {
+    "source": "MORON.au",
+    "source_sha256": "c84cc0713982fb513e19687b013841fadd92a8db99b2a41ed19c202814d8d2b0",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "player_hit_cannonfire"
+    ],
+    "duration_s": 0.863,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "missle1.ogg": {
+    "source": "Missle1.au",
+    "source_sha256": "6f26b18147f7bb87790c002d1c12b7bea2de3b61f2a7e916da2bca931b396b56",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "fire_smart_shot"
+    ],
+    "duration_s": 0.99,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "oomph.ogg": {
+    "source": "Oomph.au",
+    "source_sha256": "5aab4a88b5429f0d2c3455cd40aa535c80e5a5b151a499d6dae15c28d247a2a9",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "mine_explosion"
+    ],
+    "duration_s": 1.154,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "teeswing.ogg": {
+    "source": "Teeswing.au",
+    "source_sha256": "01d8e578c36f256cdc5138d7f054f54cad4419da4548050f9b7dfd708fcdd9b3",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "back_shot_pickup"
+    ],
+    "duration_s": 0.37,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "whoosh.ogg": {
+    "source": "Whoosh.au",
+    "source_sha256": "f96cc58027d918618eab394d3c3c5abd3a89dcbf67cebc0db5f9809f8bcf611a",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "smart_shot_pickup"
+    ],
+    "duration_s": 0.962,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "arrp.ogg": {
+    "source": "arrp.au",
+    "source_sha256": "8932e36c33b69bc5050811c91ac1e5ca90c52697a1c57142b8aa6dea5bb7f695",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "player_eat_shot"
+    ],
+    "duration_s": 0.068,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "beep_arcade.ogg": {
+    "source": "beep_arcade.au",
+    "source_sha256": "558a790844e2617a591a757d6545bae922780e3f78d942680ff4ade4fd4d6055",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "ecm_pickup"
+    ],
+    "duration_s": 0.233,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "beep_bassoon_and_bone.ogg": {
+    "source": "beep_bassoon_and_bone.au",
+    "source_sha256": "63974413bb61bf75a7d5457bcc1dda296aa0280a36fe8600b1eb4ff3d394ff25",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "ecm"
+    ],
+    "duration_s": 1.031,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "beep_laughing_warning.ogg": {
+    "source": "beep_laughing_warning.au",
+    "source_sha256": "082cb447669af94e2db007c87d1eef2e61624d2a0bdcba2193f4b1b17c36b9a2",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "worm_hole"
+    ],
+    "duration_s": 2.901,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "beep_metal.ogg": {
+    "source": "beep_metal.au",
+    "source_sha256": "2dbfd3a8d372ebfa51aa87ec8951a7314cfc0ea2faa1e2a46abd0d9b791859cd",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "mine_pack_pickup"
+    ],
+    "duration_s": 0.451,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "beep_multi.ogg": {
+    "source": "beep_multi.au",
+    "source_sha256": "f1aaf4baa8ec1abfae9f7c60ba02c3632f03af68bf91631f33eda8414d4a8356",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "tank_pickup"
+    ],
+    "duration_s": 0.485,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "beep_pure_saw.ogg": {
+    "source": "beep_pure_saw.au",
+    "source_sha256": "48dc6decf7e1f9c9be7143312e963c9cd9a55172ea82fefe9ff87671b5b59928",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "afterburner_pickup"
+    ],
+    "duration_s": 0.243,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "beep_space_code.ogg": {
+    "source": "beep_space_code.au",
+    "source_sha256": "13cefdf7433f76c4197fc1004f17f491d025a3cdcace3a775214698692949a9d",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "tank_detach"
+    ],
+    "duration_s": 0.746,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "boink2.ogg": {
+    "source": "boink2.au",
+    "source_sha256": "ba9f056a5ddd100ab1e127edfa8ab4cb7ec7af47ea7023c724632faa4e8fd067",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "player_hit_player"
+    ],
+    "duration_s": 0.177,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "dadan.ogg": {
+    "source": "dadan.au",
+    "source_sha256": "ad734b22fd4fe86d2067b595e7b76cf2bdc2776ab59fab238c399ba39837dc94",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "cloaking_device_pickup"
+    ],
+    "duration_s": 1.035,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "drip.ogg": {
+    "source": "drip.au",
+    "source_sha256": "75e6e64e455347884e75f48fc6f8ace8ebc3c0e56299a8d7fe890fb73ca119c0",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "object_explosion"
+    ],
+    "duration_s": 0.087,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "drum.ogg": {
+    "source": "drum.au",
+    "source_sha256": "74efc854462e2beb7fd088998faf3715f14a1e468c07644e69406eb1c9f9d567",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "sensor_pack_pickup"
+    ],
+    "duration_s": 0.94,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "hey_what_are_you_doing.ogg": {
+    "source": "hey_what_are_you_doing.au",
+    "source_sha256": "5c73453d20ed041edf2e2c6ab018d5eb75b7ded45979f761c2ef1eb5dbe48202",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "change_home"
+    ],
+    "duration_s": 2.383,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "ouch.ogg": {
+    "source": "ouch.au",
+    "source_sha256": "87c9545c6251de3969ec555e8123fbae9cbe755d196068c6dd96bb8b06122165",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "player_eat_torpedo_shot",
+      "player_eat_heat_shot",
+      "player_eat_smart_shot"
+    ],
+    "duration_s": 0.799,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "ploop.ogg": {
+    "source": "ploop.au",
+    "source_sha256": "676b877a40b4a9ab59fb2f51b0c5bc551cd7ccd5ba53415f5e1777a988b5769c",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "drop_mine"
+    ],
+    "duration_s": 0.347,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "spin.ogg": {
+    "source": "spin.au",
+    "source_sha256": "e998ce21bf1253d3c8a1eed603d9ed3ea81379147854574cbe9c6f594e38b146",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "drop_moving_mine"
+    ],
+    "duration_s": 1.125,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "squish.ogg": {
+    "source": "squish.au",
+    "source_sha256": "af947d646ecc00a0f05eb94458066df1207cde78a347e93bd03ea4ca98db8d38",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "cloak"
+    ],
+    "duration_s": 0.35,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "swish.ogg": {
+    "source": "swish.au",
+    "source_sha256": "b2b3b829aa5b97501943f5f561ebcaa0395e7e00d7d4c8b871e714e08e924bb9",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "wideangle_shot_pickup"
+    ],
+    "duration_s": 0.943,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "tap3.ogg": {
+    "source": "tap3.au",
+    "source_sha256": "208b3d893932734560a59028f0b6803a5c940ecd145e3db0a51882b374d16e58",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "fire_shot",
+      "cannon_fire"
+    ],
+    "duration_s": 0.061,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "this_means_war.ogg": {
+    "source": "this_means_war.au",
+    "source_sha256": "044b763fb819abef342296bf1725c30285785ecde269b442351aeb6cdb85bf1d",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "declare_war"
+    ],
+    "duration_s": 2.42,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "thrust.loop.ogg": {
+    "source": "thrust.au",
+    "source_sha256": "dc037be1d4be589f5f31a189c58a0392b36dc468fb0652c09eacd6583ac57415",
+    "archive": "https://www.ftp.funet.fi/pub/unix/games/xpilot/sound/sounds.tar.z",
+    "archive_sha256": "2c927b4e92c7ad3bdd823c4212da77c6db75254df7cd823bc6401f707da1f62a",
+    "license": "none stated in the archive (see CREDITS.md)",
+    "events": [
+      "thrust"
+    ],
+    "duration_s": 1.843,
+    "note": "tiled 14 times with 10 ms crossfades into a seamless loop"
+  },
+  "better_boing.ogg": {
+    "source": "better_boing.au",
+    "source_sha256": "ed69120cd1ab912627163f418989c34187602afdd84212f99e5bf77ba50845e2",
+    "source_url": "https://www.fun-lover.com/music/au/better_boing.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "player_bounced"
+    ],
+    "duration_s": 0.358,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "whistle.ogg": {
+    "source": "whistle.au",
+    "source_sha256": "a0ad2eaefe5fb9ecd8276b973467e0e2c104413b3957a90c71beb02ad143a7f3",
+    "source_url": "https://www.fun-lover.com/music/au/whistle.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "team_win",
+      "player_win"
+    ],
+    "duration_s": 1.572,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "gong.ogg": {
+    "source": "gong.au",
+    "source_sha256": "be63b9732d0653cbfce6bcc449455a12f375252111cff22e9e21aa86c0565637",
+    "source_url": "https://www.fun-lover.com/music/au/gong.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "team_draw",
+      "player_draw"
+    ],
+    "duration_s": 5.253,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "boom.ogg": {
+    "source": "boom.au",
+    "source_sha256": "2574afecbef4a88023af6127e2a673bd5ce374033cd621b61ebbe3488038ae3a",
+    "source_url": "https://www.fun-lover.com/music/au/boom.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "destroy_target",
+      "cannon_explosion"
+    ],
+    "duration_s": 1.186,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "cork.ogg": {
+    "source": "Cork.au",
+    "source_sha256": "e2171cf76103e004047901752a23a3326b8f4d106b21ef95d30a2f5e3605663a",
+    "source_url": "https://www.fun-lover.com/music/au/Cork.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "cannon_explosion",
+      "tank_detach"
+    ],
+    "duration_s": 0.172,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "hitme.ogg": {
+    "source": "HitMe.au",
+    "source_sha256": "19bfa32135ea2757b2dff313faa58d2f653967e9ff74f0f98b5ed873fad6178d",
+    "source_url": "https://www.fun-lover.com/music/au/HitMe.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "player_eat_laser"
+    ],
+    "duration_s": 1.215,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "bats.ogg": {
+    "source": "bats.au",
+    "source_sha256": "2b18cf13d7d358dfa522b7d7e96bf930ce6b36d1d9fdf01f1cba1d58cd9b1b41",
+    "source_url": "https://www.fun-lover.com/music/au/bats.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "player_eat_laser"
+    ],
+    "duration_s": 0.655,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "missed.ogg": {
+    "source": "Missed.au",
+    "source_sha256": "9ab00b82e20db2301fb0beae23e22d4e2892071c8073f51e504fc144c562c037",
+    "source_url": "https://www.fun-lover.com/music/au/Missed.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "transporter_pickup"
+    ],
+    "duration_s": 1.504,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "tire_skids.ogg": {
+    "source": "Tire_skids.au",
+    "source_sha256": "e6109715810409ba47d9d2b11931cefea316365cac7b7912ca8b8d0cdf06ca7b",
+    "source_url": "https://www.fun-lover.com/music/au/Tire_skids.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "emergency_thrust_off"
+    ],
+    "duration_s": 0.616,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "ayaah.ogg": {
+    "source": "ayaah.au",
+    "source_sha256": "98dd1810904dc287991f28108aa95b92a086d4687edd640328d7b871f0ee862a",
+    "source_url": "https://www.fun-lover.com/music/au/ayaah.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "player_roasted"
+    ],
+    "duration_s": 1.183,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "beep_drop_of_water.ogg": {
+    "source": "beep_drop_of_water.au",
+    "source_sha256": "e5821488351a3bb23fadb24fd21bc9ac4600e2833b9b0a510d8356e587ef60e4",
+    "source_url": "https://www.fun-lover.com/music/au/beep_drop_of_water.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "drop_ball"
+    ],
+    "duration_s": 0.239,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "beep_fm.ogg": {
+    "source": "beep_fm.au",
+    "source_sha256": "1307f190b03653d836aa8de27d1ed397bd3af26bb9de478e99325dcf64702010",
+    "source_url": "https://www.fun-lover.com/music/au/beep_fm.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "autopilot_pickup"
+    ],
+    "duration_s": 0.518,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "beep_kind_warning.ogg": {
+    "source": "beep_kind_warning.au",
+    "source_sha256": "69da66f79e00c195b0ff7c432897ad6c9671979c24563ba611e8ba96b6d153f1",
+    "source_url": "https://www.fun-lover.com/music/au/beep_kind_warning.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "tractor_beam_pickup"
+    ],
+    "duration_s": 0.687,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "beep_robotic.loop.ogg": {
+    "source": "beep_robotic.au",
+    "source_sha256": "ce7557e42d010c415a6d85be1b5b550b77f0b959621b60c7f9194adb1f022184",
+    "source_url": "https://www.fun-lover.com/music/au/beep_robotic.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "tractor_beam",
+      "pressor_beam"
+    ],
+    "duration_s": 3.998,
+    "note": "tiled 13 times with 10 ms crossfades into a seamless loop"
+  },
+  "bloop2.ogg": {
+    "source": "bloop2.au",
+    "source_sha256": "e6d0925247e44fe03e7d985672880ca9c4fe1ae04383ae7e5e88b6e1c835af79",
+    "source_url": "https://www.fun-lover.com/music/au/bloop2.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "connect_ball"
+    ],
+    "duration_s": 0.35,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "evil_laugh.ogg": {
+    "source": "Evil_Laugh.au",
+    "source_sha256": "4536163809c0badcb8d3b4622503bca9c4eff3f1623e3b194f39ff1109ace7d9",
+    "source_url": "https://www.fun-lover.com/music/au/Evil_Laugh.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "worm_hole"
+    ],
+    "duration_s": 2.525,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  },
+  "magic.ogg": {
+    "source": "magic.au",
+    "source_sha256": "dff29eff0c234450d9324b53c6516f2f7a8db673500280f17b84ce4e1a6f209a",
+    "source_url": "https://www.fun-lover.com/music/au/magic.au",
+    "origin": "third-party copy at fun-lover.com, not an official XPilot distribution",
+    "license": "none stated (see CREDITS.md)",
+    "events": [
+      "laser_pickup"
+    ],
+    "duration_s": 0.47,
+    "note": "leading silence trimmed, 5 ms fade-out"
+  }
+}
