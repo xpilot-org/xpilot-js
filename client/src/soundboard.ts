@@ -1,6 +1,7 @@
 // Soundboard (/join/soundboard.html): audition every token, every classic server event (through the pack's server map, at a chosen
 // server volume and inferred pan), and short in-context scenarios, all through the real AudioEngine mixer. Not linked from the game.
-import { AudioEngine, AUDIO_ASSET_VERSION, DEFAULT_PACK, SERVER_SOUND_NAMES, audioBaseUrl, resolveAudioPack, serverSoundToken, legacyAudioScale,
+// The Pack picker switches between the packs to compare them (Classic falls back to Vector Arcade where it has no sound).
+import { AudioEngine, AUDIO_ASSET_VERSION, AUDIO_PACKS, SERVER_SOUND_NAMES, audioBaseUrl, resolveAudioPack, serverSoundToken, legacyAudioScale,
   explosionSize, type AudioPackManifest } from "./audio";
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -38,24 +39,35 @@ const SCENES: [string, string, () => void][] = [
   ["Round end", "win stinger, then respawn and round start", () => { audio.play("round.win"); after(1800, () => audio.play("round.start")); }],
 ];
 
-async function init() {
-  const pack = await (await fetch(new URL(DEFAULT_PACK + "/pack.json?v=" + AUDIO_ASSET_VERSION, base))).json() as AudioPackManifest;
-  const resolved = resolveAudioPack(pack.id, { [pack.id]: pack })!;
-  audio.setPack(resolved); $("ver").textContent = "XPilot JS " + AUDIO_ASSET_VERSION + " · " + pack.name;
-  const scenes = $("scenes");
-  for (const [name, note, run] of SCENES) { const b = el("button", { title: note }, name); b.onclick = () => audition(run); scenes.append(b); }
-  const toks = $("tokens");
+const packs: Record<string, AudioPackManifest> = {};
+function show(id: string) {
+  const resolved = resolveAudioPack(id, packs)!;
+  audio.setPack(resolved); $("ver").textContent = "XPilot JS " + AUDIO_ASSET_VERSION + " · " + resolved.name;
+  const toks = $("tokens"); toks.replaceChildren();
   for (const [k, t] of Object.entries(resolved.tokens).sort()) {
     const b = el("button", { title: t.srcs.join(", ") + (t.explosion ? " · tail " + explosionSize(t.explosion).tailSec.toFixed(1) + " s" : "") }, k);
     b.onclick = () => audition(() => { if (k === "ship.thrust") { audio.setThrust(true); after(1500, () => audio.setThrust(false)); } else if (k === "ship.tractor") { audio.setBeam({ active: true, own: true, level: 1 }); after(1500, () => audio.setBeam({ active: false, own: false, level: 0 })); } else audio.play(k, 1, pan()); }, k);
     toks.append(b);
   }
-  const tb = $("server");
+  const tb = $("server"); tb.replaceChildren();
   SERVER_SOUND_NAMES.forEach((n, id) => {
     const tok = serverSoundToken(id, resolved), tr = el("tr"); tr.append(el("td", {}, String(id)), el("td", {}, n), el("td", {}, tok ?? "— (client plays it / silent)"));
     const td = el("td"); if (tok) { const b = el("button", {}, "▶"); b.onclick = () => audition(() => audio.play(tok, legacyAudioScale(vol()), pan()), tok); td.append(b); }
     tr.append(td); tb.append(tr);
   });
+}
+
+async function init() {
+  for (const id of AUDIO_PACKS) {
+    const url = new URL(id + "/pack.json?v=" + AUDIO_ASSET_VERSION, base), r = await fetch(url);
+    if (!r.ok) throw new Error(`${url.pathname}: HTTP ${r.status}`);
+    const pack = await r.json() as AudioPackManifest; packs[pack.id] = pack;
+  }
+  const picker = $("pack") as HTMLSelectElement;
+  picker.replaceChildren(...AUDIO_PACKS.map(id => new Option(packs[id].name, id))); picker.onchange = () => show(picker.value);
+  show(picker.value);
+  const scenes = $("scenes");
+  for (const [name, note, run] of SCENES) { const b = el("button", { title: note }, name); b.onclick = () => audition(run); scenes.append(b); }
   for (const id of ["vol", "fx", "ui", "eng"]) $(id).oninput = () => audio.setPrefs({ ...audio.prefs, volume: num("vol") / 100, mix: { effects: num("fx") / 100, ui: num("ui") / 100, engine: num("eng") / 100 } });
 }
 init().catch(e => { $("ver").textContent = "Could not load the pack: " + e; });

@@ -16,19 +16,30 @@ export type AudioPackManifest = { id: string; name: string; extends?: string;
   snapshots?: Record<string, AudioSnapshot>; stems?: Record<string, { src: string; loop?: boolean }>;
   tokens: Record<string, AudioToken>;
   /** Classic server sound name (sounds.txt / audio.h, see SERVER_SOUND_NAMES) → token; null = deliberately silent. Missing names use
-   *  DEFAULT_SERVER_MAP. A pack is just this mapping plus its samples. */
+   *  DEFAULT_SERVER_MAP. A pack is just this mapping plus its samples. A token named `base:variant` (e.g. item.pickup:tank) is a
+   *  per-event sample of `base`: the mixer gates, dedupes and prioritises it as `base` (see baseToken). */
   server?: Record<string, string | null> };
 export const DEFAULT_PACK = "vector-arcade";
+/** Packs the Audio settings offer (each audio/<id>/pack.json), fetched only once sound is enabled. */
+export const AUDIO_PACKS = [DEFAULT_PACK, "classic"];
 /** Release tag appended to audio asset URLs (?v=) so a new release never plays a cached older sample. Keep equal to package.json. */
-export const AUDIO_ASSET_VERSION = "0.5.31";
+export const AUDIO_ASSET_VERSION = "0.5.32";
+/** The engine meaning of a token: `item.pickup:tank` → `item.pickup`. */
+export const baseToken = (name: string) => name.split(":", 1)[0];
 
-/** Flatten the `extends` chain (cycle-safe); a child's entries override its bases'. Unknown id → the default pack. */
+/** Flatten the `extends` chain (cycle-safe); a child's entries override its bases'. Unknown id → the default pack. Samples a pack
+ *  inherits keep loading from their own pack's folder (`../<base id>/<file>`, resolved against the child's folder). */
 export function resolveAudioPack(id: string, packs: Record<string, AudioPackManifest>): AudioPackManifest | null {
   const chain: AudioPackManifest[] = [];
   for (let p: AudioPackManifest | undefined = packs[id] ?? packs[DEFAULT_PACK]; p && !chain.includes(p); p = p.extends ? packs[p.extends] : undefined) chain.push(p);
   if (!chain.length) return null;
-  const out: AudioPackManifest = { ...chain[0], tokens: {}, snapshots: {}, stems: {}, server: {} };
-  for (const p of chain.reverse()) { Object.assign(out.tokens, p.tokens); Object.assign(out.snapshots!, p.snapshots); Object.assign(out.stems!, p.stems); Object.assign(out.server!, p.server); }
+  const top = chain[0], out: AudioPackManifest = { ...top, tokens: {}, snapshots: {}, stems: {}, server: {} };
+  for (const p of chain.reverse()) {
+    const src = (file: string) => p === top ? file : `../${p.id}/${file}`;
+    for (const [k, t] of Object.entries(p.tokens)) out.tokens[k] = p === top ? t : { ...t, srcs: t.srcs.map(src) };
+    for (const [k, t] of Object.entries(p.stems ?? {})) out.stems![k] = p === top ? t : { ...t, src: src(t.src) };
+    Object.assign(out.snapshots!, p.snapshots); Object.assign(out.server!, p.server);
+  }
   return out;
 }
 /** Player override wins; else the first pack whose `match` fits the map's name/author/mode; else the default. */
@@ -40,6 +51,11 @@ export function selectAudioPack(setup: Pick<Setup, "name" | "author" | "mode">, 
     if (re(m.namePattern, setup.name) && re(m.authorPattern, setup.author) && (m.modeMask == null || (setup.mode & m.modeMask) !== 0)) return p.id;
   }
   return DEFAULT_PACK;
+}
+/** The pack to play now: the map's pick (override, match, default) when a map is known, else the override or the default.
+ *  Null until a manifest has loaded. */
+export function activeAudioPack(setup: Pick<Setup, "name" | "author" | "mode"> | null, packs: Record<string, AudioPackManifest>, overrideId?: string) {
+  return resolveAudioPack(setup ? selectAudioPack(setup, packs, overrideId) : overrideId && packs[overrideId] ? overrideId : DEFAULT_PACK, packs);
 }
 
 /** Per-category volume buses (0-1), on top of the master volume: Effects (world one-shots), UI (HUD cues), Engine/ambient (thrust,
@@ -63,7 +79,6 @@ export function saveAudioPrefs(set: (k: string, v: unknown) => void, s: AudioPre
   const m = clampMix(s.mix); set("audioMix", m.effects === 1 && m.ui === 1 && m.engine === 1 ? undefined : m);   // default mix is not stored
 }
 
-/** UI → prefs → engine: persist, apply live, and re-pick the pack for the current map when the override changes. */
 /** Fill the buffer with loopable brown-ish noise (leaky-integrated white noise, normalised). The process is run 60 ms past the end and that
  *  tail is crossfaded into the start, so the last sample flows straight into the first (no click at the loop point). */
 export function roarNoise(out: Float32Array, sampleRate = 48000, rnd: () => number = Math.random) {
@@ -74,12 +89,13 @@ export function roarNoise(out: Float32Array, sampleRate = 48000, rnd: () => numb
   for (let i = 0; i < fade; i++) { const w = i / fade; out[i] = (x[i] * Math.sin(w * Math.PI / 2) + x[L + i] * Math.cos(w * Math.PI / 2)) / peak; }
   return out;
 }
+/** UI → prefs → engine: persist, apply live, and re-pick the pack when the override changes (in a map or outside one). */
 export function audioControls(audio: AudioEngine, packs: Record<string, AudioPackManifest>, save: (k: string, v: unknown) => void, render: (p: AudioPrefs) => void) {
   const ctl = { setup: null as Pick<Setup, "name" | "author" | "mode"> | null,
     update(patch: Partial<AudioPrefs>) {
       const prev = audio.prefs, p: AudioPrefs = { ...prev, ...patch, volume: clampVolume(patch.volume ?? prev.volume, prev.volume), mix: clampMix({ ...prev.mix, ...patch.mix }) };
       p.pack ||= undefined; saveAudioPrefs(save, p); audio.setPrefs(p); audio.unlock();
-      if (p.pack !== prev.pack && ctl.setup) audio.setPack(resolveAudioPack(selectAudioPack(ctl.setup, packs, p.pack), packs));
+      const pack = p.pack !== prev.pack ? activeAudioPack(ctl.setup, packs, p.pack) : null; if (pack) audio.setPack(pack);
       render(p);
     },
     toggleMute() { ctl.update({ muted: !audio.prefs.muted }); } };
@@ -203,10 +219,11 @@ export const createCombatSfxState = (): CombatSfxState => ({ seeded: false, deri
 export function combatGate(st: CombatSfxState, token: string | null, nowMs: number, from: "server" | "derived"): token is string {
   if (from === "server") st.serverAudio = true;   // any PKT_AUDIO, mapped or not: this server reports sound events
   if (!token) return false;   // unmapped PKT_AUDIO: ignored, dedup state untouched
-  if (token !== "item.pickup" && (st.pickupPending || (st.pickupAt !== undefined && nowMs - st.pickupAt < PICKUP_QUIET_MS))) {   // pickup: only the blip
-    (from === "server" ? st.server : st.derived)[DEDUP_KEY[token] ?? token] = nowMs; return false;   // remembered, so its dedup partner cannot play right after the window
+  const base = baseToken(token);
+  if (base !== "item.pickup" && (st.pickupPending || (st.pickupAt !== undefined && nowMs - st.pickupAt < PICKUP_QUIET_MS))) {   // pickup: only the blip
+    (from === "server" ? st.server : st.derived)[DEDUP_KEY[base] ?? base] = nowMs; return false;   // remembered, so its dedup partner cannot play right after the window
   }
-  const key = DEDUP_KEY[token] ?? token, since = (m: Record<string, number>) => nowMs - (m[key] ?? -1e9);
+  const key = DEDUP_KEY[base] ?? base, since = (m: Record<string, number>) => nowMs - (m[key] ?? -1e9);
   if (from === "server") { st.server[key] = nowMs; return since(st.derived) >= PKT_AUDIO_DEDUP_MS; }
   if (!st.seeded || since(st.derived) < (COMBAT_MIN_INTERVAL_MS[token] ?? 0) || since(st.server) < PKT_AUDIO_DEDUP_MS) return false;
   st.derived[token] = nowMs; return true;
@@ -229,7 +246,7 @@ export function serverShipContact(st: CombatSfxState, name: string, volume: numb
   if (volume < 100 || (name !== "player_bounced" && name !== "player_hit_wall")) return undefined;
   st.serverAudio = true;
   if (!token) return null;
-  const cue = token === "ship.wall_hit" ? "ship.bounce" : token;
+  const cue = baseToken(token) === "ship.wall_hit" ? "ship.bounce" : token;
   const scale = current && nowMs - current.recvAt < PKT_AUDIO_DEDUP_MS
     ? shipContactGain(previous, current)
     : 0;
@@ -309,7 +326,7 @@ export const audioBaseUrl = (scriptUrl: string) => new URL("audio/", scriptUrl).
  *  its own priority; otherwise it is dropped. Packs can override per token with `priority`. */
 export const TOKEN_PRIORITY: Record<string, number> = { "ship.explode": 5, "explode.cannon": 4, "item.pickup": 4, "ship.wall_hit": 3, "ship.shield": 3,
   "explode.small": 2, "weapon.fire": 2, "item.bounce": 1 };
-export const tokenPriority = (name: string, tok: Pick<AudioToken, "priority" | "bus">) => tok.priority ?? TOKEN_PRIORITY[name] ?? (tok.bus === "hud" ? 4 : 2);
+export const tokenPriority = (name: string, tok: Pick<AudioToken, "priority" | "bus">) => tok.priority ?? TOKEN_PRIORITY[baseToken(name)] ?? (tok.bus === "hud" ? 4 : 2);
 export const DEFAULT_MAX_VOICES_PER_TOKEN = 4;
 export type LiveVoice = { name: string; prio: number; t: number };
 /** -1: play (a free slot); >= 0: steal that voice first; -2: drop the new sound. Per-token cap first (steal the oldest of the same
